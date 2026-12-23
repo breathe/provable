@@ -26,11 +26,20 @@ answer it.
   not look at the builds a target requires. `provable deploy NAME` is `deploy want` then
   `deploy run`.
 
+## The model
+
+| Section | What is not built |
+|---|---|
+| Steps and resources | Putting a check on an interval makes it an observation even if it reads only fixed inputs. A step's record names no resource. A check that observes the world leaves a pass like a computation and cannot say how long the reading counts. Nothing makes a service's earlier health check stale when a switch starts. |
+| One task model for CI and production | An input cannot be given when a check is asked for: each is named by the commit. No record joins a request to all its attempts, or a take to the admission it asks for. |
+| Transactions | A configuration's restart of an agent outside the declared services leaves no transaction. If interrupted it waits until the next time the configuration is put in place. |
+| Observable tasks | A task cannot declare what must hold throughout a run. There is no judgement of progress over an interval that accounts for gaps in what was seen. |
+| The rules | A check that needs a run made since a given time can say only how often it runs of itself. Nothing enforces rule 5. A shared result does not say how long its evidence will remain available if its machine goes away (rule 6). |
+
 ## Checks and reuse
 
 | Section | What is not built |
 |---|---|
-| The model | A step's record names no resource. Nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check that is an observation leaves a pass as a computation does, and declares nowhere how long that may stand in for running it again. What is done to a service is recorded as a transaction and settled when it is cut short, and a deployment or a take that was killed half way is found open and settled by the next. So is a configuration's restart of a declared service; its restart of an agent that is no declared service is not, and one that was cut short waits for the next time the configuration is put in place. |
 | A run's subject | A pass found from another checkout is still taken here after a run of it again fails there. |
 | Checks keyed by what they consume | On Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so on both systems a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout, and is said to be. A miss names files, not the package they are in, and says that the shell changed but not what in it. The event tools, which are provable's own build, are in the key of each Cargo test and of each check that names them: a change to them runs those again. A Rust project that depends on one of provable's crates by commit builds that commit's name into its programs, so each move of its provable runs the tests of all that use the crate, changed or not. |
 | What reuse assumes | A recheck runs behind a run that asks for it, and not on a machine that is idle between requests. A check it had no time to try is told to those that consume it as one that did not pass. |
@@ -47,6 +56,7 @@ answer it.
 | Section | What is not built |
 |---|---|
 | One evidence model | Its rules are not held by tests, and records do not share the fields it names. A measurement does not say which build or deployment it is of, only which check. A number that moved is said of a commit that claims it moves, and of no other. A contradiction found after a commit was admitted is not recorded against that commit. A pass of a later form than this provable reads fails its check, where it is only one that cannot be reused. A brief run says nothing until it ends, and a check whose time went to fetching what it needs is shown by its total alone. |
+| Explaining a result and running it again | Inputs do not say who vouches for them or what a target accepts. Comparing a failure with an earlier success and trying a substitute input both wait until **after** an input can be given when a check is asked for. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
 | An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. On Linux a file opened only to be named (`O_PATH`) is not said. Where processes take processors from each other, some files are said to be asked for and not how that came out; a step's record lists those and does not count them. |
 | Marked data | What a build made and what a deployment's command left are not searched. |
@@ -69,7 +79,7 @@ answer it.
 
 | Section | What is not built |
 |---|---|
-| Every action a step | One schedule holds a run's checks, and one the three tasks of `admit` (checks, builds, the gate) or of a look. A build's entries, a channel's move, a take and a deployment are not steps of it. A check runs on a schedule or when named, and not on a commit or a channel's move. |
+| Every action a step | One schedule holds a run's checks, and one the three tasks of `admit` (checks, builds, the gate) or of a look. A build's entries, a channel's move, a take and a deployment are not steps of it. A check runs on a schedule or when named, and not on a commit or a channel's move. The machine's schedule does not count what a running service holds for its requests. |
 | Executors | Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and a request can name checks and not builds. A gate that is told a later commit was admitted meanwhile still waits for its own. It says once that a request waits, and not for how long; one that comes while it is at another commit of the same repository is told so only when it is done with that. A machine of a target that pins no `passKeys` gives no answer, so a build that failed there is not asked for again. A machine that answered that nothing is unmet is not asked again for that commit either, so one that has since taken another release of provable does not prove it anew; and which release it proves with is not on its answer. A hint starts a machine's look and not its gates. Root has a protocol of its own, and a machine's status is asked over SSH and not signed. No executor says what it can run or when it was last heard from. |
 | Evidence gathered later | A check of this machine's own system cannot be asked for: it is run here or not at all. A request does not say which systems it asks, so a machine that was asked shows its check as due, and not as asked for, until it says it has the request. What it then says is of its system and not of itself, is of the whole request and not of one check, and says what it waits for in words, once: **when** two machines of one system prove for a gate, or someone is misled by it. A check waiting or running in this checkout is shown as due. No machine can be reserved: **when** a lock for each command is seen to fall short. One trial on a graphics processor found it enough. |
 | What a machine is for | Which inputs a gate takes is declared to the machine with their keys, and not read from the flake, so an input the flake gains is not taken until the machine's configuration names it. Nothing says that a repository has work that starts of itself and no machine gating it, nor when a gate's job last ran to its end. A machine that proves for a gate elsewhere runs three commands from its program's own text, where a gate's turn is one. |
@@ -88,7 +98,6 @@ answer it.
 | Resources and cleanup | A scratch folder counts toward no budget; and there is no free-space floor. |
 | What the binary cache keeps | Holds for tagged releases, and more than one path to go back to for a deployment. |
 | Crates | `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-computation` holds the confinement, the folders a step works in and what is kept of what it says and uses, and not the running of a check or a build itself. `provable-observation` holds what an observer saw and no other reading, and `provable-effect` what is done to a service and no other effect; each starts its processes itself. `provable-judgement` holds keys, passes and the runs of them again, reuse, explain, the admission record with its decision, what each of a target's requirements comes to from the facts found, how each claim bears out, and whether a deployment, a take, a channel's move and a push to a branch go ahead; everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change. Of the effects, a service's stop, the call of a deployment's command, a channel's move and the push of an admitted commit to its branch take their judgement as a value; an undo, and the moves of the refs that say what was verified and taken, do not. `provable-records` knows no kinds, and `provable-steps` knows no graph. |
-| Where it leads | None of it. |
 
 ## Questions
 
@@ -98,6 +107,9 @@ that removes it saying why.
 
 | Question | What would answer it |
 |---|---|
+| Is a check that can be given an input when it is asked for all that a task is? If so nothing new is declared. | One admitted scorer, run on a transcript made elsewhere and in no commit, on a machine without the model that made it. Whether its records say which scorer and which bytes made the report, and whether the same bytes given again are reused |
+| When does a service need its own rule for choosing what runs next? | Run short requests beside a long check on one graphics processor. Compare the waits with and without grouping requests, under the same limit. |
+| How much evidence can a busy service keep for each request? | Measure the bytes kept per request and the time spent recording them. After the inputs have gone, try to explain one failed request from the records alone. |
 | How is a channel started again, by a recorded, signed step? Now it is by removing the state of whoever took it. | The next channel that has to be, done by hand and written down |
 | When does a deployment whose verify fails go back unasked? | A failure where going back was right and somebody had to say so, and one where it was not |
 | Does a step claim a kind of thing (a graphics processor, so much memory) and not a named lock? | Steps that name different locks and are seen to slow or fail each other |

@@ -13,11 +13,14 @@ easier place to start.
 
 ## The model
 
-**provable decides whether a change is good from recorded evidence, and reruns only what
-the change could have affected.**
+**provable runs declared work and decides from recorded evidence what may happen next.**
+It can judge whether a change may land, whether a service needs a restart, or whether a
+result already in hand answers a new request.
 
-A **change** is a commit: the one thing provable decides about. An update of a dependency
-to a newer admitted version is a commit too, and is treated exactly as one a person wrote.
+A **change** is a commit. An update of a dependency to a newer admitted version is a
+commit too, and is treated exactly as one a person wrote.
+
+### Steps and resources
 
 A **step** is one unit of work. Steps are of three kinds, by their relation to the world
 outside what they declare:
@@ -25,20 +28,20 @@ outside what they declare:
 | Kind | Relation to the world | What it leaves | Stale when |
 |---|---|---|---|
 | **Computation** (a check, a build) | None: it reads only its declared inputs. Its **key** is the digest of them. | A **pass** under its key | Never, while the key's prediction holds |
-| **Observation** (a verify, a read of a channel, a check on a schedule) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | Time passes, or an effect touches its resource |
+| **Observation** (a verify, a read of a channel) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | It reaches its declared age limit, or an effect starts on its resource |
 | **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | An **act**: what it did, from, to, when, by whom, on which judgement | It is never reused |
 
-What a person declares is a **check** or a **build**, not a kind. A check is a step a
-target can require: something that can fail a change. A build is a step whose outputs
-others use. The kind follows from what each declares: a check that declares nothing of the
-world is a computation; one that runs on the machine itself, declares a network, or runs on
-a schedule is an observation; one on a device is a transaction (below). What an
-observation read of the world is in no key, so its pass stands in for running it again only
-as far as the check declares.
+A **check** is work a target can require. A **build** makes outputs others use. What a
+step can read and change decides its kind. A schedule says only when to ask: counting the
+rows of a fixed input is a computation however often it runs, and asking how many rows have
+arrived is an observation. A check that reads the host or the network reads what is in no
+key, so its pass stands in for running it again only as far as the check declares.
 
 A **resource** is a named thing in the world that has state: a machine, a service, a
 channel, a repository's branch, a cache. An effect is one action on one resource:
 switching five machines is five effects, each with its own outcome and act.
+
+### Evidence and decisions
 
 Every record is one of four kinds:
 
@@ -49,15 +52,13 @@ Every record is one of four kinds:
 | **Judgement** | A decision read from records, running nothing | An admission |
 | **Act** | What an effect did, and the judgement that allowed it | A channel's move; a machine switched |
 
-A pass is a measurement that is predicted to repeat, so while a check's key is unchanged
-its pass stands in for running it. The prediction is itself tested: passes are run again in
-the background, and when such a run fails the pass is no longer reused. Of a resource
-nothing is predicted, so a measurement of it is of that moment.
+A pass is a measurement that is predicted to repeat. Its key says which inputs must agree.
+The prediction itself is tested by running checks again in the background. A failed
+recheck ends reuse of that pass.
 
-A step is **due** when the recorded evidence does not cover the present: no pass under the
-current key, no measurement fresh enough, a resource not at what it should be. Only what is
-due is waited for. The one other thing that runs is the trying again of passes, behind the
-work anyone waits on.
+A step is **due** when the evidence falls short of what was asked. A check may be due
+because an input changed, a measurement is too old or the caller needs a fresh reading.
+Only what is due is waited for.
 
 A **target** names what a change must have: which steps, on which systems, and whose
 evidence counts. **Admitting** a commit to a target is a judgement: it reads the evidence
@@ -71,6 +72,32 @@ resource to an admitted commit: an effect, then the observation that verifies it
 effect is belongs to the deployment and not to provable: a machine switched, a plan of
 infrastructure applied, a service restarted.
 
+### One task model for CI and production
+
+A **task** is what a check is, whoever asks for it and whatever it is given: a command, its
+environment, named inputs and outputs, and the authority it needs. Most inputs are named by
+the commit. One can also be given when the task is asked for. So the program that a commit
+was admitted with runs on a fixture in CI and on a day's data in production, and new data
+needs no new commit. The key is made as ever, from the program and the content of every
+input, so a result answers whoever asks the same again.
+
+A **request** asks for that work once. It has a name of its own, though two may ask for
+exactly the same, and what it asks for does not change: another program or another input is
+another request. An **attempt** is one try at answering it. Its start is recorded before the
+work and its end says what ran, what was reused and what came of it, so asking how a request
+stands starts nothing. A second try leaves its own attempt beside the first. Where the first
+left an effect open, that is settled before there is a second (Transactions).
+
+A try at admitting one commit is an attempt. A take is a request of its own: this commit of
+the input, on this commit of the branch. It makes the commit that moves the lock, then
+requests that commit's admission.
+
+For example, one task records answers to a set of questions and another scores them. A new
+scorer reads the answers already recorded. Its key holds their content, so the same answers
+recorded twice are scored once, and its record names the attempt that made them.
+
+### Transactions
+
 A take and a deploy are each a **transaction**: an effect, the observation that confirms
 it, and how it ended, which is one of kept, undone, or uncertain. An effect alone promises
 nothing of the kind, since it can end half done. Borrowing a service is one too: it is
@@ -81,8 +108,8 @@ recorded. What carries it out may be killed anywhere between, or the machine may
 power, so an end is never left to that process alone. An open transaction whose turn nobody
 holds was cut short, and to **settle** it is due:
 
-- **Before anything else.** Whoever next has the turn on that resource settles it first, so
-  nothing new is done on top of something half done.
+- **Before anything else.** Whoever next has the turn on that resource settles the open
+  transaction first, even when asked to retry the same effect.
 - **By a run that comes anyway.** The machine's regular jobs, and its start, look for what
   is open. A process that waits beside the effect, and settles it at once when the other is
   gone, makes this sooner; nothing depends on it.
@@ -96,6 +123,18 @@ holds was cut short, and to **settle** it is due:
 - **Again, if need be.** Settling can be cut short as well. The transaction is then still
   open, so settling twice must do no more than settling once.
 
+### Observable tasks
+
+A task says what must hold before it starts, while it runs and when it ends. For example,
+a deployment requires an admitted build, a progress report at least every 30 seconds
+while copying, and a healthy service running that build afterwards. A successful exit
+alone leaves the last question open.
+
+A task says what can be observed and how fast each quantity may change. That sets how
+often to look and is itself checked. A judgement about the whole run needs evidence over
+the whole interval. A gap in the recording can leave it unknown whether progress stopped.
+The cost of looking is recorded too.
+
 **What the shape is for.** Feedback that is fast, since only what is due is waited for, and a
 failure that explains itself, since each record answers one question. Why did a check run
 again? Its key names the field that moved and the files behind it. Why was a change
@@ -103,15 +142,18 @@ refused? The judgement lists every requirement and what met it. What changed thi
 allowed it. How long it takes to go from "it failed" to "I can say why", from records
 alone, is what the design is held to ([time_to_explain.md](time_to_explain.md)).
 
-**The rules.**
+### The rules
 
-1. Reuse is by key only. A pass stands in for a run only when every input is the same.
+1. A pass stands in for a run only when every input is the same. That is needed and not
+   always enough: whoever asks may require a run made since a given time.
 2. Trust is by signature only. Nothing is believed for where it came from.
 3. Deciding runs nothing. A judgement is a function of records.
 4. Every state has a reason. A change is done, waiting on something named, or held with
    the cause recorded.
 5. The world enters only through observations and leaves only through effects. Everything
    between is computation.
+6. A result offered to others says how long its evidence will be kept. For that time
+   its records explain it even if the caller, checkout and machine are gone.
 
 **One example,** used below. A library X, an application Y that uses it, a machine M.
 Someone commits to X: two of its nine checks are due, and `provable prove` runs those two.
@@ -132,9 +174,9 @@ A run takes its source once, when it starts, and nothing that happens to the che
 afterwards reaches it: not an edit, a `git add`, a commit, or a branch that moves. So a
 proof never holds up the next change, and the next change never spoils a proof.
 
-- **The subject is a Git commit.** `provable prove` makes one of the tracked working tree,
-  `--staged` of the index, and `admit` takes the commit `HEAD` names. Everything the run
-  does evaluates that commit; nothing reads the checkout again.
+- **The source a run evaluates is a Git commit.** `provable prove` makes one of the tracked
+  working tree, `--staged` of the index, and `admit` takes the commit `HEAD` names. Everything
+  the run does evaluates that commit. Nothing reads the checkout again.
 - **A snapshot is not a commit anyone made.** One made of uncommitted work is on no branch
   and is never pushed. Its author and dates are fixed, so the same tree on the same parent
   is the same commit. It makes passes as any run does, and never a lock, an admission or a
@@ -152,7 +194,8 @@ proof never holds up the next change, and the next change never spoils a proof.
   that was run, so where that was does not matter. What is found is copied with the manifests
   it names, says where its run is recorded, and stands when that checkout is gone. One whose
   newest run there failed is not taken.
-- **Two runs that need one key run it once**, in whichever checkouts of the machine they are.
+- **Two runs that can share a pass run the check once**, even in different checkouts on
+  the same machine.
   The second waits, says for whom, and reuses the pass. A failure is not reused: the next run
   makes its own.
 
@@ -402,8 +445,10 @@ The four kinds of record (The model) impose rules:
 - A key holds no measurement but the outputs it consumes, each named, and the system.
 - A measurement states its span and its limits: what it could not see is part of it. An
   absence is evidence only as far as the observer could have seen.
-- An act names the judgement that allowed it and the one resource it changed, and ends what
-  every earlier measurement of that resource says.
+- An act names the judgement that allowed it and the one resource it changed. From the
+  recorded start of a switch, an earlier health check cannot say the service is healthy
+  now. Even if the switch was cut short, a new observation is due. The old reading still
+  says what was true before the switch.
 - A transaction's record names its act, the measurement that confirmed it, and how it ended.
 
 Every record says its schema and kind, what it is about, which provable made it, where and
@@ -452,6 +497,21 @@ runs) goes behind, and what it finds reaches the next judgement. A contradiction
 a commit was admitted is recorded against it and shown wherever that commit went. It rolls
 nothing back, since a channel does not move back. `provable show signal` reports how long
 runs take to say something, and how much of that is provable's own.
+
+### Explaining a result and running it again
+
+The result names the attempt that made it. From there a reader can find the request, the
+program and where it came from, the inputs and what was observed. For a failure, provable
+shows what changed since the nearest comparable success, if there is one.
+
+Each input says who vouches for its content. It is **verified** if provable read every
+byte, **vouched** if the storage supplies its own checksum, or **declared** if nobody
+checked. A target says the least it accepts. A declaration alone allows no reuse by default.
+
+Keeping an input's identity gives nobody the right to keep or read the data. Before
+running again, provable checks access and availability. If an input has gone, it says
+which one. Substituting a fixture makes a new request, which names the original and the
+substitution. Any effect needs its own judgement.
 
 ### What is proved
 
@@ -717,8 +777,9 @@ A deployment names the channel it follows, the keys it believes, a command that 
 admitted path in place, and one that verifies it. What a place is, and how to tell that it
 runs the commit, only those commands know.
 
-- **The command answers** done, not yet, failed, or held. provable retries the middle two and
-  records each change of answer, not each try, with why the command was called.
+- **The command answers** done, not yet, failed, or held. provable retries the middle two
+  when permitted. Each attempt says why the command was called. The deployment's history
+  groups consecutive attempts with the same answer and counts them.
 - **A command says what may be done when it was cut short.** It is taken to be one that can
   be called again, doing no more than once, unless it says that it is not. It says too
   whether what it did can be undone. Settling does by itself only what was said; an act that
@@ -775,17 +836,20 @@ An agent told to bring everything up to date runs it, commits the fixes, and run
 
 ### Every action a step
 
-Every action is a step in one schedule: checks, builds, the gate, a channel's move, a take, a
-deployment and its verify, a garbage collection. A command asks for steps and has no loop of
+Checks, builds, the gate, a channel's move, a take, a deployment and its verify, and a
+garbage collection are scheduled as steps. A command asks for steps and has no loop of
 its own.
 
 - **The pipeline is what the flake already says.** A gate follows what its target requires, a
   consumer its producer, a take its channel. What can be inferred is not written twice.
-- **One scheduler decides what starts.** It is a function of the declared steps, what has
-  ended and what runs, and for each step that may not start it says why: a step, a resource,
-  or capacity. Steps that need nothing of each other run at once.
-- **Three things trigger work**: a commit, a channel that moved, and a time that passed. The
-  keys say what each reaches.
+- **One account of the machine's capacity.** Queues may order work differently. All draw
+  on the same capacity and honour the same reservations. Given the steps, what ended,
+  what runs, what is held and the rule for choosing among ready steps, a scheduling
+  decision can be made again. It says which step, resource or limit keeps each step
+  waiting. Independent steps run together when there is room.
+- **What starts work** can be a commit, a channel that moved, a time that passed or a
+  request with its own inputs. The reason for starting says nothing about whether an
+  earlier answer counts.
 - **Work whose result should be evidence is declared**, and so is scheduled and recorded.
   What the machine does by itself is observed, and said to be the world's.
 
@@ -795,22 +859,24 @@ A step runs where it was asked for, unless it cannot: a check of another system,
 device elsewhere, a command that needs root. Whatever runs a step for someone else is an
 **executor**, and all have one shape.
 
-- **A request** names the steps and is signed by a key the executor pins. One for an effect
-  carries the judgement that allows it. Each stands by itself until whoever asked withdraws
-  it: no request replaces another.
+- **A request** names the steps and what they are given, and is signed by a key the executor
+  pins. One for an effect carries the judgement that allows it. Each stands by itself until
+  whoever asked withdraws it. No request replaces another.
 - **Taking it is said**, then whether it runs or what it waits for and for how long at most.
   So whoever asked can tell a request nobody has seen from one in hand.
 - **The answer** is records, signed by the executor. That it could not do it is an answer too.
   Any answer ends the wait: what the executor made was shared before it, so where that is not
   found, the two do not mean the same by it, and that is what whoever asked is told.
-- **A refusal can be asked again, by a person.** What failed may have been the machine and not
+- **A person can ask again after a gate's refusal.** What failed may have been the machine and not
   the commit. Running `admit` again, once it has read a refusal, asks anew. The next answer is
   kept beside the refusal and never in place of it, and the admission says it came second.
-  Nothing asks again of itself: that would turn a test that fails sometimes into a pass.
+  A gate never retries a failed test on its own. That could turn an intermittent failure
+  into a pass.
 - **The transport carries no trust.** A Git ref, SSH, a socket: each moves bytes, and the
   signature is what counts. A new way to reach a machine changes no step, and a machine that
   only asks outward needs no way in.
-- **It runs in that machine's one schedule**, ahead of work that nobody waits for.
+- **An executor can already be running.** It accounts for what it holds in the machine's
+  schedule. A builder puts work someone waits for ahead of work nobody waits for.
 - **What cannot run is known at once.** Each executor says what it can run and when it last
   said so. A step none can run, or whose executor has gone quiet, is held naming that. Nobody
   finds it out by a wait running out.
@@ -1080,27 +1146,3 @@ is reading the kernel and which holds no code that runs, decides or keeps a cred
 Later, and needing no change to records: `provable-custody` (who holds a resource, and
 settling it when they are gone) and `provable-control` (a durable store of requests and runs,
 which mirrors the files and is never needed to run a command).
-
-## Where it leads
-
-### One task model for CI and production
-
-A task is what a check is, generalized: a command, its environment, named inputs, outputs, an
-authority. A binding fills the inputs: fixtures in CI, real data in production. Then test and
-production differ only in what can be listed (the inputs bound, the machine, the authority,
-where effects go), and a failed production run is explained as a check is, against the nearest
-run that passed.
-
-Each input says who vouches for its content: **verified** (provable read every byte),
-**vouched** (the storage's own checksum), or **declared** (nobody). A target says the least it
-accepts.
-
-### Observable tasks
-
-An effect is what it will be seen to do: "this service runs this path and answers healthy".
-So a pipeline moves on when the effect was observed, not when a command exited. A task
-declares what can be observed of it and how fast each quantity may change. That says when to
-look, bounds how stale an answer is, and is itself checked. What must hold while it runs
-(progress never goes back, an event at least every 30 seconds) is judged over the recorded
-stream and is part of its pass. Samplers only read what the task promised to show, and their
-cost is in the record.
