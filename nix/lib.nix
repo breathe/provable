@@ -101,11 +101,14 @@ rec {
       "provable.lib.check: `members` is { <item>.env = { VARIABLE = VALUE; }; }; a member declares nothing else";
     attrs;
 
-  # A check that a Cargo git dependency is at the commit the flake's lock has for the input
-  # that names the same repository: a project that takes one source both as a flake input
-  # (for its Nix parts) and as a crate has two pins, and this holds them to one. It reads
-  # `flake.lock` and `Cargo.lock` of `src` and fails, naming both commits, when a crate from
-  # the input's repository is locked at another commit, or when none is.
+  # A check that a Cargo git dependency is what the flake's lock has for the input that
+  # names the same repository: a project that takes one source both as a flake input (for
+  # its Nix parts) and as a crate has two pins, and this holds them to one source. A crate
+  # may be at another commit than the input when what it is built from is the same at both:
+  # its folder, and the `[workspace]` sections of the manifests above it. `provable take`
+  # leaves such a crate where it is (`provable.takes.<input>.crates`). It reads `flake.lock`
+  # and `Cargo.lock` of `src`, and fails, naming both commits, when a crate from the input's
+  # repository is different at the commit it is locked at, or when there is none.
   cargoPin =
     {
       pkgs,
@@ -114,29 +117,73 @@ rec {
       # The flake input.
       input,
     }:
+    let
+      flakeLock = builtins.fromJSON (builtins.readFile "${src}/flake.lock");
+      locked = flakeLock.nodes.${flakeLock.nodes.root.inputs.${input}}.locked;
+      url = locked.url or null;
+      rev = locked.rev or null;
+      # Each crate that comes from the input's repository, with the commit it is at.
+      crates =
+        map
+          (package: {
+            inherit (package) name;
+            at = lib.last (lib.splitString "#" package.source);
+          })
+          (
+            builtins.filter (
+              package:
+              lib.hasPrefix "git+${url}?" (package.source or "")
+              || lib.hasPrefix "git+${url}#" (package.source or "")
+            ) (builtins.fromTOML (builtins.readFile "${src}/Cargo.lock")).package
+          );
+      elsewhere = builtins.filter (crate: crate.at != rev) crates;
+      # The repository as it is at a commit: fetched only when a crate is at another.
+      tree =
+        commit:
+        builtins.fetchGit {
+          inherit url;
+          rev = commit;
+          allRefs = true;
+        };
+      awk = "${pkgs.gawk}/bin/awk";
+    in
+    assert lib.assertMsg (
+      url != null && rev != null
+    ) "provable.lib.cargoPin: flake.lock locks no input ${input} to a Git commit";
+    assert lib.assertMsg (crates != [ ])
+      "provable.lib.cargoPin: Cargo.lock has no crate from ${url}, the repository of the flake input ${input}";
     check {
       inputs = src;
       command = [
         (pkgs.writeShellScript "provable-cargo-pin" ''
           set -euo pipefail
-          lock=${pkgs.jq}/bin/jq
-          url=$($lock -r --arg i ${lib.escapeShellArg input} '.nodes[.nodes.root.inputs[$i]].locked.url // empty' flake.lock)
-          rev=$($lock -r --arg i ${lib.escapeShellArg input} '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' flake.lock)
-          if [ -z "$url" ] || [ -z "$rev" ]; then
-            echo "flake.lock locks no input ${input} to a Git commit" >&2
-            exit 1
-          fi
-          found=$(${pkgs.gnugrep}/bin/grep -F "source = \"git+$url" Cargo.lock || true)
-          if [ -z "$found" ]; then
-            echo "Cargo.lock has no crate from $url, the repository of the flake input ${input}" >&2
-            exit 1
-          fi
-          other=$(printf '%s\n' "$found" | ${pkgs.gnugrep}/bin/grep -v -F "#$rev\"" || true)
-          if [ -n "$other" ]; then
-            echo "the flake input ${input} is locked at $rev, and Cargo.lock has a crate of that repository at another commit:" >&2
-            printf '%s\n' "$other" >&2
-            exit 1
-          fi
+          # The folder in the tree $1 of the crate $2, from the tree's root.
+          folder() {
+            (cd "$1" && ${pkgs.findutils}/bin/find . -name Cargo.toml -exec ${awk} -v name="$2" '
+              /^\[/ { within = $0 == "[package]" }
+              within && /^name *=/ { split($0, said, "\""); if (said[2] == name) print FILENAME }' {} +) |
+              ${pkgs.gnused}/bin/sed 's|/Cargo.toml$||'
+          }
+          workspace() { [ ! -f "$1" ] || ${awk} '/^\[/ { within = /^\[workspace/ } within && NF' "$1"; }
+          # Whether the crate $1 is built from the same in the trees $2 and $3.
+          same() {
+            local at now above
+            at=$(folder "$2" "$1")
+            now=$(folder "$3" "$1")
+            [ -n "$at" ] && [ "$at" = "$now" ] || return 1
+            ${pkgs.diffutils}/bin/diff -rq "$2/$at" "$3/$at" >&2 || return 1
+            above=$at
+            while [ "$above" != . ]; do
+              above=$(${pkgs.coreutils}/bin/dirname "$above")
+              [ "$(workspace "$2/$above/Cargo.toml")" = "$(workspace "$3/$above/Cargo.toml")" ] || return 1
+            done
+          }
+          ${lib.concatMapStringsSep "\n" (crate: ''
+            same ${crate.name} ${tree crate.at} ${tree rev} || {
+              echo "the flake input ${input} is locked at ${rev}, and Cargo.lock has the crate ${crate.name} of that repository at ${crate.at}, where it is not the same" >&2
+              exit 1
+            }
+          '') elsewhere}
         '')
       ];
     };

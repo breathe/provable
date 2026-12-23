@@ -274,6 +274,7 @@ not starting with `.`:
 | `provable.checkedBy` | no | The name of a build entry (`provable.builds.<system>.<name>`) that is a provable: the one this repository is checked with by a machine that proves for it (`provable.prove`), built at the commit being checked. For a repository that builds provable itself, whose gate runs the commit's own command: a check's key is computed by the provable that runs it, and two machines that used different ones would not find each other's passes. Without it, such a machine checks with the provable it has. |
 | `provable.requireConfined` | no | `true`: this flake's checks run only under provable's own confinement. Where provable cannot give it (inside a sandbox that forbids another: `inherited`; built without the means: `none`), a check that is not a host check does not run: it is `Failed` with `not_confined`, saying why and to run it outside that sandbox. A pass that is already there is still reused. The same name on a target (`provable.targets.<name>.requireConfined`) is what the gate takes as evidence. |
 | `provable.takes.<input>.also` | no | A command, as a list of words, that moves whatever else in the repository names the commit of the flake input `<input>`: another lock file that pins the same source. `provable take` runs it in the flake's development shell, in the checkout it made, after the lock file is moved and before the commit; a word's `{commit}` is the commit taken. What it changes goes in the same commit. When it fails, nothing is committed and the take ends `companion_failed`. |
+| `provable.takes.<input>.crates` | no | `true`: Cargo has crates from the repository of the flake input `<input>` too, and `provable take` moves them with it, in `Cargo.lock` and the manifests that name them by `rev`, when what they are built from changed ([crates.rs](../crates/provable_cli/src/crates.rs)). Crates that are the same at the new commit stay where they are, so nothing is built again for them. A crate whose own dependencies changed needs Cargo to write the lock again: the take is then refused by the checks, and a person moves it. |
 | `provable.recheckAfter` | no | `true`: every `provable prove` and `provable admit` of this flake starts a recheck behind itself once it has reported, as `--then-recheck` does, whatever the run came to (but an interrupt, and a `prove --recheck`, which is one). The flake is asked once the run has reported. The same name on a target (`provable.targets.<name>.recheckAfter`) asks it of an `admit` of that target only. |
 
 ## Files
@@ -509,7 +510,7 @@ Each helper and its arguments are described in [nix/lib.nix](../nix/lib.nix).
 |---|---|
 | `check` | The same check, refused at evaluation when it has an attribute provable does not know, or no `command` or `inputs` |
 | `cargo` | A Cargo workspace's checks: `fmt`, `clippy`, `compile`, and `tests`, a family with a member for each test binary |
-| `cargoPin` | A check that a source taken both as a flake input and as a Cargo dependency is at one commit |
+| `cargoPin` | A check that a source taken both as a flake input and as a Cargo dependency is one source: a crate may be at another commit only when it is the same there |
 | `eventTools` | `provable-event` and `provable-nextest-events`, as a package |
 | `pin` | An authority's public key, read from `authorities.lock` |
 | `pytest` | A pytest suite's check |

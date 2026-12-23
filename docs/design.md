@@ -697,6 +697,9 @@ branch stays. Either way it is recorded within minutes, with the checks that fai
   against the commit, and is tried again; it wants a person once that happens twice running.
 - **One commit takes the input whole.** Where a repository names the input elsewhere too (a
   second lock file), it declares the command that moves that, and both are in one commit.
+- **What did not change does not move.** A crate that comes from the input's repository, and
+  is the same at the new commit, stays at the one it is at. Moved, it and everything built
+  from it would be built again for nothing.
 - **Nobody's work is touched.** The checkout someone works in is never written to.
 - **An input with no gate** (someone's branch) is read as an observation with a time: either
   its new revision becomes a commit that is judged, or a target asks to be tried against it

@@ -28,7 +28,9 @@ checkout made for it. The one you work in is not touched.
   --brief                 Say only what is not met, and the answer
 
 The commit holds the lock, and what the flake's `takes.INPUT.also` command changes when it
-declares one (a second lock file, say). It names the commits it brings and their claims.
+declares one (a second lock file, say). With `takes.INPUT.crates`, crates that Cargo has
+from the input's repository move too, when they changed. It names the commits it brings and
+their claims.
 
 A commit of the input that was refused is held: it is not tried again until the channel or
 the branch moves. A take that was interrupted, or could not be pushed, is tried again the

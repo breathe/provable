@@ -233,8 +233,8 @@ pub enum TakeEnded {
     /// committed.
     #[serde(alias = "lock")]
     LockNotMoved,
-    /// The repository's own command for what moves with the input did not succeed:
-    /// nothing was committed.
+    /// What else names the input's commit, its crates or what the repository's own command
+    /// moves, could not be moved: nothing was committed.
     #[serde(alias = "also")]
     CompanionFailed,
     /// The commit was made, and these checks of the repository's did not pass with it.
@@ -484,7 +484,7 @@ pub enum Took {
     Tried(TakeRecord),
 }
 
-fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
     let output = crate::git::command()
         .arg("-C")
         .arg(dir)
@@ -679,6 +679,24 @@ fn span_of(holding: &Path, url: &str, from: &str, to: &str) -> Result<crate::cla
     let from = source_commit(holding, url, from)?;
     let to = source_commit(holding, url, to)?;
     crate::claims::span(holding, &from, &to)
+}
+
+/// Move the crates that `checkout` takes from the repository at `url` to its commit `to`,
+/// when what they are built from is different there. When it is not they stay, and what is
+/// said of that is returned. `holding` has the repository's commits.
+fn crates_moved(checkout: &Path, holding: &Path, url: &str, to: &str) -> Result<Option<String>, String> {
+    let lock = fs::read_to_string(checkout.join("Cargo.lock")).map_err(|e| format!("Cargo.lock: {e}"))?;
+    let crates = crate::crates::Crates::of(&lock, url)?;
+    source_commit(holding, url, &crates.at)?;
+    if crates.changed(holding, to)?.is_empty() {
+        return Ok(Some(format!(
+            "Its crates stay at {}: what they are built from is the same ({}).",
+            short(&crates.at),
+            crates.names.join(", ")
+        )));
+    }
+    crates.moved(checkout, url, to)?;
+    Ok(None)
 }
 
 /// The name a take's record has.
@@ -894,7 +912,7 @@ pub fn take(
     let worked = (|| -> Result<(TakeEnded, String), String> {
         // What else the repository says moves with this input (`provable.takes`), read
         // from the branch as it is, before anything is changed.
-        let with = nix.take_also(&checkout, &options.input)?;
+        let with = nix.takes_with(&checkout, &options.input)?;
         nix.update_input(&checkout, &options.input)?;
         let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
         let (_, got) = locked(&now, &options.input)?;
@@ -926,18 +944,34 @@ pub fn take(
                 ));
             }
         }
+        // The crates that come from the input's repository move only when they changed.
+        let mut stay = None;
+        if with.crates {
+            match crates_moved(&checkout, &holding, &url, &commit) {
+                Ok(said) => stay = said,
+                Err(why) => {
+                    return Ok((
+                        TakeEnded::CompanionFailed,
+                        format!(
+                            "the crates the repository says move with {} could not be moved: {why}",
+                            options.input
+                        ),
+                    ));
+                }
+            }
+        }
         // A repository may name the input's commit in more than its lock file (another
         // lock that pins the same source). Its own command moves those, in the same
         // checkout, and they go in the same commit: one commit takes the input whole.
-        if !with.is_empty()
-            && let Err(why) = also(&checkout, &with, &commit)
+        if !with.also.is_empty()
+            && let Err(why) = also(&checkout, &with.also, &commit)
         {
             return Ok((
                 TakeEnded::CompanionFailed,
                 format!(
                     "the command the repository says moves with {} ({}) did not succeed: {why}",
                     options.input,
-                    with.join(" ")
+                    with.also.join(" ")
                 ),
             ));
         }
@@ -949,11 +983,12 @@ pub fn take(
                 "--quiet",
                 "-m",
                 &format!(
-                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.{}\n\n\
+                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.{}{}\n\n\
                      Change: dependency",
                     options.input,
                     short(&commit),
                     reference,
+                    stay.map(|said| format!(" {said}")).unwrap_or_default(),
                     brings.as_deref().unwrap_or_default().trim_end()
                 ),
             ],

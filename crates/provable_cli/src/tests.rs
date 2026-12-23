@@ -92,6 +92,7 @@ struct FakeNix {
     updates_to: Shared<Option<String>>,
     /// What the flake says moves with an input that is taken (`provable.takes`).
     also: Shared<Vec<String>>,
+    crates: SharedCell<bool>,
     /// What was signed where the cache holds it, and whether that makes signatures verify:
     /// it does when they failed for lack of this key's signature, not for another reason.
     signed: Shared<Vec<String>>,
@@ -157,6 +158,7 @@ impl FakeNix {
             signatures_verify: SharedCell::new(true),
             updates_to: Default::default(),
             also: Default::default(),
+            crates: SharedCell::new(false),
             signed: Default::default(),
             signing_cures: Default::default(),
             built: Default::default(),
@@ -203,8 +205,11 @@ impl Nix for FakeNix {
             },
         })
     }
-    fn take_also(&self, _: &Path, _: &str) -> Result<Vec<String>, String> {
-        Ok(self.also.borrow().clone())
+    fn takes_with(&self, _: &Path, _: &str) -> Result<crate::nix::TakesWith, String> {
+        Ok(crate::nix::TakesWith {
+            also: self.also.borrow().clone(),
+            crates: self.crates.get(),
+        })
     }
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
         // What the input's source names now, as the test says it.
@@ -2740,7 +2745,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!(
         admit answer ask audit authorities brought build cache change channel check claims collect confine
-        costs deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
+        costs crates deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs outstanding passes project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
@@ -3168,10 +3173,12 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.checkedBy",
             "provable.requireConfined",
             "provable.takes.<input>.also",
+            "provable.takes.<input>.crates",
             "provable.recheckAfter"
         ]
     );
-    assert!(nix.contains(".provable or {{ }}).takes or {{ }})") && nix.contains(".also or [ ]"));
+    assert!(nix.contains(".provable or {{ }}).takes or {{ }})"));
+    assert!(nix.contains("takes.also or [ ]") && nix.contains("takes.crates or false"));
     assert!(nix.contains("recheckAfter = declared.recheckAfter or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
@@ -25452,6 +25459,276 @@ fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
     let ended = crate::take::take(&nix, &options, &mut gate, &mut |_, _, _| Ok(()));
     assert_eq!(given, Some(true), "{:?}", ended.err());
     assert!(!work.join(".provable/take/.provable").exists());
+}
+
+/// A repository of crates that others take from: `used`, which uses `base`, and `other`,
+/// which neither does. What it is after each change, with whether `used` is then built from
+/// something different.
+fn a_repository_of_crates(folder: &Path) -> (String, Vec<(&'static str, String, bool)>) {
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(folder, "git", &with).trim().to_owned()
+    };
+    let write = |file: &str, text: &str| {
+        fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+        fs::write(folder.join(file), text).unwrap();
+    };
+    let workspace = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nserde = \"1\"\n";
+    fs::create_dir_all(folder).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    write("Cargo.toml", workspace);
+    for name in ["used", "base", "other"] {
+        write(
+            &format!("crates/{name}/Cargo.toml"),
+            // A program of one crate may have the name of another.
+            &format!("[package]\nname = \"{name}\"\nserde.workspace = true\n\n[[bin]]\nname = \"base\"\n"),
+        );
+        write(&format!("crates/{name}/src/lib.rs"), "");
+    }
+    let commit = |what: &str| {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", what]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let first = commit("first");
+    let edits: [(&'static str, &dyn Fn(), bool); 7] = [
+        ("a document", &|| write("docs/design.md", "a"), false),
+        ("another crate", &|| write("crates/other/src/lib.rs", "// a"), false),
+        (
+            "how the repository builds its own",
+            &|| write("Cargo.toml", &format!("{workspace}\n[profile.release]\nlto = true\n")),
+            false,
+        ),
+        ("its code", &|| write("crates/used/src/lib.rs", "// a"), true),
+        ("a crate it uses", &|| write("crates/base/src/lib.rs", "// a"), true),
+        (
+            "what it inherits",
+            &|| write("Cargo.toml", &workspace.replace("\"1\"", "\"2\"")),
+            true,
+        ),
+        (
+            "where it is",
+            &|| fs::rename(folder.join("crates/used"), folder.join("crates/moved")).unwrap(),
+            true,
+        ),
+    ];
+    let after = edits
+        .into_iter()
+        .map(|(what, edit, changes)| {
+            // Each from the first, so that what it changes is all there is.
+            git(&["checkout", "-q", "-B", "main", &first]);
+            edit();
+            (what, commit(what), changes)
+        })
+        .collect();
+    (first, after)
+}
+
+/// The `Cargo.lock` and `flake.lock` of a project that has `used` at one commit and the
+/// input `dep` at another.
+fn locks_of_crates(url: &str, crates_at: &str, input_at: &str) -> (String, String) {
+    let package = |name: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"0.0.0\"\nsource = \"git+{url}?rev={crates_at}#{crates_at}\"\n\n"
+        )
+    };
+    let lock = format!(
+        "version = 4\n\n{}[[package]]\nname = \"mine\"\nversion = \"0.0.0\"\ndependencies = [\n \"used\",\n]\n\n{}",
+        package("base"),
+        package("used")
+    );
+    let flake_lock = serde_json::json!({
+        "nodes": {
+            "root": { "inputs": { "dep": "dep" } },
+            "dep": { "locked": { "type": "git", "url": url, "rev": input_at } }
+        },
+        "root": "root", "version": 7
+    });
+    (lock, serde_json::to_string_pretty(&flake_lock).unwrap())
+}
+
+/// Cargo names a crate by its commit, so one that is moved is built again, with all that
+/// uses it. A take moves it when something it is built from changed, and only then.
+#[test]
+fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_changed() {
+    use crate::admit::Ended;
+    use crate::take::{TakeEnded, TakeOptions, Taken, Took, take};
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let publisher = all_path.join("publisher");
+    let (first, after) = a_repository_of_crates(&publisher);
+    let url = format!("file://{}", publisher.display());
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    for (number, (what, commit, changes)) in after.iter().enumerate() {
+        // The publisher's gate admitted that commit.
+        git(&publisher, &["checkout", "-q", "-B", "channel", commit]);
+        fs::write(
+            publisher.join("channel.json"),
+            format!(r#"{{"project":"dep","commit":"{commit}"}}"#),
+        )
+        .unwrap();
+        git(&publisher, &["add", "channel.json"]);
+        git(&publisher, &["commit", "-q", "-m", "channel"]);
+        git(&publisher, &["update-ref", "refs/provable/channel/main", "HEAD"]);
+
+        let folder = all_path.join(number.to_string());
+        let (origin, work) = (folder.join("origin.git"), folder.join("work"));
+        fs::create_dir(&folder).unwrap();
+        git(&folder, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&folder, &["clone", "-q", "origin.git", "work"]);
+        git(&work, &["config", "user.name", "test"]);
+        git(&work, &["config", "user.email", "test@example.invalid"]);
+        git(&work, &["checkout", "-q", "-b", "main"]);
+        let (lock, flake_lock) = locks_of_crates(&url, &first, &first);
+        fs::write(work.join("Cargo.lock"), &lock).unwrap();
+        fs::write(work.join("flake.lock"), flake_lock).unwrap();
+        fs::create_dir_all(work.join("crates/mine")).unwrap();
+        let manifest = format!("[dependencies]\nused = {{ git = \"{url}\", rev = \"{first}\" }}\n");
+        fs::write(work.join("crates/mine/Cargo.toml"), &manifest).unwrap();
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "first"]);
+        git(&work, &["push", "-q", "origin", "main"]);
+
+        let nix = FakeNix::new(&folder, vec![]);
+        nix.crates.set(true);
+        *nix.updates_to.borrow_mut() = Some(commit.clone());
+        let options = TakeOptions {
+            flake: work.clone(),
+            state: folder.join("state"),
+            input: "dep".into(),
+            branch: "main".into(),
+            remote: "origin".into(),
+            channel: "main".into(),
+            project: "dep".into(),
+            signed_by: vec![],
+        };
+        // The gate does not admit it: what the take committed is what is looked at.
+        let mut seen = None;
+        let took = take(
+            &nix,
+            &options,
+            &mut |checkout, _| {
+                let read = |file: &str| fs::read_to_string(checkout.join(file)).unwrap();
+                seen = Some((
+                    read("Cargo.lock"),
+                    read("crates/mine/Cargo.toml"),
+                    git(checkout, &["log", "-1", "--format=%B"]),
+                ));
+                Ok(Taken {
+                    ended: Ended::Refused,
+                    may_land: None,
+                    run: None,
+                    failed: vec![],
+                    unpublished: None,
+                    unmet: None,
+                })
+            },
+            &mut |_, _, _| panic!("the project declares no command"),
+        )
+        .unwrap();
+        let Took::Tried(record) = took else {
+            panic!("{what}: {took:?}")
+        };
+        let TakeEnded::GateRefused { commit: made } = &record.ended else {
+            panic!("{what}: {record:?}");
+        };
+        let (lock_after, manifest_after, message) = seen.unwrap();
+        match changes {
+            true => {
+                assert_eq!(
+                    made.moved,
+                    ["Cargo.lock", "crates/mine/Cargo.toml", "flake.lock"],
+                    "{what}"
+                );
+                assert_eq!(lock_after, lock.replace(&first, commit), "{what}");
+                assert_eq!(manifest_after, manifest.replace(&first, commit), "{what}");
+                assert!(!message.contains("stay at"), "{what}: {message}");
+            }
+            false => {
+                assert_eq!(made.moved, ["flake.lock"], "{what}");
+                assert_eq!((&lock_after, &manifest_after), (&lock, &manifest), "{what}");
+                assert!(
+                    message.contains(&format!("Its crates stay at {}", &first[..12]))
+                        && message.contains("(base, used)"),
+                    "{what}: {message}"
+                );
+            }
+        }
+        assert!(origin.is_dir());
+    }
+}
+
+/// The check that holds a project's two locks to one source says the same of a crate that
+/// was left where it is as the take that left it: they are one rule, written twice.
+#[test]
+fn real_nix_the_pin_check_takes_a_crate_at_another_commit_only_when_it_is_the_same_there() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let publisher = all_path.join("publisher");
+    let (first, after) = a_repository_of_crates(&publisher);
+    let url = format!("file://{}", publisher.display());
+    // Every commit is reached from a name, as a repository's are.
+    for (_, commit, _) in &after {
+        run_in(&publisher, "git", &["branch", &format!("at-{commit}"), commit]);
+    }
+    // The commands are built together: one evaluation, and one program for each case.
+    let mut cases = vec![("the same commit", first.clone(), false)];
+    cases.extend(after);
+    let mut commands = String::new();
+    for (number, (_, input_at, _)) in cases.iter().enumerate() {
+        let project = all_path.join(format!("project-{number}"));
+        fs::create_dir(&project).unwrap();
+        let (lock, flake_lock) = locks_of_crates(&url, &first, input_at);
+        fs::write(project.join("Cargo.lock"), lock).unwrap();
+        fs::write(project.join("flake.lock"), flake_lock).unwrap();
+        commands.push_str(&format!(
+            "\"{number}\" = builtins.head (plib.cargoPin {{ inherit pkgs; src = {}; input = \"dep\"; }}).command;\n",
+            project.display()
+        ));
+    }
+    let expression = format!(
+        "let pkgs = import {nixpkgs} {{ }}; plib = import {}/lib.nix {{ inherit (pkgs) lib; }}; \
+         in pkgs.linkFarm \"pins\" {{ {commands} }}",
+        helpers.display()
+    );
+    let built = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args([
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let programs = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
+    for (number, (what, input_at, changes)) in cases.iter().enumerate() {
+        let output = std::process::Command::new(programs.join(number.to_string()))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), !changes, "{what}: {said}");
+        if *changes {
+            assert!(
+                said.contains(input_at.as_str()) && said.contains(&first),
+                "{what}: {said}"
+            );
+        }
+    }
 }
 
 /// `provable take`: a repository takes the commit of an input that the input's gate
