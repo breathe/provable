@@ -8,6 +8,7 @@ pub mod cache;
 pub mod confine;
 pub mod detached;
 pub mod events;
+pub mod said;
 pub mod scratch;
 pub mod stderr;
 pub mod usage;

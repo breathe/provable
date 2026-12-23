@@ -2,7 +2,7 @@
 //! run the same code as the binary.
 
 // What running a step needs is a crate of its own, and is named here as the rest is.
-pub use provable_computation::{cache, confine, detached, events, scratch, stderr, usage};
+pub use provable_computation::{cache, confine, detached, events, said, scratch, stderr, usage};
 
 pub mod admit;
 pub mod answer;

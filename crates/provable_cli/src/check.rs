@@ -30,6 +30,7 @@ use crate::nix::{Nix, Spec};
 use crate::order::{before, order_by, predicting, producers, ranks};
 use crate::passes::Records;
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
+use crate::said;
 use crate::scratch;
 use crate::shell::{ShellEnv, ShellError};
 use provable_judgement::{
@@ -405,149 +406,6 @@ pub(crate) fn cause(
         details,
         see,
     })
-}
-
-/// What a tool says when a name does not resolve or an address does not answer.
-const NETWORK_FAILURES: &[&str] = &[
-    "could not resolve host",
-    "couldn't resolve host",
-    "failed to lookup address",
-    "name or service not known",
-    "nodename nor servname provided",
-    "temporary failure in name resolution",
-    "network is unreachable",
-    "couldn't connect to server",
-    "failed to connect to",
-    "getaddrinfo",
-];
-
-/// The first lines of a log, three at most, that say a network was reached for and did not
-/// answer.
-fn reached_for_a_network(log: &Path) -> Vec<String> {
-    let text = fs::read(log)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    text.lines()
-        .filter(|line| {
-            let lower = line.to_lowercase();
-            NETWORK_FAILURES.iter().any(|said| lower.contains(said))
-        })
-        .take(3)
-        .map(|line| line.trim().chars().take(300).collect())
-        .collect()
-}
-
-/// What a tool says of a path it could not use: not there, when it read or started what is
-/// hidden; refused, when it wrote there.
-const READ_FAILURES: &[&str] = &[
-    "operation not permitted",
-    "permission denied",
-    "no such file or directory",
-];
-
-/// The first lines of a log, three at most, that say a path under `home` could not be read,
-/// where that path is in none of the check's `own` folders.
-fn reached_into_home(log: &Path, home: &Path, own: &[PathBuf]) -> Vec<String> {
-    let text = fs::read(log)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    let home = format!("{}/", home.display());
-    let own: Vec<String> = own
-        .iter()
-        .map(|folder| {
-            folder
-                .canonicalize()
-                .unwrap_or_else(|_| folder.clone())
-                .display()
-                .to_string()
-        })
-        .collect();
-    text.lines()
-        .filter(|line| {
-            let lower = line.to_lowercase();
-            READ_FAILURES.iter().any(|said| lower.contains(said))
-                && line
-                    .match_indices(&home)
-                    .any(|(at, _)| !own.iter().any(|folder| line[at..].starts_with(folder.as_str())))
-        })
-        .take(3)
-        .map(|line| line.trim().chars().take(300).collect())
-        .collect()
-}
-
-/// The first lines of a log, three at most, that say a path was not there, where this
-/// machine has it, a check is not shown it (`confine::shows`), and it is in none of the
-/// check's `own` folders.
-fn reached_for_the_machine(log: &Path, own: &[PathBuf]) -> Vec<String> {
-    let text = fs::read(log)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    let unshown = |path: &str| {
-        let path = Path::new(path);
-        let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        path.parent().is_some()
-            && !crate::confine::shows(path)
-            && !["/dev", "/proc"].iter().any(|own| path.starts_with(own))
-            && !own.iter().any(|own| path.starts_with(own) || resolved.starts_with(own))
-            && path.exists()
-    };
-    text.lines()
-        .filter(|line| {
-            line.to_lowercase().contains("no such file or directory")
-                && line
-                    .split(|c: char| c.is_whitespace() || "'\"`‘’“”:,;()".contains(c))
-                    .any(|word| word.starts_with('/') && unshown(word))
-        })
-        .take(3)
-        .map(|line| line.trim().chars().take(300).collect())
-        .collect()
-}
-
-/// What a step's command said of its tests, for the cause of a step that did not pass: the
-/// tests that failed and the ones that started and never finished, as details and as
-/// words. None when it said nothing of any, or none failed and all finished.
-fn tests_said(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> {
-    let said = crate::events::read(&crate::events::file(run_dir, check)).ok()?;
-    let tests = crate::events::tests(&said)?;
-    let unfinished: Vec<&String> = tests.running.iter().map(|(test, _)| test).collect();
-    if tests.failed.is_empty() && unfinished.is_empty() {
-        return None;
-    }
-    let some = |names: &[&String]| {
-        let named: Vec<&str> = names.iter().take(3).map(|name| name.as_str()).collect();
-        match names.len().saturating_sub(3) {
-            0 => named.join(", "),
-            more => format!("{} and {more} more", named.join(", ")),
-        }
-    };
-    let mut words = vec![];
-    if !tests.failed.is_empty() {
-        let failed: Vec<&String> = tests.failed.iter().collect();
-        words.push(format!("{} tests failed: {}", failed.len(), some(&failed)));
-    }
-    if !unfinished.is_empty() {
-        words.push(format!(
-            "{} tests did not finish: {}",
-            unfinished.len(),
-            some(&unfinished)
-        ));
-    }
-    Some((
-        json!({ "failed": tests.failed, "unfinished": unfinished }),
-        words.join("; "),
-    ))
-}
-
-/// The last `lines` lines of a log, for a failed check's cause.
-fn tail(path: &Path, lines: usize) -> Vec<String> {
-    let text = fs::read(path)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..]
-        .iter()
-        .map(|l| l.to_string())
-        .collect()
 }
 
 pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
@@ -2182,7 +2040,7 @@ fn one(
     }
     // What the command said of its tests before it ended or was stopped: which failed, and
     // which had started and never finished.
-    let tests = tests_said(run_dir, &spec.name);
+    let tests = said::tests(run_dir, &spec.name);
     let and_tests = tests.as_ref().map(|(_, said)| format!("; {said}")).unwrap_or_default();
     let stopped = |code: &str, why: String| {
         let summary = format!("{} {why}{and_tests}; see {log_relative}", spec.name);
@@ -2190,7 +2048,7 @@ fn one(
             "group": supervision.group,
             "signals": supervision.signals,
             "timeout": spec.timeout,
-            "log_tail": tail(&log_path, 20),
+            "log_tail": said::tail(&log_path, 20),
             "scratch": scratch.display().to_string(),
         });
         if let Some((tests, _)) = &tests {
@@ -2224,7 +2082,7 @@ fn one(
         );
         let details = json!({
             "exit_code": code,
-            "log_tail": tail(&log_path, 20),
+            "log_tail": said::tail(&log_path, 20),
         });
         let _ = fs::remove_dir_all(&scratch);
         return finish(
@@ -2372,63 +2230,29 @@ fn one(
         (None, Some(signal)) => format!("signal {signal}"),
         _ => "an unknown status".into(),
     };
-    // A check whose network provable cut, and whose log says it reached for one: said in
-    // the summary, since the log's own line names a host and not why it did not answer.
-    let reached = match prepared.confinement.network(spec.network) {
-        Some("cut") => reached_for_a_network(&log_path),
-        _ => vec![],
-    };
-    // And one that saw only what provable names of the machine, whose log says a path in the
-    // home folder could not be read: the tool's line names the path and not that provable
-    // hid it.
-    let named = prepared.confinement.reads() == Some("named");
-    let hid = match &prepared.home {
-        Some(home) if named && reached.is_empty() => reached_into_home(&log_path, home, &prepared.own),
-        _ => vec![],
-    };
-    // Or that a path elsewhere was not there, which is: the reader would find it, and
-    // wonder.
-    let unshown = match named && reached.is_empty() && hid.is_empty() {
-        true => reached_for_the_machine(&log_path, &prepared.own),
-        false => vec![],
-    };
-    let summary = if !hid.is_empty() {
-        format!(
-            "{} ended with {ended}, and its log says it could not read a path in the home folder, of which a \
-             check reads only its own folders (what is there is in no key; a check that needs the machine as it \
-             is declares `host = true`): {}; see {log_relative}",
-            spec.name, hid[0]
-        )
-    } else if !unshown.is_empty() {
-        format!(
-            "{} ended with {ended}, and its log says it did not find a path that this machine has and a check \
-             is not shown (what is there is in no key; a check that needs the machine as it is declares \
-             `host = true`): {}; see {log_relative}",
-            spec.name, unshown[0]
-        )
-    } else if reached.is_empty() {
-        format!("{} ended with {ended}{and_tests}; see {log_relative}", spec.name)
-    } else {
-        format!(
-            "{} ended with {ended}, and its log says it reached for a network, which is cut for a check that \
-             does not declare one (`network = true`): {}; see {log_relative}",
-            spec.name, reached[0]
-        )
+    // What provable hid from it, when its log says it reached for that, is said in the summary.
+    let hidden = said::hidden(
+        &log_path,
+        &prepared.confinement,
+        spec.network,
+        prepared.home.as_deref(),
+        &prepared.own,
+    );
+    let summary = match &hidden {
+        Some(hidden) => format!(
+            "{} ended with {ended}, and its log says {}: {}; see {log_relative}",
+            spec.name, hidden.why, hidden.lines[0]
+        ),
+        None => format!("{} ended with {ended}{and_tests}; see {log_relative}", spec.name),
     };
     let mut details = json!({
         "exit_code": exit_code,
         "signal": signal,
-        "log_tail": tail(&log_path, 20),
+        "log_tail": said::tail(&log_path, 20),
         "scratch": scratch.display().to_string(),
     });
-    if !reached.is_empty() {
-        details["network_refused"] = json!(reached);
-    }
-    if !hid.is_empty() {
-        details["home_refused"] = json!(hid);
-    }
-    if !unshown.is_empty() {
-        details["not_shown"] = json!(unshown);
+    if let Some(hidden) = hidden {
+        details[hidden.detail] = json!(hidden.lines);
     }
     if let Some((tests, _)) = &tests {
         details["tests"] = tests.clone();
