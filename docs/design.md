@@ -577,6 +577,19 @@ it. A claim is a prediction, tested by steps that run anyway.
   refused is a contradiction of something the input admitted, and is told to the input. A
   release is the same span with notes made from its claims.
 
+### What a repository says of itself
+
+A change starts from what a project is meant to do and how far its code is from that. An
+agent that can read both moves toward the target without being told each step, in any
+repository, if they are always kept the same way. So provable holds one short text of rules
+for a repository's documents, and `provable guide docs` prints it.
+
+- **A repository follows it by naming it**, in one line of its agents' instructions. The text
+  comes with the provable it has pinned, so a better rule arrives as any update does.
+- **It says what each document is for, not what it must look like.** There is no template,
+  and a repository has only the documents it needs.
+- **Where a repository differs it says so**, beside that line.
+
 ### Builds
 
 A build is named by its content, and the binary cache is its evidence: when the cache holds

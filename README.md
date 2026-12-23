@@ -52,6 +52,8 @@ Built today, on macOS and Linux:
   often a run for files it never read ended as predicted.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
+- **Rules for a repository's documents** (`provable guide`): `guide docs` prints them, and a
+  repository follows them by naming that command in its agents' instructions.
 - **Root on a machine, approved in person** (`provable root`): a command runs as root
   only once its owner approved it by name, or a declared scope of commands for a while,
   with a key that asks for their touch; each request and run recorded.

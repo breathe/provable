@@ -182,6 +182,7 @@ decides from its own records.
 | `provable show board > board.html` | The same for the newest changes, as one page: a row a change, a column a stage. |
 | `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | What the records say: what a commit still lacks and what of it is asked for, how each take ended, where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
 | `provable shell` | The project's own environment. |
+| `provable guide docs` | How a repository's documents are kept. |
 
 Setting a machine or a project up uses `provable authority` (keys the hardware holds) and
 `provable root` (a command run as root on a machine, approved in person).

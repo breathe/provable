@@ -145,6 +145,27 @@ fn show_is_each_report_under_one_name() {
     );
 }
 
+/// The rules for documents are printed whole and alone, so an agent reads nothing else with
+/// them, and they are the same text the command's help describes it with.
+#[test]
+fn the_rules_for_documents_are_printed_alone() {
+    let printed = run(&["guide", "docs"]);
+    assert!(printed.status.success(), "{printed:?}");
+    let (rules, problems) = said(&printed);
+    assert_eq!(problems, "");
+    for document in ["docs/design.md", "docs/status.md", "AGENTS.md"] {
+        assert!(rules.contains(document), "{document}: {rules}");
+    }
+    assert!(!rules.contains("usage"), "{rules}");
+    let (help, _) = said(&run(&["guide", "docs", "--help"]));
+    assert_eq!(help, format!("usage:\n       provable guide docs\n\n{rules}"));
+    for wrong in [&["guide"][..], &["guide", "code"][..], &["guide", "docs", "more"][..]] {
+        let refused = run(wrong);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(said(&refused).1.contains("its one subject is docs"), "{refused:?}");
+    }
+}
+
 /// Asked for help, every command says it on its standard output, succeeds and does nothing:
 /// it is asked in an empty folder, with an empty home, and both stay so.
 #[test]

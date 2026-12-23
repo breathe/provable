@@ -121,6 +121,7 @@ const USAGE: &str = "usage, what a person types:
        provable show due TARGET              what a commit still lacks, what of it is asked for, and since when it is put off
        provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
+       provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET] [CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
@@ -138,6 +139,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable show due [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] TARGET
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
+       provable guide docs
        provable show costs [--state DIR] [--runs N] [--json] [CHECK]
        provable show keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
@@ -353,6 +355,8 @@ enum Request {
         cache: Option<PathBuf>,
         json: bool,
     },
+    /// Print the rules a repository's documents keep.
+    GuideDocs,
     /// Tell machines to look.
     HintSend(Vec<String>),
     /// Take the hints waiting on the socket this was started with.
@@ -1328,6 +1332,13 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     check,
                 },
             });
+        }
+        Some(c) if c == "guide" => {
+            let words: Vec<String> = args.collect();
+            return match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["docs"] => Ok(Request::GuideDocs),
+                _ => Err(format!("provable guide: its one subject is docs\n{USAGE}")),
+            };
         }
         Some(c) if c == "status" => {
             let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
@@ -3338,6 +3349,10 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Request::GuideDocs => {
+            println!("{}", provable_cli::help::guide_docs());
+            ExitCode::SUCCESS
+        }
         Request::Status { folders, cache, json } => {
             use provable_cli::status::Level;
             let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);

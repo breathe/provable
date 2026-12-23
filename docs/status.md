@@ -103,4 +103,5 @@ that removes it saying why.
 | Where is a check recorded that can only pass once its commit is deployed? | Writing the one known case as a deployment's verify, and seeing what that does not cover |
 | Is what a killed effect left in a service outside provable (a held lock, an orphan) settled as a transaction is? | Killing an apply half way, and seeing what the next one can find out by itself |
 | Can provable say unasked that a check came to cost more, and at which commit? Among many numbers, three runs against three part by chance one time in ten. | One suspected move, run again in turns on the two commits' inputs, and how many of those the records suggest turn out real |
+| Is one line that names the rules for documents enough for agents to follow them? Is any of it worth a check (links, a gap that names no section of the design)? | Some weeks of changes to documents in a few repositories that have only the line: how often a rule was broken, and which |
 | Are builds to be cut finer than a crate, by provable or by another tool? | The share of build time that goes to what no edit touched, from the records |

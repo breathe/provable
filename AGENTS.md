@@ -2,12 +2,9 @@
 
 - provable is a general open-source tool. It names no company, product, service, host or
   person, and its examples use generic names.
-- docs/design.md is the target: the shape provable is meant to have, written so that work
-  can move toward it without being told each step. It does not say what is built. A change
-  to what provable should do changes the design first.
-- docs/status.md says where the code falls short of the design, and nothing else. It stays
-  small and is meant to shrink: whoever closes a gap removes its entry in the same commit,
-  and whoever finds or opens one adds it.
+- docs/design.md is the target and docs/status.md the gaps between it and the code. Work
+  moves toward the design without being told each step. Before changing a document, run
+  `provable guide docs` and follow it (crates/provable_cli/src/help/guide_docs.txt).
 - The names a person types and declares (commands, options, flake attributes, a commit's
   trailers) are part of the design and matter as much as behaviour: they are the model's
   words, few and plain. When one changes, every repository that uses it is moved to the new

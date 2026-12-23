@@ -30,6 +30,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("show signal", include_str!("help/show_signal.txt")),
     ("show evidence", include_str!("help/show_evidence.txt")),
     ("sample", include_str!("help/sample.txt")),
+    (GUIDE_DOCS, include_str!("help/guide_docs.txt")),
     ("run", include_str!("help/run.txt")),
     ("update", include_str!("help/update.txt")),
     ("shell", include_str!("help/shell.txt")),
@@ -44,6 +45,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine service", include_str!("help/machine_service.txt")),
     ("machine turn", include_str!("help/machine_turn.txt")),
 ];
+
+/// The command whose own text is all it says: the rules a repository's documents keep.
+const GUIDE_DOCS: &str = "guide docs";
+
+/// What `provable guide docs` prints.
+pub fn guide_docs() -> &'static str {
+    let (_, text) = COMMANDS
+        .iter()
+        .find(|(command, _)| *command == GUIDE_DOCS)
+        .expect("it is listed");
+    text.trim_end()
+}
 
 /// The line of the usage text that parts what a person types from every command there is.
 const EVERY: &str = "every command and its options";

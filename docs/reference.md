@@ -42,6 +42,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable show signal` | Says how long runs take to say something | [show_signal.txt](../crates/provable_cli/src/help/show_signal.txt) |
 | `provable show evidence` | Reads the records behind an admitted commit together | [show_evidence.txt](../crates/provable_cli/src/help/show_evidence.txt) |
 | `provable sample` | Reads a step while it runs or after it ended | [sample.txt](../crates/provable_cli/src/help/sample.txt) |
+| `provable guide docs` | Prints the rules a repository's documents keep | [guide_docs.txt](../crates/provable_cli/src/help/guide_docs.txt) |
 | `provable run` | Runs a check's command by hand, in its environment | [run.txt](../crates/provable_cli/src/help/run.txt) |
 | `provable update` | Writes what checks generate into the working tree | [update.txt](../crates/provable_cli/src/help/update.txt) |
 | `provable shell` | Starts a command or a shell with the project's tools | [shell.txt](../crates/provable_cli/src/help/shell.txt) |
