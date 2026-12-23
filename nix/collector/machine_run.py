@@ -76,7 +76,10 @@ with subtest("a real run of provable is observed"):
 with subtest("the collector wrote each thing the step did, and ended with the lease"):
     lines = lines_of("/home/asker/fixture/.provable/runs/*/observed.jsonl")
     kinds = {line["kind"] for line in lines}
-    assert {"observer", "fork", "exec", "exit", "open", "look", "mark", "observed"} <= kinds, kinds
+    # Not a mark: one is written only when a look finds nothing waiting, and a run may be
+    # busy to its end. When one is owed is tested with a source the test holds (served.rs).
+    missing = {"observer", "fork", "exec", "exit", "open", "look", "observed"} - kinds
+    assert not missing, missing
     assert "lost" not in kinds, [line for line in lines if line["kind"] == "lost"]
     assert lines[-1]["ended"] == "lease" and lines[-1]["lost"] == 0, lines[-1]
     opens = [line for line in lines if line["kind"] == "open"]
