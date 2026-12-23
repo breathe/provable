@@ -14,6 +14,7 @@
 //! Nothing is run and nothing is measured anew: this reads and adds up.
 
 use provable_steps::State;
+use provable_steps::output::Said;
 use provable_steps::runs::{self, Unread};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -134,20 +135,19 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
                 State::Succeeded | State::Failed => seen.ran += 1,
                 _ => {}
             }
-            let observed = record.observed("observed");
             // A step the observer wrote no process of says so, and was not watched.
-            if observed["observer"].is_string() && observed.get("not_observed").is_none() {
+            let watched = unread.or_count(&run.folder, record.seen()).and_then(Said::seen);
+            if let Some(observed) = watched {
                 seen.watched += 1;
                 let mut opens = 0;
-                for (folder, count) in observed["outside"].as_object().into_iter().flatten() {
-                    let count = count.as_u64().unwrap_or(0) as usize;
+                for (folder, count) in observed.outside {
                     opens += count;
-                    *seen.outside.entry(folder.clone()).or_default() += count;
+                    *seen.outside.entry(folder).or_default() += count;
                 }
                 seen.outside_opens += opens;
                 seen.reached_outside += usize::from(opens > 0);
-                seen.system_opens += observed["system"]["opens"].as_u64().unwrap_or(0) as usize;
-                seen.refused += observed["refused"].as_u64().unwrap_or(0) as usize;
+                seen.system_opens += observed.system.map_or(0, |system| system.opens);
+                seen.refused += observed.refused;
             }
             if let Some(one) = crate::reads::of_step(&record) {
                 seen.predicted += one.predicted;

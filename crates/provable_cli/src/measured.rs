@@ -11,12 +11,11 @@
 //! kept, and is made when it is asked for.
 
 use provable_events::measuring::MetricEvent;
-use provable_observation::observer::Used;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::measurement::{Conditions, How, Measurement, Of, Projection, SENT, Span, Value};
+use provable_steps::output::Said;
 use provable_steps::runs::Run;
 use provable_steps::{State, StepRecord};
-use provable_supervise::Usage;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -178,9 +177,16 @@ fn used(record: &StepRecord) -> Option<Measurement> {
     if record.state != State::Succeeded {
         return None;
     }
-    let usage = serde_json::from_value::<Usage>(record.observed("usage").clone()).ok();
-    let reckoned = serde_json::from_value::<Used>(record.observed("observed")["used"].clone()).ok();
     let (mut values, mut unseen) = (vec![], vec![]);
+    let usage = record.usage().map(Said::seen).unwrap_or_else(|error| {
+        unseen.push(error.to_string());
+        None
+    });
+    let watched = record.seen().map(Said::seen).unwrap_or_else(|error| {
+        unseen.push(error.to_string());
+        None
+    });
+    let reckoned = watched.and_then(|seen| seen.used);
     if let Some(usage) = &usage {
         match usage.whole {
             true => values.push(counted(
@@ -305,11 +311,11 @@ fn conditions(record: &StepRecord) -> Conditions {
     borrowed.sort();
     let mut selected = texts(record.observed("selected"));
     selected.sort();
-    let (observed, ran_on) = (record.observed("observed"), record.observed("ran_on"));
+    let ran_on = record.ran_on().ok().flatten();
     Conditions {
         // A record from before it said so is of a command run by the provable that wrote it,
         // on the system it is for.
-        system: ran_on["system"].as_str().map_or_else(
+        system: ran_on.as_ref().map_or_else(
             || {
                 let os = match std::env::consts::OS {
                     "macos" => "darwin",
@@ -317,13 +323,13 @@ fn conditions(record: &StepRecord) -> Conditions {
                 };
                 format!("{}-{os}", std::env::consts::ARCH)
             },
-            str::to_owned,
+            |on| on.system.clone(),
         ),
-        processor: ran_on["processor"].as_str().map(str::to_owned),
+        processor: ran_on.and_then(|on| on.processor),
         alone,
         borrowed,
         selected,
-        watched: Some(observed.is_object() && observed.get("not_observed").is_none()),
+        watched: Some(matches!(record.seen(), Ok(Said::Seen(_)))),
         unmatched: None,
         beside: texts(&record.observed("scheduled")["beside"]),
     }
@@ -332,6 +338,7 @@ fn conditions(record: &StepRecord) -> Conditions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provable_steps::output::{Observed, Usage, Used};
     use serde_json::json;
 
     /// A step's record as one that succeeded, with `output` what it holds.
@@ -376,15 +383,31 @@ mod tests {
             .unwrap()
         };
         let observed = |whole: bool| {
-            json!({
-                "observer": "o", "version": "1", "covers": ["usage"], "processes": 1, "opens": 0,
-                "used": {
-                    "cpu_seconds": 3.0, "machine_cpu_seconds": 4.0, "energy_joules": 5.0,
-                    "energy_by": "package", "received_bytes": 0, "sent_bytes": 9, "whole": whole,
-                },
+            serde_json::to_value(Observed {
+                used: Some(Used {
+                    energy_joules: Some(5.0),
+                    received_bytes: Some(0),
+                    sent_bytes: Some(9),
+                    whole,
+                    ..Used::default()
+                }),
+                ..Observed::default()
             })
+            .unwrap()
         };
         let (none, unseen) = (Json::Null, json!({ "unobserved": "why" }));
+        // One that cannot be read is said to be so, and is not one that saw nothing.
+        let spoiled = used(&record(
+            json!({ "usage": { "whole": true }, "observed": observed(true) }),
+        ))
+        .unwrap();
+        assert!(
+            spoiled
+                .unseen
+                .iter()
+                .any(|line| line.contains("`usage` cannot be read")),
+            "{spoiled:?}"
+        );
         for (usage, supervised) in [(usage(true), Some(true)), (usage(false), Some(false)), (unseen, None)] {
             for (observed, watched) in [
                 (observed(true), Some(true)),

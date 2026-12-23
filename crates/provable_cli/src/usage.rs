@@ -1,12 +1,12 @@
 //! What a step's command uses of the machine, kept while it runs and with its record.
 //!
-//! The supervisor reads it (`provable_supervise::Usage`); this writes down what it is told.
+//! The supervisor reads it (`provable_supervise::Meter`); this writes down what it is told.
 //! A command that runs for a second or more has a history: one line at its first second,
 //! then one each second, then further apart as it goes on, so a run of an hour leaves some
 //! hundreds of lines and no run leaves many. What it came to is in the step's record, for
 //! every command that ran.
 
-use provable_supervise::Usage;
+use provable_steps::output::Usage;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;

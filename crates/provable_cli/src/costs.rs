@@ -16,6 +16,7 @@
 
 use provable_steps::State;
 use provable_steps::measurement::Measurement;
+use provable_steps::output::Said;
 use provable_steps::runs::{self, Run, Unread};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,27 +152,23 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 continue;
             };
             commands.entry(check.to_owned()).or_default().0.add(seconds);
-            if let Ok(usage) = serde_json::from_value::<provable_supervise::Usage>(record.observed("usage").clone()) {
+            let usage = unread.or_count(&run.folder, record.usage()).and_then(Said::seen);
+            let watched = unread.or_count(&run.folder, record.seen()).and_then(Said::seen);
+            // The observer's is a part when it was not counted to the step's end.
+            let reckoned = watched.and_then(|seen| seen.used).filter(|used| used.whole);
+            if let Some(usage) = &usage {
                 let (processor, memory) = used.entry(check.to_owned()).or_default();
                 processor.add(usage.user_seconds + usage.system_seconds);
                 *memory = usage.memory_peak_bytes.max(*memory);
             }
-            // The observer's is a part when it was not counted to the step's end.
-            let reckoned = &record.observed("observed")["used"];
-            if let Some(joules) = record.observed("usage")["energy_joules"]
-                .as_f64()
-                .or_else(|| reckoned["energy_joules"].as_f64().filter(|_| reckoned["whole"] == true))
-            {
+            let counted = usage.and_then(|usage| usage.energy_joules);
+            if let Some(joules) = counted.or(reckoned.as_ref().and_then(|used| used.energy_joules)) {
                 energy.entry(check.to_owned()).or_default().add(joules);
             }
-            if let (Some(received), Some(sent), true) = (
-                reckoned["received_bytes"].as_f64(),
-                reckoned["sent_bytes"].as_f64(),
-                reckoned["whole"] == true,
-            ) {
+            if let Some((received, sent)) = reckoned.and_then(|used| used.received_bytes.zip(used.sent_bytes)) {
                 let sums = network.entry(check.to_owned()).or_default();
-                sums.0.add(received);
-                sums.1.add(sent);
+                sums.0.add(received as f64);
+                sums.1.add(sent as f64);
             }
             let Ok(events) = fs::read_to_string(run.events(check)) else {
                 continue;

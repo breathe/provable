@@ -23,8 +23,9 @@ mod processor;
 mod usage;
 
 pub use processor::{processor, system_version};
-pub use usage::{Meter, Usage};
+pub use usage::Meter;
 
+use provable_steps::output::Usage;
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, test_kill_process_group, waitid,
 };

@@ -1021,7 +1021,7 @@ struct Attempt {
     processes: std::cell::RefCell<Vec<AttemptProcess>>,
     quiet: std::cell::Cell<Option<f64>>,
     /// What the first command used of the machine.
-    usage: std::cell::RefCell<Option<provable_supervise::Usage>>,
+    usage: std::cell::RefCell<Option<provable_steps::output::Usage>>,
     /// What the first command wrote to its standard error, for a verify step.
     wrote: std::cell::RefCell<Option<crate::stderr::Wrote>>,
 }

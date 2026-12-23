@@ -58,7 +58,8 @@
 //! they are in, and by path. That is a finding, as marked data is: recorded, and deciding
 //! nothing.
 
-use serde::{Deserialize, Serialize};
+use provable_steps::output::{Observed, System, Unplaced, Used};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -212,137 +213,8 @@ pub struct Reckoned {
     pub network: bool,
 }
 
-/// What a step's processes used, as an observer that covers `usage` counted it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Used {
-    /// How long they ran, over every processor.
-    pub cpu_seconds: f64,
-    /// How long anything on the machine ran, over the stretches in which they did.
-    pub machine_cpu_seconds: f64,
-    /// Their part of the processor's energy, reckoned from their part of the time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub energy_joules: Option<f64>,
-    /// What that is a part of: all that was drawn over the same stretches, by what
-    /// `energy_by` names (`cores`, or the whole `package`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drawn_joules: Option<f64>,
-    /// `none` where the machine's processor counts no energy, and so none is said.
-    pub energy_by: String,
-    /// The bytes they had from other machines and gave them, where the observer counts
-    /// them: what the programs were sent and sent, not what went over the machine's own
-    /// loopback nor what the network's protocols add.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub received_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sent_bytes: Option<u64>,
-    /// Whether it is all of it: counted up to the step's end, with nothing lost.
-    pub whole: bool,
-}
-
-/// The opens of files the operating system shipped: the system's `build`, how many, and
-/// how many by folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct System {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build: Option<String>,
-    pub opens: usize,
-    pub folders: BTreeMap<String, usize>,
-}
-
-/// Opens the observer could not place, of one kind: by one `program` (empty when the
-/// observer did not say what the process ran), of one `path` as the kernel gave it; how
-/// many, and how many of those failed (the file was looked for and not opened).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Unplaced {
-    pub program: String,
-    pub path: String,
-    pub opens: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub failed: usize,
-}
-
 /// The most kinds of unplaced open one step's record lists.
 pub const UNPLACED_LIMIT: usize = 40;
-
-/// What a step record says of what was observed of it (`output.observed`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Observed {
-    /// The observer, as it named itself, its version, and the kinds of event it said it
-    /// writes: a kind it does not cover is not seen, and its absence here says nothing.
-    pub observer: String,
-    pub version: String,
-    pub covers: Vec<String>,
-    /// Which processes the observer said it follows (`descendants`, and for one given the
-    /// run's folders, the programs under them that the system starts), and how many of
-    /// the step's processes it followed for that and not by descent.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub follows: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub adopted: usize,
-    /// The length of the path the observer reported whole when the run proved it, before
-    /// any step, and how many of the step's opens were of a longer path: those were not
-    /// proven to be whole.
-    #[serde(default)]
-    pub proven_path_bytes: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub longer: usize,
-    /// How many processes descended from the step's command, and how many files they
-    /// opened in all.
-    pub processes: usize,
-    pub opens: usize,
-    /// How many files they asked about without opening (`stat`, `access`), where the
-    /// observer covers that (`look`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub looks: usize,
-    /// Of those, the opens of files outside the step's own folders, the Nix store and the
-    /// devices: how many by the folder the file is in (its first two parts), and each path
-    /// once with how it was opened or asked about (`r`, `w`; `s` for one asked about and
-    /// there; `-` for one looked for and not there, or `?` when its path is only the name
-    /// as the program asked for it, links not followed; and both for one whose outcome was
-    /// not seen), in order of path, up to a limit.
-    pub outside: BTreeMap<String, usize>,
-    pub paths: Vec<(String, String)>,
-    /// The opens of files the operating system shipped, where it keeps those apart: not
-    /// among `outside`, since they are the system's build and not this machine's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<System>,
-    /// How many opens and looks the step's confinement refused: those that failed of what it
-    /// hid from the step (the home folder of whoever ran provable, or all of the machine but
-    /// what is named). Not among `outside` or `paths`: the answer is the same whatever is
-    /// there, so it is one the key need not fix.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub refused: usize,
-    /// How many opens were of a path the observer could not make whole.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unresolved: usize,
-    /// Those opens by what is known of each: the program that made it and the path as the
-    /// kernel gave it, which is not whole (what follows a link, or a name relative to a
-    /// folder that could not be told). The most frequent first, up to a limit, with how
-    /// many kinds more there were.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unplaced: Vec<Unplaced>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unplaced_more: usize,
-    /// How many paths more there were than are listed.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub more: usize,
-    /// Whether the kernel dropped events while the step's command ran: what is listed is
-    /// then not all there was.
-    pub lost: bool,
-    /// Whether the observer had not written up to the step's end when the step was read:
-    /// the same, for another reason.
-    pub behind: bool,
-    /// Lines of the observer's that could not be read.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unread: usize,
-    /// What the step's processes used, where the observer covers that (`usage`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used: Option<Used>,
-}
-
-fn is_zero(count: &usize) -> bool {
-    *count == 0
-}
 
 /// A lease held on an observer: its pipe, written to every so often for as long as the
 /// run lives, and closed when this is dropped. An observer may stop of its own accord

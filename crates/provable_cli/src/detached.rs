@@ -12,7 +12,8 @@
 //! interrupted) is removing the job, which ends its processes. A job's processes are not
 //! provable's descendants, so the run's observer does not see them, and the step says so.
 
-use provable_supervise::{Containment, Limits, Meter, Reason, Supervision, Usage};
+use provable_steps::output::Usage;
+use provable_supervise::{Containment, Limits, Meter, Reason, Supervision};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;

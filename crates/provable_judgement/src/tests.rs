@@ -407,7 +407,8 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
     ("provable-records", &[]),
     ("provable-events", &[]),
     ("provable-event-tools", &["provable-events"]),
-    ("provable-supervise", &[]),
+    // It fills in what a step's record says a command used, as the record's own type.
+    ("provable-supervise", &["provable-steps"]),
     ("provable-trust", &[]),
     ("provable-steps", &["provable-records"]),
     // Deciding runs nothing: records and what they mean, and nothing that starts a process,

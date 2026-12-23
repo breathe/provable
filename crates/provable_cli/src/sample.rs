@@ -837,7 +837,7 @@ pub fn first_line(found: &Value) -> String {
         }
         _ => String::new(),
     };
-    let used = match serde_json::from_value::<provable_supervise::Usage>(found["usage"].clone()) {
+    let used = match serde_json::from_value::<provable_steps::output::Usage>(found["usage"].clone()) {
         Ok(used) => {
             let how_much = match (found["running"].as_bool(), used.whole) {
                 (Some(true), _) => "so far used",

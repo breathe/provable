@@ -21498,7 +21498,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
         "{ran:#?}"
     );
-    let observed = |name: &str| -> provable_observation::observer::Observed {
+    let observed = |name: &str| -> provable_steps::output::Observed {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["observed"].clone()).unwrap()
     };
@@ -21852,7 +21852,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         "{words:?}"
     );
     assert!(rest.is_empty(), "a run this short renews nothing");
-    let seen: provable_observation::observer::Observed =
+    let seen: provable_steps::output::Observed =
         serde_json::from_value(ran.outcomes[0].record.output["observed"].clone()).unwrap();
     assert_eq!(
         (

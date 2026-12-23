@@ -397,7 +397,7 @@ pub struct Unread {
 
 impl Unread {
     /// What was read, or nothing, counted.
-    pub fn or_count<T>(&mut self, of: &Path, read: Result<T, Error>) -> Option<T> {
+    pub fn or_count<T, E: std::fmt::Display>(&mut self, of: &Path, read: Result<T, E>) -> Option<T> {
         match read {
             Ok(read) => Some(read),
             Err(error) => {

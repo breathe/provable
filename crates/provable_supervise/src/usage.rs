@@ -13,7 +13,7 @@
 //! exact processor time that belongs to processes that were read.
 
 use crate::follow::{self, Follower};
-use serde::{Deserialize, Serialize};
+use provable_steps::output::Usage;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::{Duration, Instant};
@@ -38,35 +38,6 @@ impl Counts {
     fn own(&self) -> f64 {
         self.user + self.system
     }
-}
-
-/// What a command and the processes it started have used so far.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Usage {
-    /// Processor time in user code and in the system for it: of the command and of every
-    /// process waited for below it.
-    pub user_seconds: f64,
-    pub system_seconds: f64,
-    /// The memory the processes held at the newest reading, added up.
-    pub memory_bytes: u64,
-    /// The most they held at any one reading.
-    pub memory_peak_bytes: u64,
-    /// What the disk was asked for, and not what was found in the system's cache.
-    pub disk_read_bytes: u64,
-    pub disk_written_bytes: u64,
-    /// The processor's energy, where the system says it (macOS).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub energy_joules: Option<f64>,
-    /// Whether the command was read once it had ended, so that its time is all of it. False
-    /// while it runs, and for one whose exit another program took first.
-    pub whole: bool,
-    /// How many processes were read.
-    pub processes: usize,
-    /// The part of the processor time, from 0 to 1, that belongs to processes that were
-    /// read: what the counts that no parent adds up are of. Absent where nothing is missed
-    /// by a process ending between two readings.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub covered: Option<f64>,
 }
 
 /// Reads what a process and its descendants use, while they run.

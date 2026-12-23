@@ -532,6 +532,7 @@ name = "provable-observation"
 version = "0.0.0"
 dependencies = [
  "provable-observe",
+ "provable-steps",
  "serde",
  "serde_json",
  "tempfile",
@@ -568,6 +569,7 @@ dependencies = [
 name = "provable-supervise"
 version = "0.0.0"
 dependencies = [
+ "provable-steps",
  "rustix",
  "serde",
  "signal-hook",

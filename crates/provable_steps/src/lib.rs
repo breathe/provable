@@ -11,6 +11,7 @@
 //! read of a step as a [`measurement`]. The [`runs`] a state folder keeps are read there.
 
 pub mod measurement;
+pub mod output;
 pub mod runs;
 pub mod transaction;
 
@@ -186,20 +187,20 @@ pub struct StepRecord {
     ///   (`not_returned`), which fails the step.
     ///
     /// What its command did:
-    /// - `phases`: each part of the step in order, with its `seconds`.
+    /// - `phases`: each part of the step in order, with its `seconds` ([`output::Phase`]).
     /// - `supervision`: how its processes were held together, and how they ended
     ///   (`provable_supervise::Supervision`).
     /// - `ran_on`: the machine: its `system`, that system's `version` and its `processor`, each
-    ///   when the system names it.
+    ///   when the system names it ([`output::RanOn`]).
     /// - `usage`: the processor, memory, disk and energy they used
-    ///   (`provable_supervise::Usage`), or why that is `unobserved`.
+    ///   ([`output::Usage`]), or why that is `unobserved`.
     /// - `quiet_seconds`: the longest the command went without adding to its log, which a
     ///   later run's silence is compared with.
     /// - `inputs_read`: how many `files` its inputs hold and how many it `read`; `by`
     ///   `observer` when one saw it and not the files' access times, and then whether files
     ///   asked about and not opened count (`looks`); or why it is `unobserved`.
     ///   `inputs_read_error`: why what it read could not be kept for a prediction.
-    /// - `observed`: what the machine's observer saw of it (`provable_observation::observer::Observed`),
+    /// - `observed`: what the machine's observer saw of it ([`output::Observed`]),
     ///   or why it was `not_observed`.
     /// - `store`: what the Nix store gained and lost during each part of the step
     ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:

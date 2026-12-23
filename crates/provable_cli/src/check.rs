@@ -36,6 +36,7 @@ use provable_judgement::{
     read_manifest, record_manifest, record_pass, record_remade,
 };
 use provable_records::{Name, Schema, Store};
+use provable_steps::output::{Phase, RanOn, Said};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, runs, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use serde::Serialize;
@@ -108,12 +109,6 @@ pub struct Outcome {
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Phases(Vec<Phase>);
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Phase {
-    pub phase: &'static str,
-    pub seconds: f64,
-}
-
 /// What the Nix store gained while a step ran, phase by phase: a measurement, read from
 /// the store's own numbering of what it registered, and no part of the step's key or its
 /// pass. Nix fetched or built those paths for whoever asked while the phase ran: the
@@ -171,14 +166,14 @@ impl Phases {
         let started = Instant::now();
         let value = f();
         self.0.push(Phase {
-            phase,
+            phase: phase.into(),
             seconds: started.elapsed().as_secs_f64(),
         });
         value
     }
 
-    pub fn names(&self) -> Vec<&'static str> {
-        self.0.iter().map(|p| p.phase).collect()
+    pub fn names(&self) -> Vec<&str> {
+        self.0.iter().map(|p| p.phase.as_str()).collect()
     }
 }
 
@@ -327,7 +322,7 @@ pub struct Recheck {
     /// `observe`): the files its processes opened outside the step's own folders. It is
     /// held here, with the run of the pass again, so that it goes where that goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed: Option<provable_observation::observer::Observed>,
+    pub observed: Option<provable_steps::output::Observed>,
     /// The version of the system it ran on, as a pass says its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_version: Option<String>,
@@ -350,7 +345,7 @@ pub struct Observed {
     pub newest_failed: Option<String>,
     /// How many of those runs an observer watched, and what the newest of them saw.
     pub watched: usize,
-    pub newest_watched: Option<provable_observation::observer::Observed>,
+    pub newest_watched: Option<provable_steps::output::Observed>,
 }
 
 /// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
@@ -478,12 +473,8 @@ fn rechecked(store: &Records, run: &str, record: &mut StepRecord, now: &mut Tall
         agreed: !failed,
         outputs_agreed,
         // A step that says it was not observed holds a reason there and nothing seen.
-        observed: record
-            .output
-            .get("observed")
-            .filter(|said| said.get("not_observed").is_none())
-            .and_then(|said| serde_json::from_value(said.clone()).ok()),
-        system_version: record.observed("ran_on")["version"].as_str().map(str::to_owned),
+        observed: record.seen().ok().and_then(Said::seen),
+        system_version: record.ran_on().ok().flatten().and_then(|on| on.version),
     };
     record
         .output
@@ -1714,7 +1705,7 @@ fn one(
         };
         if let Some(looked_up) = looked.take() {
             phases.0.push(Phase {
-                phase: "key",
+                phase: "key".into(),
                 seconds: looked_up.elapsed().as_secs_f64(),
             });
         }
@@ -1853,7 +1844,7 @@ fn one(
             Ok(Some(taken)) => {
                 if let Some(waited) = taken.waited {
                     phases.0.push(Phase {
-                        phase: "turn",
+                        phase: "turn".into(),
                         seconds: asked.elapsed().as_secs_f64(),
                     });
                     let waited = json!({ "waited_seconds": waited, "waited_for": taken.holder });
@@ -2061,7 +2052,7 @@ fn one(
             if machine.exclusive || machine.waited.is_some() {
                 // A phase where it counts: an exclusive check's, or one that waited for one.
                 phases.0.push(Phase {
-                    phase: "machine",
+                    phase: "machine".into(),
                     seconds: asked.elapsed().as_secs_f64(),
                 });
                 record.output.insert(
@@ -2357,11 +2348,12 @@ fn one(
         .insert("usage".into(), crate::usage::recorded(supervision.usage.as_ref()));
     record.output.insert(
         "ran_on".into(),
-        json!({
-            "system": system,
-            "version": nix.system_version(),
-            "processor": provable_supervise::processor(),
-        }),
+        serde_json::to_value(RanOn {
+            system: system.to_owned(),
+            version: nix.system_version(),
+            processor: provable_supervise::processor(),
+        })
+        .expect("plain data"),
     );
     // What it said it found, whatever comes of the step: a measurement that failed or
     // could not observe now says why in its numbers as much as one that passed.
