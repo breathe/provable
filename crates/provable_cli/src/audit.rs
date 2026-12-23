@@ -9,11 +9,11 @@
 //! ambient: variables in this environment through which a tool would find credentials no
 //! route names. Under them, the findings: each line something to act on.
 
+use provable_steps::runs::{self, Unread};
 use provable_trust::algorithms::{Surface, migration, standing};
 use provable_trust::{FAMILIES, Form, Routes};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// What a flake asks of a machine's authorities and pins of its keys.
@@ -112,30 +112,26 @@ fn bare(key: &str) -> String {
 }
 
 /// When each authority was last used by a step recorded under `state`, and by which step:
-/// a step's `trust` lines name the chain, the authority last.
-pub fn last_uses(state: &Path) -> BTreeMap<String, (String, String)> {
+/// a step's `trust` lines name the chain, the authority last. And what could not be read,
+/// since an authority nothing used is one a person may remove.
+pub fn last_uses(state: &Path) -> (BTreeMap<String, (String, String)>, Unread) {
     let mut uses: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let Ok(runs) = fs::read_dir(state.join("runs")) else {
-        return uses;
-    };
-    for run in runs.flatten() {
-        let Ok(steps) = fs::read_dir(run.path().join("steps")) else {
-            continue;
-        };
-        for step in steps.flatten() {
-            let Ok(bytes) = fs::read(step.path()) else { continue };
-            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let mut unread = Unread::default();
+    let runs = unread.or_count(state, runs::newest(state)).unwrap_or_default();
+    for run in &runs {
+        for step in unread.or_count(&run.folder, run.steps()).unwrap_or_default() {
+            let Some(record) = unread.or_count(&step.path, step.read()) else {
                 continue;
             };
-            let ended = record["ended"].as_str().unwrap_or_default().to_owned();
-            let named = format!(
-                "runs/{}/steps/{}",
-                run.file_name().to_string_lossy(),
-                step.file_name().to_string_lossy()
-            );
-            for line in record["trust"].as_array().into_iter().flatten() {
+            let ended = record.ended.unwrap_or_default();
+            let named = step
+                .path
+                .strip_prefix(state)
+                .unwrap_or(&step.path)
+                .display()
+                .to_string();
+            for line in &record.trust {
                 // `<domain>: <root> > … > <authority> (<kept> <source>)`
-                let Some(line) = line.as_str() else { continue };
                 let chain = line.split(" (").next().unwrap_or_default();
                 let chain = chain.split_once(": ").map_or(chain, |(_, chain)| chain);
                 let Some(authority) = chain.split(" > ").last() else {
@@ -148,7 +144,7 @@ pub fn last_uses(state: &Path) -> BTreeMap<String, (String, String)> {
             }
         }
     }
-    uses
+    (uses, unread)
 }
 
 /// The audit of `routes` against what the flake declares. `public` gives a hardware route's

@@ -13,11 +13,11 @@
 //! one.
 
 use crate::sample::millis;
+use provable_steps::runs::{self, Run, Unread};
 use provable_steps::{State, StepRecord};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 /// How many of the newest runs are read when no number is given.
@@ -86,43 +86,31 @@ pub struct RunSignal {
 }
 
 /// The newest `runs` runs in `state`, newest first, each as far as its records say. A run
-/// without a beginning that can be read is left out.
-pub fn runs(state: &Path, runs: usize) -> Result<Vec<RunSignal>, String> {
-    let folder = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&folder)
-        .map_err(|e| format!("{}: {e}", folder.display()))?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    Ok(names
+/// without a beginning is left out; what could not be read is said with them.
+pub fn runs(state: &Path, count: usize) -> Result<(Vec<RunSignal>, Unread), String> {
+    let mut unread = Unread::default();
+    let signals = runs::newest(state)
+        .map_err(|error| error.to_string())?
         .iter()
-        .rev()
-        .filter_map(|run| run_signal(&folder.join(run), run))
-        .take(runs)
-        .collect())
+        .filter_map(|run| run_signal(run, &mut unread))
+        .take(count)
+        .collect();
+    Ok((signals, unread))
 }
 
 /// When a run began and which command it was, from `beginning.json`, else `run.json`.
-fn beginning(folder: &Path) -> Option<(String, String)> {
-    ["beginning.json", "run.json"].iter().find_map(|file| {
-        let record: Value = serde_json::from_slice(&fs::read(folder.join(file)).ok()?).ok()?;
-        Some((
-            record["started"].as_str()?.to_owned(),
-            record["command"].as_str().unwrap_or_default().to_owned(),
-        ))
-    })
+fn beginning(run: &Run, unread: &mut Unread) -> Option<(String, String)> {
+    if let Some(began) = unread.or_count(&run.folder, run.beginning())? {
+        return Some((began.started, began.command));
+    }
+    let record = unread.or_count(&run.folder, run.record())??;
+    Some((record.started, record.command))
 }
 
-fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
-    let (started, command) = beginning(folder)?;
+fn run_signal(run: &Run, unread: &mut Unread) -> Option<RunSignal> {
+    let (started, command) = beginning(run, unread)?;
     let began = millis(&started)?;
-    let mut steps: Vec<StepRecord> = fs::read_dir(folder.join("steps"))
-        .map(|entries| {
-            entries
-                .filter_map(|entry| serde_json::from_slice(&fs::read(entry.ok()?.path()).ok()?).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut steps = unread.steps(run);
     let ended = |step: &StepRecord| step.ended.as_deref().and_then(millis);
     steps.sort_by_key(|step| (ended(step).unwrap_or(i64::MAX), step.position));
     // A command the run's interruption stopped has failed, and says nothing of the change.
@@ -142,7 +130,8 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
             None => (None, None),
         },
     };
-    let cut_short = folder.join("stopped.json").exists()
+    // One that is there and cannot be read says that the run stopped, all the same.
+    let cut_short = !matches!(run.stopped(), Ok(None))
         || steps.is_empty()
         || (failed.is_none()
             && steps.iter().any(|step| {
@@ -170,7 +159,7 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
     {
         // Its tests, where its command said them as events: the slowest of them is the
         // least the step can take.
-        let said = crate::events::read(&folder.join("events").join(format!("{}.jsonl", step.step))).unwrap_or_default();
+        let said = crate::events::read(&run.events(&step.step)).unwrap_or_default();
         for (test, took) in crate::events::tests(&said).map(|found| found.took).unwrap_or_default() {
             tests.insert((step.step.clone(), test), took);
         }
@@ -210,7 +199,7 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
         split.overlapped = (-rest).max(0.0);
     }
     Some(RunSignal {
-        run: run.to_owned(),
+        run: run.id.clone(),
         command,
         started,
         class,
@@ -280,8 +269,8 @@ fn rounded(seconds: f64) -> f64 {
 /// build's runs and a check's say different things and one would hide the other: for each,
 /// each class's count, median and 90th percentile, and for its runs that ran, where their
 /// time went: the split, the checks whose commands took most, and provable's phases that
-/// took most.
-pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
+/// took most. `unread` says what could not be read, when something could not.
+pub fn json(state: &Path, signals: &[RunSignal], unread: &Unread) -> Value {
     let mut commands: Vec<&str> = signals.iter().map(|signal| signal.command.as_str()).collect();
     commands.sort();
     commands.dedup();
@@ -294,12 +283,16 @@ pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
             group
         })
         .collect();
-    json!({
+    let mut report = json!({
         "schema": "provable.signal.v1",
         "state": state.display().to_string(),
         "by_command": by_command,
         "runs": signals,
-    })
+    });
+    if let Some(unread) = unread.said() {
+        report["unread"] = unread.into();
+    }
+    report
 }
 
 /// One command's runs: their classes, and where the time of those that ran went.
@@ -381,6 +374,7 @@ pub fn said(report: &Value) -> String {
         report["runs"].as_array().map_or(0, Vec::len),
         report["state"].as_str().unwrap_or_default(),
     )];
+    lines.extend(report["unread"].as_str().map(str::to_owned));
     for group in groups {
         let classes = &group["classes"];
         let count = |class: &str| classes[class]["runs"].as_u64().unwrap_or(0);
@@ -475,7 +469,15 @@ pub fn said(report: &Value) -> String {
 mod tests {
     use super::*;
     use provable_steps::{ActsAs, Kind};
+    use std::fs;
     use std::path::PathBuf;
+
+    /// The runs of a state folder whose every record can be read.
+    fn runs(state: &Path, count: usize) -> Result<Vec<RunSignal>, String> {
+        let (signals, unread) = super::runs(state, count)?;
+        assert_eq!(unread, Unread::default());
+        Ok(signals)
+    }
 
     fn write(path: PathBuf, value: &Value) {
         fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
@@ -589,8 +591,13 @@ mod tests {
             .collect();
         fs::create_dir_all(s.join("runs/r1/events")).expect("folder");
         fs::write(s.join("runs/r1/events/tests.jsonl"), lines).expect("events");
+        // A record of a later form is said to be unread, and counted as nothing else.
+        write(
+            s.join("runs/r1/steps/04_later.json"),
+            &json!({ "schema": "provable.step.v9", "step": "later" }),
+        );
 
-        let signals = runs(s, RUNS).expect("read");
+        let (signals, unread) = super::runs(s, RUNS).expect("read");
         let [signal] = signals.as_slice() else {
             panic!("one run: {signals:?}")
         };
@@ -608,7 +615,8 @@ mod tests {
                 overlapped: 0.0,
             }
         );
-        let report = json(s, &signals);
+        let report = json(s, &signals, &unread);
+        assert!(said(&report).contains("1 record could not be read"), "{report}");
         assert_eq!(report["schema"], "provable.signal.v1");
         let check = &report["by_command"][0];
         assert_eq!(check["command"], "check");
@@ -697,7 +705,7 @@ mod tests {
                 ("r1", Class::Ran)
             ]
         );
-        let report = json(s, &signals);
+        let report = json(s, &signals, &Unread::default());
         let commands: Vec<&str> = report["by_command"]
             .as_array()
             .expect("groups")
@@ -816,7 +824,7 @@ mod tests {
         };
         assert_eq!(signal.split.unaccounted, 0.0);
         assert_eq!(signal.split.overlapped, 7.0);
-        let report = json(s, &signals);
+        let report = json(s, &signals, &Unread::default());
         assert!(
             said(&report).contains("7s of it ran beside other steps"),
             "{}",

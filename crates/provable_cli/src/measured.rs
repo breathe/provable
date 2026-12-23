@@ -14,6 +14,8 @@ use provable_events::measuring::MetricEvent;
 use provable_observe::run::Used;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::measurement::{Conditions, How, Measurement, Of, Projection, SENT, Span, Value};
+use provable_steps::runs::Run;
+use provable_steps::{State, StepRecord};
 use provable_supervise::Usage;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -22,7 +24,7 @@ use std::path::Path;
 /// How many of a step's tests, the slowest, are each a value of `tests`.
 pub const TESTS: usize = 20;
 
-type Project = fn(&Path, &Json) -> Result<Option<Measurement>, String>;
+type Project = fn(&Path, &StepRecord) -> Result<Option<Measurement>, String>;
 
 /// Those that are written: each by its name and version.
 const WRITTEN: [(&str, u32, Project); 2] = [(SENT, 1, sent), ("tests", 1, tests)];
@@ -50,7 +52,7 @@ fn name(run: &str, step: &str, projection: &str) -> Result<Name, String> {
 
 /// Record what will not be there to be read later of the step that `record` is of; nothing
 /// for a projection that found nothing.
-pub fn keep(state: &Path, record: &Json) -> Result<(), String> {
+pub fn keep(state: &Path, record: &StepRecord) -> Result<(), String> {
     for (projection, _, project) in WRITTEN {
         let Some(measurement) = project(state, record)? else {
             continue;
@@ -65,13 +67,10 @@ pub fn keep(state: &Path, record: &Json) -> Result<(), String> {
 /// Every measurement of the step that `record` is of. One that is written is read, or, for
 /// a run that recorded none or by an earlier version of the projection, made now from the
 /// events while they are there.
-pub fn of(state: &Path, record: &Json) -> Result<Vec<Measurement>, String> {
-    let (Some(run), Some(step)) = (record["run"].as_str(), record["step"].as_str()) else {
-        return Ok(vec![]);
-    };
+pub fn of(state: &Path, record: &StepRecord) -> Result<Vec<Measurement>, String> {
     let mut found = vec![];
     for (projection, version, project) in WRITTEN {
-        let name = name(run, step, projection)?;
+        let name = name(&record.run, &record.step, projection)?;
         let kept: Option<Measurement> =
             provable_records::read(&DirectoryStore::new(state), &name).map_err(|error| format!("{name}: {error}"))?;
         found.extend(match kept {
@@ -84,18 +83,15 @@ pub fn of(state: &Path, record: &Json) -> Result<Vec<Measurement>, String> {
 }
 
 /// The events of the step that `record` is of, and where they are in the state folder.
-fn events(state: &Path, record: &Json) -> Result<(Vec<crate::events::Entry>, String), String> {
-    let (run, step) = (
-        record["run"].as_str().unwrap_or(""),
-        record["step"].as_str().unwrap_or(""),
-    );
-    let file = crate::events::file(&state.join("runs").join(run), step);
+fn events(state: &Path, record: &StepRecord) -> Result<(Vec<crate::events::Entry>, String), String> {
+    let file = Run::of(state, &record.run).events(&record.step);
     let entries = crate::events::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok((entries, format!("runs/{run}/events/{step}.jsonl")))
+    let there = file.strip_prefix(state).unwrap_or(&file).display().to_string();
+    Ok((entries, there))
 }
 
 /// The numbers the step's command sent, whatever came of it.
-fn sent(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
+fn sent(state: &Path, record: &StepRecord) -> Result<Option<Measurement>, String> {
     let (entries, recording) = events(state, record)?;
     let mut values: Vec<Value> = vec![];
     let mut unread = 0;
@@ -132,8 +128,8 @@ fn sent(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
 
 /// How long the tests of a step that succeeded took: how many ran, their seconds in all
 /// (each whole, though they run beside one another), and those of the slowest.
-fn tests(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
-    if record["state"] != "Succeeded" {
+fn tests(state: &Path, record: &StepRecord) -> Result<Option<Measurement>, String> {
+    if record.state != State::Succeeded {
         return Ok(None);
     }
     let (entries, recording) = events(state, record)?;
@@ -178,13 +174,12 @@ fn tests(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
 
 /// What the command of a step that succeeded used of the machine. What was not seen, or not
 /// to the end, is no value: it is never none used.
-fn used(record: &Json) -> Option<Measurement> {
-    let output = &record["output"];
-    if record["state"] != "Succeeded" {
+fn used(record: &StepRecord) -> Option<Measurement> {
+    if record.state != State::Succeeded {
         return None;
     }
-    let usage = serde_json::from_value::<Usage>(output["usage"].clone()).ok();
-    let reckoned = serde_json::from_value::<Used>(output["observed"]["used"].clone()).ok();
+    let usage = serde_json::from_value::<Usage>(record.observed("usage").clone()).ok();
+    let reckoned = serde_json::from_value::<Used>(record.observed("observed")["used"].clone()).ok();
     let (mut values, mut unseen) = (vec![], vec![]);
     if let Some(usage) = &usage {
         match usage.whole {
@@ -235,7 +230,7 @@ fn used(record: &Json) -> Option<Measurement> {
     // The same work takes a slow core twice the time of a fast one, for less energy.
     unseen.push("which of the processor's cores it ran on, and how fast they ran".into());
     let mut made = measurement(record, ("used", 1), values, unseen, None)?;
-    made.conditions.unmatched = output["cache"]["slot"]
+    made.conditions.unmatched = record.observed("cache")["slot"]
         .is_string()
         .then(|| "part of its work may have been done in the folder it keeps".into());
     Some(made)
@@ -253,7 +248,7 @@ fn counted(name: &str, unit: Option<&str>, reading: f64) -> Value {
 /// The measurement of the step that `record` is of that holds `values`; none when there
 /// are none.
 fn measurement(
-    record: &Json,
+    record: &StepRecord,
     (projection, version): (&str, u32),
     values: Vec<Value>,
     mut unseen: Vec<String>,
@@ -263,20 +258,18 @@ fn measurement(
         return None;
     }
     unseen.insert(0, "what ran on the machine that was not provable's".to_owned());
-    if let Some(why) = record["output"]["machine"]["unheld"].as_str() {
+    if let Some(why) = record.observed("machine")["unheld"].as_str() {
         unseen.push(format!("whether another step had the machine alone: {why}"));
     }
-    let process = &record["processes"][0];
-    let text = |value: &Json| value.as_str().map(str::to_owned);
     Some(Measurement {
         of: Of {
-            run: text(&record["run"])?,
-            step: text(&record["step"])?,
-            key: text(&record["key"]),
+            run: record.run.clone(),
+            step: record.step.clone(),
+            key: record.key.clone(),
         },
-        span: text(&process["started"]).map(|from| Span {
-            from,
-            to: text(&process["ended"]),
+        span: record.processes.first().map(|process| Span {
+            from: process.started.clone(),
+            to: process.ended.clone(),
         }),
         values,
         unseen,
@@ -290,19 +283,18 @@ fn measurement(
 }
 
 /// What a step's record says held while its command ran.
-fn conditions(record: &Json) -> Conditions {
-    let output = &record["output"];
+fn conditions(record: &StepRecord) -> Conditions {
     let texts = |list: &Json| -> Vec<String> {
         let list = list.as_array().into_iter().flatten();
         list.filter_map(|one| one.as_str().map(str::to_owned)).collect()
     };
     // The record speaks of the machine only when the step had it alone, waited for one that
     // did, or could not hold it: a step that says nothing shared it.
-    let alone = match &output["machine"] {
+    let alone = match record.observed("machine") {
         machine if machine["unheld"].is_string() => None,
         machine => Some(machine["exclusive"] == true),
     };
-    let mut borrowed: Vec<String> = output["borrows"]["held"]
+    let mut borrowed: Vec<String> = record.observed("borrows")["held"]
         .as_array()
         .into_iter()
         .flatten()
@@ -311,13 +303,13 @@ fn conditions(record: &Json) -> Conditions {
         .filter_map(|held| Some(format!("{} {}", held["service"].as_str()?, held["mode"].as_str()?)))
         .collect();
     borrowed.sort();
-    let mut selected = texts(&output["selected"]);
+    let mut selected = texts(record.observed("selected"));
     selected.sort();
-    let observed = &output["observed"];
+    let (observed, ran_on) = (record.observed("observed"), record.observed("ran_on"));
     Conditions {
         // A record from before it said so is of a command run by the provable that wrote it,
         // on the system it is for.
-        system: output["ran_on"]["system"].as_str().map_or_else(
+        system: ran_on["system"].as_str().map_or_else(
             || {
                 let os = match std::env::consts::OS {
                     "macos" => "darwin",
@@ -327,13 +319,13 @@ fn conditions(record: &Json) -> Conditions {
             },
             str::to_owned,
         ),
-        processor: output["ran_on"]["processor"].as_str().map(str::to_owned),
+        processor: ran_on["processor"].as_str().map(str::to_owned),
         alone,
         borrowed,
         selected,
         watched: Some(observed.is_object() && observed.get("not_observed").is_none()),
         unmatched: None,
-        beside: texts(&output["scheduled"]["beside"]),
+        beside: texts(&record.observed("scheduled")["beside"]),
     }
 }
 
@@ -343,8 +335,24 @@ mod tests {
     use serde_json::json;
 
     /// A step's record as one that succeeded, with `output` what it holds.
-    fn record(output: Json) -> Json {
-        json!({ "run": "r", "step": "unit", "state": "Succeeded", "output": output })
+    fn record(output: Json) -> StepRecord {
+        StepRecord {
+            run: "r".into(),
+            position: 1,
+            step: "unit".into(),
+            attempt: 1,
+            kind: provable_steps::Kind::Computation,
+            acts_as: provable_steps::ActsAs::Nobody,
+            state: State::Succeeded,
+            cause: None,
+            key: None,
+            reused_from: None,
+            output: serde_json::from_value(output).unwrap(),
+            processes: vec![],
+            trust: vec![],
+            started: None,
+            ended: None,
+        }
     }
 
     fn read<'a>(made: &'a Measurement, name: &str) -> Option<(&'a [f64], Option<How>)> {
@@ -418,7 +426,7 @@ mod tests {
     fn a_part_of_the_work_is_not_compared_with_the_whole() {
         let usage = json!({ "usage": Usage { whole: true, ..Usage::default() } });
         let mut failed = record(usage.clone());
-        failed["state"] = "Failed".into();
+        failed.state = State::Failed;
         assert_eq!(used(&failed), None);
         let mut kept = usage;
         kept["cache"] = json!({ "slot": "/a/folder" });

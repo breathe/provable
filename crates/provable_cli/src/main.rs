@@ -674,7 +674,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
             .extend(cache.public_keys.into_iter().map(|key| (list.clone(), key)));
     }
     let state = state.unwrap_or_else(|| flake.join(".provable"));
-    let mut uses = last_uses(&state);
+    let (mut uses, unread) = last_uses(&state);
     // A channel's signature is on the channel's own commit, not on a step: the newest commit
     // of each channel says whether its authority signed it, and when.
     for (name, target) in nix.targets(&reference)? {
@@ -708,6 +708,9 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
         routes.public_key(authority)
     });
     print!("{report}");
+    if let Some(unread) = unread.said() {
+        println!("last used, as far as the records could be read: {unread}");
+    }
     Ok(report.replaceable.len())
 }
 
@@ -2251,8 +2254,7 @@ fn print(report: &Report, command: &str, what: &str) {
     let predicted: Vec<provable_cli::reads::Tally> = report
         .outcomes
         .iter()
-        .filter_map(|outcome| serde_json::to_value(&outcome.record).ok())
-        .filter_map(|record| provable_cli::reads::of_step(&record))
+        .filter_map(|outcome| provable_cli::reads::of_step(&outcome.record))
         .collect();
     if !predicted.is_empty() {
         let ever = report
@@ -2797,7 +2799,7 @@ fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) 
 /// (`provable.recheckAfter`), asked of what the run was of: `subject`, or the folder as it
 /// is when it is in no Git repository. Asked once the run has reported, so a flake that
 /// cannot be asked is one that does not.
-fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_cli::subject::Subject>) -> bool {
+fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_steps::runs::Subject>) -> bool {
     let reference = match subject {
         Some(subject) => Ok(subject.reference.clone()),
         None => NixCli.resolve(flake).map(|resolved| resolved.reference),
@@ -2810,7 +2812,7 @@ fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_cli::subjec
 
 /// `options`, for a recheck of what a run was of: the very commit it evaluated, a snapshot's
 /// included, so edits since cannot change what is rechecked.
-fn of_the_run(options: &Options, subject: Option<&provable_cli::subject::Subject>) -> Options {
+fn of_the_run(options: &Options, subject: Option<&provable_steps::runs::Subject>) -> Options {
     Options {
         of: match subject {
             Some(subject) => provable_cli::subject::Of::Rev(subject.commit.clone()),
@@ -3336,8 +3338,8 @@ fn main() -> ExitCode {
     match request {
         Request::Deploy(request) => deploy_main(request),
         Request::Signal { state, runs, json } => match provable_cli::signal::runs(&state, runs) {
-            Ok(signals) => {
-                let report = provable_cli::signal::json(&state, &signals);
+            Ok((signals, unread)) => {
+                let report = provable_cli::signal::json(&state, &signals, &unread);
                 match json {
                     true => println!("{}", serde_json::to_string_pretty(&report).expect("JSON")),
                     false => println!("{}", provable_cli::signal::said(&report)),

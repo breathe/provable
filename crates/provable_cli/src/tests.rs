@@ -226,10 +226,11 @@ impl Nix for FakeNix {
         }
         Ok(self.specs.borrow().clone())
     }
-    fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<crate::subject::Subject>, String> {
+    fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<provable_steps::runs::Subject>, String> {
         // As the fake resolves the folder: a clean one is its commit, a dirty one a snapshot
         // on it, and a commit named is that commit (`HEAD` the fake's own).
-        use crate::subject::{Asked, Kind, Of, Subject};
+        use crate::subject::Of;
+        use provable_steps::runs::{Asked, Kind, Subject};
         if let Of::Taken(subject) = of {
             return Ok(Some((**subject).clone()));
         }
@@ -253,7 +254,7 @@ impl Nix for FakeNix {
             commit,
         }))
     }
-    fn checks_of(&self, subject: &crate::subject::Subject, _: &str) -> Result<Vec<Spec>, String> {
+    fn checks_of(&self, subject: &provable_steps::runs::Subject, _: &str) -> Result<Vec<Spec>, String> {
         // As `checks`, for the commit the run is of rather than the one `HEAD` names now.
         if let Some(by_commit) = self.by_commit.borrow().as_ref() {
             return by_commit
@@ -575,6 +576,20 @@ fn collect(store: &Path, cache: &Path) -> Vec<String> {
     }
     removed.sort();
     removed
+}
+
+/// The bytes of a step's record that says what `given` does, and is otherwise one that
+/// succeeded.
+fn step_record(given: serde_json::Value) -> Vec<u8> {
+    let mut record = serde_json::json!({
+        "run": "r", "position": 1, "step": "unit", "attempt": 1, "kind": "computation",
+        "acts_as": "nobody", "state": "Succeeded", "output": {}, "processes": [], "trust": [],
+    });
+    for (name, value) in given.as_object().unwrap() {
+        record[name] = value.clone();
+    }
+    let record: provable_steps::StepRecord = serde_json::from_value(record).unwrap();
+    provable_records::encode(&record).unwrap()
 }
 
 /// For checks that declare no cache, which never touch it.
@@ -1015,7 +1030,8 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
 /// its pass; a changed input does not.
 #[test]
 fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_meanwhile() {
-    use crate::subject::{Asked, Kind, Of};
+    use crate::subject::Of;
+    use provable_steps::runs::{Asked, Kind};
     let repo = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1179,7 +1195,8 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
 #[test]
 fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one_a_proof() {
     use crate::admit::{AdmitOptions, Ended, Step, admit};
-    use crate::subject::{Asked, Kind, Of};
+    use crate::subject::Of;
+    use provable_steps::runs::{Asked, Kind};
     let repo = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -2766,6 +2783,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_steps/src/measurement.rs"),
         ),
         (
+            "crates/provable_steps/src/runs.rs",
+            include_str!("../../provable_steps/src/runs.rs"),
+        ),
+        (
             "crates/provable_steps/src/transaction.rs",
             include_str!("../../provable_steps/src/transaction.rs"),
         ),
@@ -3458,7 +3479,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     };
     assert_eq!(phases(record), ["ask_cache", "fetch", "command", "push", "read_back"]);
     assert_eq!(phases(&first.report.outcomes[1].record), ["ask_cache", "read_back"]);
-    let signals = crate::signal::runs(state.path(), 1).unwrap();
+    let (signals, _) = crate::signal::runs(state.path(), 1).unwrap();
     assert_eq!(
         (signals[0].run.as_str(), signals[0].command.as_str()),
         (first.report.run.as_str(), "build")
@@ -17382,14 +17403,14 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
     fs::create_dir_all(state.join("runs/r1/steps")).unwrap();
     fs::write(
         state.join("runs/r1/steps/01_tool.json"),
-        serde_json::json!({
+        step_record(serde_json::json!({
             "ended": "2026-01-02T03:04:05.000Z",
             "trust": ["home: build-key (sealed in /somewhere), signing with ed25519"],
-        })
-        .to_string(),
+        })),
     )
     .unwrap();
-    let uses = last_uses(&state);
+    let (uses, unread) = last_uses(&state);
+    assert!(unread.is_none(), "{unread:?}");
     assert_eq!(uses.keys().collect::<Vec<_>>(), ["build-key"]);
 
     let report = |public: &str| {
@@ -20238,7 +20259,8 @@ fn the_gate_waits_for_another_systems_passes() {
         r#"{"schema":"provable.run.v1","run":"20990101T000000000Z-1","pid":1,"started":"2099-01-01T00:00:00.000Z","command":"recheck","checks":["unit"]}"#,
     )
     .unwrap();
-    fs::write(behind.join("steps/01_unit.json"), r#"{"state":"NotStarted"}"#).unwrap();
+    let not_started = step_record(serde_json::json!({ "state": "NotStarted" }));
+    fs::write(behind.join("steps/01_unit.json"), not_started).unwrap();
     let judged = gate(
         &nix,
         &GateOptions {
@@ -24616,9 +24638,10 @@ fn a_take_names_the_checks_that_ended_otherwise_beside_the_claims() {
         fs::create_dir_all(&steps).unwrap();
         fs::write(
             steps.join(format!("{n:02}_{check}.json")),
-            format!(
-                r#"{{"step":"{check}","state":"{ended}","output":{{"source":{{"revision":"{at}","dirty":{dirty}}}}}}}"#
-            ),
+            step_record(serde_json::json!({
+                "step": check, "state": ended,
+                "output": { "source": { "revision": at, "dirty": dirty } },
+            })),
         )
         .unwrap();
     };
@@ -27408,7 +27431,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     assert_eq!(second["output"]["predicted"]["ends"], "same");
     assert_eq!(second["output"]["predicted"]["unread"], serde_json::json!(["b.txt"]));
     assert_eq!(second["output"]["predicted"]["pass"], reads.pass);
-    let counted = of_step(&second).unwrap();
+    let counted = of_step(&serde_json::from_value(second).unwrap()).unwrap();
     assert_eq!((counted.predicted, counted.ended_otherwise), (1, 0));
 
     // The file it read changes, and then a file is added: nothing is predicted.
@@ -27905,6 +27928,20 @@ fn status_says_where_each_repository_stands_from_its_records() {
     );
     let due = idle.due_in_seconds.unwrap();
     assert!((3590..=3600).contains(&due), "{due}");
+    // A record of a later form beside it is said to be unread, and wants no look.
+    let later_form = measured.join(".provable/runs/20260101T000000000Z-1");
+    fs::create_dir_all(&later_form).unwrap();
+    fs::write(later_form.join("run.json"), r#"{"schema":"provable.run.v9"}"#).unwrap();
+    let seen = status(std::slice::from_ref(&measured), None, now());
+    assert_eq!((seen.level, seen.reasons.len()), (Level::Ok, 0));
+    let lines = crate::status::said(&seen);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("1 record could not be read") && line.contains("provable.run.v9")),
+        "{lines:#?}"
+    );
+    fs::remove_dir_all(&later_form).unwrap();
     // Then it is not measured for two hours past its due time: it wants a look, though
     // every run of it said "not now".
     run(&measured, vec![hourly(&asleep)]);
@@ -29272,15 +29309,13 @@ fn a_metrics_claim_is_judged_by_the_readings_on_either_side() {
             let run = state.join("runs").join(format!("run{n:03}"));
             fs::create_dir_all(run.join("steps")).unwrap();
             fs::create_dir_all(run.join("events")).unwrap();
-            let source = match at {
-                Some(at) => format!(r#"{{"revision":"{at}","dirty":{dirty}}}"#),
-                None => "null".into(),
-            };
+            let source = at.map(|at| serde_json::json!({ "revision": at, "dirty": dirty }));
             fs::write(
                 run.join("steps").join(format!("01_{check}.json")),
-                format!(
-                    r#"{{"run":"run{n:03}","step":"{check}","key":"{key}","state":"Failed","output":{{"source":{source}}}}}"#
-                ),
+                step_record(serde_json::json!({
+                    "run": format!("run{n:03}"), "step": check, "key": key, "state": "Failed",
+                    "output": { "source": source },
+                })),
             )
             .unwrap();
             let reading = match check {

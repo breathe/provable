@@ -549,8 +549,10 @@ name = "provable-steps"
 version = "0.0.0"
 dependencies = [
  "provable-records",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

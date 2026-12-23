@@ -296,16 +296,16 @@ is in [design.md](design.md), Resources and cleanup.
 | `manifests/<sha256>.json` | What a tree of inputs or outputs holds, shared by the passes that name it | `provable.manifest` | [manifest.rs](../crates/provable_judgement/src/manifest.rs) |
 | `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [check.rs](../crates/provable_cli/src/check.rs) |
 | `reads/<check>.json` | What the check's newest observed run read of its inputs; replaced | `provable.reads` | [reads.rs](../crates/provable_cli/src/reads.rs) |
-| `runs/<run>/beginning.json` | That a run's process began, before it evaluated the flake | `provable.run_beginning` | [sample.rs](../crates/provable_cli/src/sample.rs) |
-| `runs/<run>/run.json` | What the run is of, and the checks or builds it means to run | `provable.run` | [sample.rs](../crates/provable_cli/src/sample.rs) |
-| `runs/<run>/stopped.json` | Why a run ended with no report | `provable.run_stopped` | [sample.rs](../crates/provable_cli/src/sample.rs) |
+| `runs/<run>/beginning.json` | That a run's process began, before it evaluated the flake | `provable.run_beginning` | [runs.rs](../crates/provable_steps/src/runs.rs) |
+| `runs/<run>/run.json` | What the run is of, and the checks or builds it means to run | `provable.run` | [runs.rs](../crates/provable_steps/src/runs.rs) |
+| `runs/<run>/stopped.json` | Why a run ended with no report | `provable.run_stopped` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `runs/<run>/steps/NN_<check>.json` | How one check, family member, build entry or collection of the store ended, and what was observed of it | `provable.step` | [provable_steps](../crates/provable_steps/src/lib.rs) |
 | `runs/<run>/logs/<check>.log` | What the command printed, after one header line, and nothing else | | [events.rs](../crates/provable_cli/src/events.rs) |
 | `runs/<run>/events/<check>.jsonl` | What changed while the step ran, a line for each; added to | | [events.rs](../crates/provable_cli/src/events.rs) |
 | `runs/<run>/usage/<check>.jsonl` | What the command had used of the machine as it ran; added to | | [usage.rs](../crates/provable_cli/src/usage.rs) |
 | `runs/<run>/observed.jsonl` | What the observer wrote, removed after the run when over 1 MiB | | [provable_observe](../crates/provable_observe/src/run.rs) |
 | `runs/<run>/measurements/<check>.<projection>.json` | What was read of the check's command, and under what conditions; stands when what it was made from is gone | `provable.measurement` | [measurement.rs](../crates/provable_steps/src/measurement.rs) |
-| `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [old_runs.rs](../crates/provable_cli/src/old_runs.rs) |
+| `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `old_runs` | When old runs were last looked at, by its modification time; replaced | | [old_runs.rs](../crates/provable_cli/src/old_runs.rs) |
 | `samples/<run>/<check>/<at>-<pid>-<n>.json` | One read of a step by `provable sample`: how far it read and why it returned | `provable.sample` | [sample.rs](../crates/provable_cli/src/sample.rs) |
 | `admissions/<target>/<commit>/<run>.json` | The gate's answer, and what each requirement stands on | `provable.admission` | [admission.rs](../crates/provable_judgement/src/admission.rs) |

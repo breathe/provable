@@ -4,8 +4,8 @@
 //! is old, and sooner, the oldest first, when all of it together is over a budget
 //! (docs/design.md, Resources and cleanup). Each run it goes from says so.
 
-use provable_records::{DirectoryStore, Name, Schema};
-use serde::{Deserialize, Serialize};
+use provable_records::{DirectoryStore, Name};
+use provable_steps::runs::{self, Removed, Rule, Run};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -22,46 +22,13 @@ pub const KEPT: Duration = DAY;
 /// What goes, of `runs/<run>/`.
 const PARTS: [&str; 4] = ["logs", "events", "usage", "observed.jsonl"];
 
-/// Which of the two rules let it go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Rule {
-    /// It was older than [`TTL`].
-    Age,
-    /// It was among the oldest while all of it was over [`BUDGET`].
-    Budget,
-}
-
-/// That what a run's commands printed is gone, and why (`runs/<run>/removed.json`): written
-/// before it goes, so that what is missing is always explained.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Removed {
-    /// Which of the run's parts, by their names in its folder.
-    pub parts: Vec<String>,
-    pub bytes: u64,
-    pub rule: Rule,
-    pub at: String,
-}
-
-impl Schema for Removed {
-    const SCHEMA: &'static str = "provable.run_removed.v1";
-}
-
-impl Removed {
-    /// What was removed, by which rule and when, for a person.
-    pub fn said(&self) -> String {
-        let rule = match self.rule {
-            Rule::Age => format!("kept for {} days", TTL.as_secs() / DAY.as_secs()),
-            Rule::Budget => format!("the oldest go when all runs' are over {} MiB", BUDGET >> 20),
-        };
-        format!("{} removed at {}: {rule}", self.parts.join(", "), self.at)
-    }
-}
-
-/// What was removed of `run`, if anything was.
-pub fn removed(state: &Path, run: &str) -> Option<Removed> {
-    let name = Name::new(format!("runs/{run}/removed.json")).ok()?;
-    provable_records::read(&DirectoryStore::new(state), &name).ok()?
+/// What was removed, by which rule and when, for a person.
+pub fn said(removed: &Removed) -> String {
+    let rule = match removed.rule {
+        Rule::Age => format!("kept for {} days", TTL.as_secs() / DAY.as_secs()),
+        Rule::Budget => format!("the oldest go when all runs' are over {} MiB", BUDGET >> 20),
+    };
+    format!("{} removed at {}: {rule}", removed.parts.join(", "), removed.at)
 }
 
 /// The time a run's id starts with, in the form it has there.
@@ -105,34 +72,25 @@ pub fn bound(state: &Path, now: SystemTime) -> Result<Vec<String>, String> {
 
 /// [`bound`], whenever it was last done, to `budget` bytes.
 pub fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String>, String> {
-    let runs = state.join("runs");
-    let entries = match fs::read_dir(&runs) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(format!("{}: {error}", runs.display())),
-    };
-    // A run's id starts with its time, so the names are in the order of the runs.
-    let mut names: Vec<String> = entries
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .collect();
-    names.sort();
+    let runs = runs::newest(state).map_err(|error| error.to_string())?;
     let (old, kept) = (id_of(now - TTL), id_of(now - KEPT));
-    let sized: Vec<(String, Vec<String>, u64)> = names
+    // The oldest first.
+    let sized: Vec<(Run, Vec<String>, u64)> = runs
         .into_iter()
+        .rev()
         .filter_map(|run| {
-            let folder = runs.join(&run);
             let parts: Vec<String> = PARTS
                 .iter()
-                .filter(|part| folder.join(part).exists())
+                .filter(|part| run.folder.join(part).exists())
                 .map(|part| (*part).to_owned())
                 .collect();
-            let held = parts.iter().map(|part| bytes(&folder.join(part))).sum();
+            let held = parts.iter().map(|part| bytes(&run.folder.join(part))).sum();
             (!parts.is_empty()).then_some((run, parts, held))
         })
         .collect();
     let mut all: u64 = sized.iter().map(|(_, _, held)| held).sum();
     let mut went = vec![];
-    for (run, parts, held) in sized {
+    for (Run { id: run, folder }, parts, held) in sized {
         let rule = match (run < old, run < kept && all > budget) {
             (true, _) => Rule::Age,
             (false, true) => Rule::Budget,
@@ -151,7 +109,7 @@ pub fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String
             Err(error) => return Err(format!("{name}: {error}")),
         }
         for part in &parts {
-            let path = runs.join(&run).join(part);
+            let path = folder.join(part);
             let gone = match path.is_dir() {
                 true => fs::remove_dir_all(&path),
                 false => fs::remove_file(&path),
@@ -194,6 +152,7 @@ mod tests {
         let [ancient, older, newer, young] =
             [(31.0, 5), (20.0, 600), (3.0, 600), (0.5, 5000)].map(|(days, printed)| run(state, now, days, printed));
         let has = |run: &str, part: &str| state.join("runs").join(run).join(part).exists();
+        let removed = |state: &Path, run: &str| Run::of(state, run).removed().unwrap();
 
         // Within the budget only what is too old goes, and what it says of itself stays.
         assert_eq!(bound_to(state, now, 1 << 20).unwrap(), [&*ancient]);

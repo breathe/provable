@@ -543,7 +543,11 @@ nothing until the end, takes a printed word for a signal, and cannot tell slow f
   the reader with the comparison in words, and each wake doubles the bound for the next.
   With no earlier runs there is nothing to compare with, and the wait says so.
 - **One reader for every step.** A check, a build, a deployment and a run on another machine
-  are read the same way, so nobody writes a remote loop.
+  are read the same way, so nobody writes a remote loop. A program that shows runs reads
+  them through the same library, `provable-steps`, and starts no command.
+- **A record that cannot be read is said**, with why, by whatever counts records: one of a
+  later form is neither damage nor nothing. Where a record would decide something, one that
+  cannot be read is no evidence.
 - **Looking is recorded and changes nothing.** So how well a step was watched is itself
   measurable: what was missed, what was asked for nothing, how late each event was seen.
 

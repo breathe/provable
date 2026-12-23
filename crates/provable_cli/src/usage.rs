@@ -28,10 +28,7 @@ pub struct Reading {
     pub used: Usage,
 }
 
-/// Where the history of `step` in a run is.
-pub fn file(run_dir: &Path, step: &str) -> PathBuf {
-    run_dir.join("usage").join(format!("{step}.jsonl"))
-}
+pub use provable_steps::runs::usage as file;
 
 /// Whether a line is due after `ran`, the last having been written at `last`.
 fn due(ran: Duration, last: Option<Duration>) -> bool {

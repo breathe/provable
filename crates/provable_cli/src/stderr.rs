@@ -40,9 +40,9 @@ pub struct Wrote {
 }
 
 impl Wrote {
-    /// As a step's record holds it; none when the record holds none.
-    pub fn of(record: &serde_json::Value) -> Option<Wrote> {
-        serde_json::from_value(record["output"]["stderr"].clone()).ok()
+    /// As a step's record holds it, under `stderr` of its output; none when it holds none.
+    pub fn of(stderr: &serde_json::Value) -> Option<Wrote> {
+        serde_json::from_value(stderr.clone()).ok()
     }
 }
 

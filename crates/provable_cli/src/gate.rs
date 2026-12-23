@@ -21,7 +21,7 @@ use provable_judgement::{
     judge_claims, judge_landing, judge_lock, judge_missing, judge_pass, pass_name, since,
 };
 use provable_records::Name;
-use provable_steps::timestamp;
+use provable_steps::{State, runs, timestamp};
 use provable_trust::algorithms::{Surface, migration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -207,42 +207,26 @@ fn refused_here(state: &Path, target: &str, commit: &str, answer: &crate::shared
 /// cause's summary and the lines of its log that name a failure, a few at most. For an
 /// answer to a gate elsewhere, which has only this to go on.
 fn failed_here(state: &Path, name: &str) -> Option<String> {
-    let mut runs: Vec<PathBuf> = fs::read_dir(state.join("runs"))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    runs.sort();
-    let suffix = format!("_{name}.json");
-    for run in runs.into_iter().rev() {
+    for run in runs::newest(state).ok()? {
         // A recheck tries passes again and says nothing of a check that has none: the run
         // that says how the check ended is the newest that was not one.
-        let rechecks = fs::read(run.join("run.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|said| said["command"] == "recheck");
-        if rechecks {
+        if matches!(run.record(), Ok(Some(said)) if said.command == "recheck") {
             continue;
         }
-        let Some(step) = fs::read_dir(run.join("steps")).ok().and_then(|steps| {
-            steps.flatten().map(|entry| entry.path()).find(|step| {
-                step.file_name()
-                    .is_some_and(|file| file.to_string_lossy().ends_with(&suffix))
-            })
-        }) else {
-            continue;
+        let Ok(Some(step)) = run.step(name) else { continue };
+        let id = &run.id;
+        let record = match step.read() {
+            Ok(record) => record,
+            Err(error) => return Some(format!("its newest run there (run {id}) cannot be read: {error}")),
         };
-        let record: serde_json::Value = serde_json::from_slice(&fs::read(step).ok()?).ok()?;
-        if record["state"] != "Failed" {
-            return None;
-        }
-        let summary = record["cause"]["summary"].as_str().unwrap_or_default();
+        let cause = record.cause.filter(|_| record.state == State::Failed)?;
+        let summary = &cause.summary;
         // The tests that failed, where the step said each test's result as an event: read
         // as what they are, and not found by what a log line looks like.
         // Each is read into the type its sender made it from: one of a test event's kinds
         // that does not read as one was sent wrongly, and is counted, never passed over.
         // And a test that started and never ended, where the step was stopped, is named.
-        let said = crate::events::read(&crate::events::file(&run, name)).unwrap_or_default();
+        let said = crate::events::read(&run.events(name)).unwrap_or_default();
         if let Some(tests) = crate::events::tests(&said)
             && (!tests.failed.is_empty() || !tests.running.is_empty() || tests.unread > 0)
         {
@@ -274,11 +258,10 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
             }
             // The step's own cause names its tests already: what it said is not said twice.
             parts.retain(|part| !summary.contains(part.split(':').next().unwrap_or(part)));
-            let run = run.file_name()?.to_string_lossy().into_owned();
             return Some(match parts.is_empty() {
-                true => format!("its newest run there (run {run}) failed: {summary}"),
+                true => format!("its newest run there (run {id}) failed: {summary}"),
                 false => format!(
-                    "its newest run there (run {run}) failed: {summary}: {}",
+                    "its newest run there (run {id}) failed: {summary}: {}",
                     parts.join("; ")
                 ),
             });
@@ -286,10 +269,11 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
         // A step that sent no such events: from the whole log where it is here, else from
         // the end of it the record kept, the lines that name what failed and where it
         // stopped.
-        let log = record["processes"][0]["logs"][0]
-            .as_str()
-            .and_then(|log| fs::read_to_string(log).ok());
-        let kept: Vec<String> = record["cause"]["details"]["log_tail"]
+        let log = record
+            .processes
+            .first()
+            .and_then(|process| fs::read_to_string(process.logs.first()?).ok());
+        let kept: Vec<String> = cause.details["log_tail"]
             .as_array()
             .into_iter()
             .flatten()
@@ -310,11 +294,10 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
                 break;
             }
         }
-        let run = run.file_name()?.to_string_lossy().into_owned();
         return Some(match told.is_empty() {
-            true => format!("its newest run there (run {run}) failed: {summary}"),
+            true => format!("its newest run there (run {id}) failed: {summary}"),
             false => format!(
-                "its newest run there (run {run}) failed: {summary}: {}",
+                "its newest run there (run {id}) failed: {summary}: {}",
                 told.join(" | ")
             ),
         });

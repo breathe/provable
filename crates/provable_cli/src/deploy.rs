@@ -33,6 +33,7 @@ use provable_judgement::{
     Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, judge_due, judge_going_back, judge_putting_back,
 };
 use provable_records::{DirectoryStore, Name, Schema};
+use provable_steps::runs::{self, RunRecord};
 use provable_steps::timestamp;
 use provable_steps::transaction::End;
 use serde::{Deserialize, Serialize};
@@ -916,19 +917,13 @@ impl Drop for InHand {
 /// transaction, whose beginning is its `run.json` and whose end is its step's record. Read
 /// by whoever holds the deployment's lock, so it is not under way: it was cut short. A
 /// later run that ended settled it, so only the newest is looked at.
-fn left_open(dir: &Path) -> Option<crate::sample::RunRecord> {
-    let runs = dir.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    let (run, record) = names.iter().rev().find_map(|run| {
-        let record: crate::sample::RunRecord =
-            provable_records::decode(&fs::read(runs.join(run).join("run.json")).ok()?).ok()?;
+fn left_open(dir: &Path) -> Option<RunRecord> {
+    let runs = runs::newest(dir).ok()?;
+    let (run, record) = runs.iter().find_map(|run| {
+        let record = run.record().ok()??;
         (record.checks == ["deploy"]).then_some((run, record))
     })?;
-    (!runs.join(run).join("steps/01_deploy.json").exists()).then_some(record)
+    run.step("deploy").ok()?.is_none().then_some(record)
 }
 
 /// What calling a deployment's command gave.
@@ -1004,6 +999,13 @@ impl Schema for AttemptStep {
     const SCHEMA: &'static str = "provable.deploy_step.v1";
 }
 
+impl AttemptStep {
+    /// What the step `ended`, of a deployment's own runs, recorded.
+    pub(crate) fn read(ended: &runs::Step) -> Option<AttemptStep> {
+        provable_records::decode(&fs::read(&ended.path).ok()?).ok()
+    }
+}
+
 /// An attempt of a deployment as a run of one step, in the deployment's own folder, laid
 /// out as a check's run is (`runs/<run>/`: `run.json`, `logs/<step>.log`,
 /// `events/<step>.jsonl`, `steps/01_<step>.json`), so that what reads a check's step while
@@ -1030,7 +1032,7 @@ impl Attempt {
     fn begin(dir: &Path, deployment: &str, step: &'static str) -> Attempt {
         let started = SystemTime::now();
         let run = crate::check::run_id(started);
-        let begun = crate::sample::RunRecord {
+        let begun = RunRecord {
             run: run.clone(),
             pid: std::process::id(),
             started: timestamp(started),
@@ -1119,35 +1121,24 @@ impl Attempt {
 /// that succeeded and the newest that did not, a run goes, with the samples taken of it.
 /// Under the deployment's lock, as every attempt is.
 fn forget_attempts(dir: &Path, step: &str) {
-    let runs = dir.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    // A run's id starts with its time: the newest first.
-    names.sort();
     let (mut succeeded, mut other) = (0, 0);
-    for run in names.iter().rev() {
-        let record = runs.join(run).join("steps").join(format!("01_{step}.json"));
-        if !record.is_file() && !crate::events::file(&runs.join(run), step).is_file() {
+    for run in runs::newest(dir).unwrap_or_default() {
+        let ended = run.step(step).ok().flatten();
+        if ended.is_none() && !run.events(step).is_file() {
             // Another step's run, or one that has said nothing yet.
             continue;
         }
-        let passed = read_json::<serde_json::Value>(&record)
-            .ok()
-            .flatten()
-            .is_some_and(|record| record["state"] == "Succeeded");
+        let passed = ended
+            .and_then(|ended| AttemptStep::read(&ended))
+            .is_some_and(|record| record.state == "Succeeded");
         let (kept, limit) = match passed {
             true => (&mut succeeded, KEPT_SUCCEEDED),
             false => (&mut other, KEPT_OTHER),
         };
         *kept += 1;
         if *kept > limit {
-            let _ = fs::remove_dir_all(runs.join(run));
-            let _ = fs::remove_dir_all(dir.join("samples").join(run));
+            let _ = fs::remove_dir_all(&run.folder);
+            let _ = fs::remove_dir_all(dir.join("samples").join(&run.id));
         }
     }
 }

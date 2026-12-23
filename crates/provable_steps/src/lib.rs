@@ -8,9 +8,10 @@
 //!
 //! The sequence runner that declares steps and writes these records comes next; this crate
 //! starts with the record it writes. An effect is recorded as a [`transaction`], and what was
-//! read of a step as a [`measurement`].
+//! read of a step as a [`measurement`]. The [`runs`] a state folder keeps are read there.
 
 pub mod measurement;
+pub mod runs;
 pub mod transaction;
 
 use provable_records::Schema;
@@ -267,6 +268,21 @@ impl std::fmt::Display for Invalid {
 impl std::error::Error for Invalid {}
 
 impl StepRecord {
+    /// What was observed of the step under `name` (see `output`); null when nothing was.
+    pub fn observed(&self, name: &str) -> &serde_json::Value {
+        self.output.get(name).unwrap_or(&serde_json::Value::Null)
+    }
+
+    /// How long the step's command took, in seconds; none when it did not run.
+    pub fn command_seconds(&self) -> Option<f64> {
+        let phases = self.observed("phases").as_array()?;
+        phases
+            .iter()
+            .filter(|phase| phase["phase"] == "command")
+            .filter_map(|phase| phase["seconds"].as_f64())
+            .reduce(|a, b| a + b)
+    }
+
     /// The state rules every written record keeps.
     pub fn check(&self) -> Result<(), Invalid> {
         if self.position == 0 || self.attempt == 0 {

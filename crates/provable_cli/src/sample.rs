@@ -9,6 +9,7 @@
 //! be judged later from records alone.
 
 use provable_records::{DirectoryStore, Name, Schema};
+use provable_steps::runs::{self, Run, RunBeginning, RunRecord, RunStopped, alive};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -173,22 +174,14 @@ const HISTORY_LOOKS: usize = 400;
 
 /// What the recorded runs of `check` make normal, the run `but` aside.
 pub fn history(state: &Path, check: &str, but: &str) -> History {
-    let runs = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
+    let runs = runs::newest(state).unwrap_or_default();
     let mut found = History::default();
     let longer = |held: Option<f64>, seen: f64| Some(held.map_or(seen, |held: f64| held.max(seen)));
-    for run in names.iter().rev().filter(|run| *run != but).take(HISTORY_LOOKS) {
+    for run in runs.iter().filter(|run| run.id != but).take(HISTORY_LOOKS) {
         if found.runs == HISTORY_RUNS {
             break;
         }
-        let Ok(located) = locate(state, check, Some(run)) else {
+        let Ok(located) = locate(state, check, Some(&run.id)) else {
             continue;
         };
         let Some(record) = located
@@ -352,59 +345,6 @@ pub fn test_overdue(history: &History, earlier: u32, running: &[(String, Duratio
 /// How often a wait reads the step's log.
 const POLL: Duration = Duration::from_millis(200);
 
-/// What a run says of itself when it starts (`runs/<run>/run.json`): which process runs it,
-/// for which provable command, and which checks it means to run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunRecord {
-    pub run: String,
-    pub pid: u32,
-    pub started: String,
-    /// The provable command that made the run: `check`, `admit`, `recheck`, ...
-    pub command: String,
-    /// The checks the run means to run, by declared name (a family by its own name).
-    pub checks: Vec<String>,
-    /// What the run is of: what was asked for, and the commit or snapshot it came to
-    /// (docs/design.md, A run's subject). None for a run of no Git repository's source, and
-    /// in the first version, which did not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<crate::subject::Subject>,
-}
-
-impl Schema for RunRecord {
-    const SCHEMA: &'static str = "provable.run.v2";
-    const BEFORE: &'static [&'static str] = &["provable.run.v1"];
-}
-
-/// What a run says the moment its process starts on it (`runs/<run>/beginning.json`), before
-/// it evaluates the flake and so before it can say which checks it means to run: that it is
-/// beginning, and which process it is. A reader waiting for the run finds it by this, tells
-/// a run that is beginning from one that never started, and learns from the two records how
-/// long beginnings take.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunBeginning {
-    pub run: String,
-    pub pid: u32,
-    pub started: String,
-    pub command: String,
-}
-
-impl Schema for RunBeginning {
-    const SCHEMA: &'static str = "provable.run_beginning.v1";
-}
-
-/// Why a run ended without a report (`runs/<run>/stopped.json`): what it said as it failed,
-/// which until then only whoever started it read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunStopped {
-    pub run: String,
-    pub at: String,
-    pub why: String,
-}
-
-impl Schema for RunStopped {
-    const SCHEMA: &'static str = "provable.run_stopped.v1";
-}
-
 /// What this process was asked to do, as a run says it of itself: `prove`, `due`,
 /// `recheck`, `admit` and so on. It is the kind of run, not the words typed: `provable
 /// prove --due` is a `due` run. Said once, when the command line is read.
@@ -465,20 +405,17 @@ pub fn stopped(state: &Path, run: &str, why: &str) {
     }
 }
 
-fn run_beginning(runs: &Path, run: &str) -> Option<RunBeginning> {
-    provable_records::decode(&fs::read(runs.join(run).join("beginning.json")).ok()?).ok()
-}
-
-fn run_stopped(runs: &Path, run: &str) -> Option<String> {
-    let stopped: RunStopped = provable_records::decode(&fs::read(runs.join(run).join("stopped.json")).ok()?).ok()?;
-    Some(stopped.why)
+/// What `run` says of itself, once it does. One that says it in a later form has not, to a
+/// reader here.
+fn said_of(run: &Run) -> Option<RunRecord> {
+    run.record().ok().flatten()
 }
 
 /// A run that is beginning: it has said so, and has not yet said what it runs.
-fn beginning(runs: &Path, run: &str) -> Option<RunBeginning> {
-    match run_record(runs, run) {
+fn beginning(run: &Run) -> Option<RunBeginning> {
+    match said_of(run) {
         Some(_) => None,
-        None => run_beginning(runs, run),
+        None => run.beginning().ok().flatten(),
     }
 }
 
@@ -486,23 +423,14 @@ fn beginning(runs: &Path, run: &str) -> Option<RunBeginning> {
 /// word that it was beginning to its word of what it runs, in seconds; how many, and the
 /// longest.
 fn beginnings(state: &Path, but: &str) -> (usize, f64) {
-    let runs = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    let took: Vec<f64> = names
+    let runs = runs::newest(state).unwrap_or_default();
+    let took: Vec<f64> = runs
         .iter()
-        .rev()
-        .filter(|run| *run != but)
+        .filter(|run| run.id != but)
         .take(HISTORY_LOOKS)
         .filter_map(|run| {
-            let began = millis(&run_beginning(&runs, run)?.started)?;
-            let said = millis(&run_record(&runs, run)?.started)?;
+            let began = millis(&run.beginning().ok()??.started)?;
+            let said = millis(&said_of(run)?.started)?;
             Some((said - began).max(0) as f64 / 1000.0)
         })
         .take(HISTORY_RUNS)
@@ -521,7 +449,7 @@ pub fn beginning_threshold(longest: f64, earlier: u32) -> Duration {
 /// `read_at` (`beginning_overdue`). With no recorded beginning there is nothing to compare
 /// with, and the wait goes on.
 fn beginning_overdue(state: &Path, run: &str, read_at: &str, earlier: u32) -> Option<Wake> {
-    let began = beginning(&state.join("runs"), run)?;
+    let began = beginning(&Run::of(state, run))?;
     let (runs, longest) = beginnings(state, run);
     if runs == 0 {
         return None;
@@ -542,29 +470,6 @@ fn beginning_overdue(state: &Path, run: &str, read_at: &str, earlier: u32) -> Op
     })
 }
 
-/// Whether a run means to run `check`: by its name, or as a member of a family it names.
-fn plans(record: &RunRecord, check: &str) -> bool {
-    record.checks.iter().any(|name| {
-        name == check
-            || check
-                .strip_prefix(name.as_str())
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
-}
-
-/// Whether the process `pid` exists (one that may not be signalled still counts).
-pub(crate) fn alive(pid: u32) -> bool {
-    // A record may name any number: one no process can have names none.
-    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
-        return false;
-    };
-    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
-}
-
-fn run_record(runs: &Path, run: &str) -> Option<RunRecord> {
-    provable_records::decode(&fs::read(runs.join(run).join("run.json")).ok()?).ok()
-}
-
 /// Where a check's step is in a run: its log, and the record of its end if there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
@@ -580,85 +485,59 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
     if check.is_empty() || check.contains('/') {
         return Err(format!("{check:?} is not a check's name"));
     }
-    let runs = state.join("runs");
-    let log_of = |run: &str| crate::events::log(&runs.join(run), check);
-    let events_of = |run: &str| crate::events::file(&runs.join(run), check);
     // A run has the step when it recorded an event of it, or its command wrote a log.
-    let has = |run: &str| events_of(run).is_file() || log_of(run).is_file();
+    let has = |run: &Run| run.events(check).is_file() || run.log(check).is_file();
     let run = match run {
         Some(run) => {
+            let run = Run::of(state, run);
             // A run that is beginning has not said what it runs: it may yet mean this check.
-            let said = run_record(&runs, run);
+            let said = said_of(&run);
             let planned = match &said {
-                Some(record) => plans(record, check),
-                None => run_beginning(&runs, run).is_some(),
+                Some(record) => record.plans(check),
+                None => beginning(&run).is_some(),
             };
-            if !has(run) && !planned {
+            if !has(&run) && !planned {
                 return Err(format!(
-                    "run {run} recorded nothing of {check} (looked for {}){}",
-                    events_of(run).display(),
+                    "run {} recorded nothing of {check} (looked for {}){}",
+                    run.id,
+                    run.events(check).display(),
                     match said {
                         Some(record) => format!("; it means to run {}", record.checks.join(", ")),
                         None => String::new(),
                     }
                 ));
             }
-            run.to_owned()
+            run
         }
         None => {
-            let mut names: Vec<String> = fs::read_dir(&runs)
-                .map_err(|e| format!("no runs under {}: {e}", runs.display()))?
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect();
-            // A run's id starts with its time, so the newest sorts last.
-            names.sort();
+            let runs = runs::newest(state).map_err(|error| error.to_string())?;
             // The run a reader means is one still running that means to run the check, even
             // before the check's step has started: not a recheck started behind another
             // run, and not an older run that has a log already. Only when none is running is
             // it the newest run with a log.
             // One that is beginning has not said what it runs, and is the run a reader that
             // started it means, before an earlier run that has the step already.
-            let running = names.iter().rev().find(|run| match run_record(&runs, run) {
-                Some(record) => record.command != "recheck" && plans(&record, check) && alive(record.pid),
-                None => run_beginning(&runs, run)
-                    .is_some_and(|beginning| beginning.command != "recheck" && alive(beginning.pid)),
+            let running = runs.iter().find(|run| match said_of(run) {
+                Some(record) => record.command != "recheck" && record.plans(check) && alive(record.pid),
+                None => beginning(run).is_some_and(|beginning| beginning.command != "recheck" && alive(beginning.pid)),
             });
-            match running {
-                Some(run) => run.clone(),
-                // Or a newer one that ended while beginning: it never said what it runs, it
-                // is the run last asked for, and why it ended is what a reader needs.
-                None => names
-                    .into_iter()
-                    .rev()
-                    .find(|run| {
-                        has(run) || beginning(&runs, run).is_some_and(|beginning| beginning.command != "recheck")
-                    })
-                    .ok_or_else(|| format!("no run under {} recorded anything of {check}", runs.display()))?,
-            }
+            // Or a newer one that ended while beginning: it never said what it runs, it
+            // is the run last asked for, and why it ended is what a reader needs.
+            let ended = |run: &&Run| has(run) || beginning(run).is_some_and(|beginning| beginning.command != "recheck");
+            running.or_else(|| runs.iter().find(ended)).cloned().ok_or_else(|| {
+                format!(
+                    "no run under {} recorded anything of {check}",
+                    state.join("runs").display()
+                )
+            })?
         }
     };
-    let steps = runs.join(&run).join("steps");
-    let step = fs::read_dir(&steps).ok().and_then(|entries| {
-        entries
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            .find(|path| {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    return false;
-                };
-                // `NN_<check>.json`: the position, then exactly this check's name.
-                name.split_once('_').is_some_and(|(position, rest)| {
-                    !position.is_empty()
-                        && position.bytes().all(|b| b.is_ascii_digit())
-                        && rest == format!("{check}.json")
-                })
-            })
-    });
+    let step = run.step(check).map_err(|error| error.to_string())?;
     Ok(Located {
-        log: log_of(&run),
-        events: events_of(&run),
-        run,
-        step,
+        log: run.log(check),
+        events: run.events(check),
+        run: run.id,
+        step: step.map(|step| step.path),
     })
 }
 
@@ -666,10 +545,8 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
 /// what it is, does not mean to run the check, recorded nothing of it, and its process is
 /// gone. A run that has not said what it is yet may still begin.
 fn never(state: &Path, check: &str, run: Option<&str>) -> bool {
-    let (Some(run), runs) = (run, state.join("runs")) else {
-        return false;
-    };
-    run_record(&runs, run).is_some_and(|record| !plans(&record, check) && !alive(record.pid))
+    run.and_then(|run| said_of(&Run::of(state, run)))
+        .is_some_and(|record| !record.plans(check) && !alive(record.pid))
 }
 
 /// How many of the newest runs are read to say what is there, when the one asked for is not.
@@ -680,24 +557,20 @@ const NOTHING_LOOKS: usize = 20;
 /// alive, and the steps the newest runs mean to run. It tells apart a wrong folder, a wrong
 /// name, a run that never began and one that began and is not the one meant.
 fn nothing_yet(state: &Path, check: &str) -> String {
-    let runs = state.join("runs");
     if !state.is_dir() {
         return format!("Nothing is at {}: no run has used this state folder", state.display());
     }
-    let mut names: Vec<String> = match fs::read_dir(&runs) {
-        Ok(entries) => entries
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .collect(),
-        Err(_) => return format!("{} holds no runs: none has begun here", state.display()),
+    let runs = match runs::newest(state) {
+        Ok(runs) => runs,
+        Err(error) => return format!("the runs of {} cannot be read: {error}", state.display()),
     };
-    names.sort();
-    let Some(newest) = names.last() else {
-        return format!("{} is empty: no run has begun here", runs.display());
+    let Some(newest) = runs.first() else {
+        return format!("{} holds no runs: none has begun here", state.display());
     };
-    let of_newest = match run_record(&runs, newest) {
+    let of_newest = match said_of(newest) {
         Some(record) => format!(
             "{} ({}, started {}, its process {} {})",
-            newest,
+            newest.id,
             record.command,
             record.started,
             record.pid,
@@ -706,13 +579,12 @@ fn nothing_yet(state: &Path, check: &str) -> String {
                 false => "gone",
             }
         ),
-        None => format!("{newest} (which has not said what it is)"),
+        None => format!("{} (which has not said what it is)", newest.id),
     };
-    let mut planned: Vec<String> = names
+    let mut planned: Vec<String> = runs
         .iter()
-        .rev()
         .take(NOTHING_LOOKS)
-        .filter_map(|run| run_record(&runs, run))
+        .filter_map(said_of)
         .flat_map(|record| record.checks)
         .collect();
     planned.sort();
@@ -726,9 +598,9 @@ fn nothing_yet(state: &Path, check: &str) -> String {
     };
     format!(
         "{} runs are under {}, the newest {of_newest}; of the newest {}, {named}",
-        names.len(),
-        runs.display(),
-        names.len().min(NOTHING_LOOKS)
+        runs.len(),
+        state.join("runs").display(),
+        runs.len().min(NOTHING_LOOKS)
     )
 }
 
@@ -1046,11 +918,11 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         let read_at = provable_steps::timestamp(SystemTime::now());
         // Whether the process running the run is gone, read before the step: a run that
         // ended normally has written the step's record by then.
-        let runs = asked.state.join("runs");
-        let gone = match run_record(&runs, &located.run) {
+        let run = Run::of(&asked.state, &located.run);
+        let gone = match said_of(&run) {
             Some(record) => !alive(record.pid),
             // A run that ended while it was beginning never said what it runs.
-            None => run_beginning(&runs, &located.run).is_some_and(|beginning| !alive(beginning.pid)),
+            None => beginning(&run).is_some_and(|beginning| !alive(beginning.pid)),
         };
         let found = read(&located)?;
         let any = !selected(&found.events, &asked.selector).is_empty();
@@ -1084,6 +956,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         lines[lines.len().saturating_sub(asked.selector.lines)..].to_vec()
     };
     let at = provable_steps::timestamp(SystemTime::now());
+    let run = Run::of(&asked.state, &located.run);
     let record = SampleRecord {
         run: located.run.clone(),
         check: asked.check.clone(),
@@ -1128,8 +1001,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
             .map(|mut record| record["output"]["usage"].take())
             .filter(|usage| !usage.is_null()),
-        None => crate::usage::newest(&asked.state.join("runs").join(&located.run), &asked.check)
-            .and_then(|reading| serde_json::to_value(reading).ok()),
+        None => crate::usage::newest(&run.folder, &asked.check).and_then(|reading| serde_json::to_value(reading).ok()),
     };
     // What its command said of its tests: how many ended, which failed, and which started
     // and have not ended: running now with how long each has, or, the step being over,
@@ -1164,11 +1036,11 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "run_awaited_ms": record.run_awaited_ms,
         // The run itself, where the step has not started: whether it is still beginning
         // (it has not said what it runs), and why it ended, when it ended with no report.
-        "run_beginning": beginning(&asked.state.join("runs"), &located.run).is_some(),
-        "run_stopped": run_stopped(&asked.state.join("runs"), &located.run),
+        "run_beginning": beginning(&run).is_some(),
+        "run_stopped": run.stopped().ok().flatten().map(|stopped| stopped.why),
         "ended_at": ended_at,
         // What the run printed, when it was old and went.
-        "removed": crate::old_runs::removed(&asked.state, &located.run).map(|removed| removed.said()),
+        "removed": run.removed().ok().flatten().as_ref().map(crate::old_runs::said),
         "usage": usage,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,
@@ -1419,7 +1291,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod runs {
+mod which_run {
     use super::*;
 
     fn write_run(state: &Path, run: &str, pid: u32, command: &str, checks: &[&str]) {
@@ -1618,7 +1490,7 @@ mod runs {
                     subject: None,
                 };
                 let _ = alive(pid);
-                let means = plans(&record, &check);
+                let means = record.plans(&check);
                 let named = checks
                     .iter()
                     .any(|name| *name == check || check.starts_with(&format!("{name}.")));

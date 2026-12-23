@@ -12,6 +12,11 @@ license.workspace = true
 provable-records.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Whether a run's process is still there.
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

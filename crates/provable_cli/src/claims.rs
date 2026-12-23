@@ -11,6 +11,8 @@
 //! each.
 
 use provable_judgement::{AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test};
+use provable_steps::runs::{self, Unread};
+use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -317,43 +319,31 @@ pub use provable_judgement::{Bearing, JudgedClaim, READINGS};
 fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
     struct Step<'a> {
         state: &'a Path,
-        record: serde_json::Value,
+        record: StepRecord,
         check: String,
         key: String,
         revision: Option<String>,
         dirty: bool,
     }
     let mut steps = vec![];
+    let mut unread = Unread::default();
     // The branch's runs, and those `provable prove --due` made on a parent's code for its readings
     // (`crate::due::parent_readings`).
     let of_parent = crate::due::parent_state(state);
-    for (state, run) in [state, &of_parent].into_iter().flat_map(|state| {
-        let runs = std::fs::read_dir(state.join("runs"));
-        runs.into_iter().flatten().flatten().map(move |run| (state, run))
-    }) {
-        for file in std::fs::read_dir(run.path().join("steps"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Ok(bytes) = std::fs::read(file.path()) else {
-                continue;
-            };
-            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            if matches!(record["state"].as_str(), Some("Reused" | "NotStarted") | None) {
+    for state in [state, &of_parent] {
+        let runs = unread.or_count(state, runs::newest(state)).unwrap_or_default();
+        for record in runs.iter().flat_map(|run| unread.steps(run)) {
+            if matches!(record.state, State::Reused | State::NotStarted) {
                 continue;
             }
-            let (Some(check), Some(key)) = (record["step"].as_str(), record["key"].as_str()) else {
-                continue;
-            };
+            let Some(key) = record.key.clone() else { continue };
+            let source = record.observed("source");
             steps.push(Step {
                 state,
-                check: check.to_owned(),
-                key: key.to_owned(),
-                revision: record["output"]["source"]["revision"].as_str().map(str::to_owned),
-                dirty: record["output"]["source"]["dirty"] != false,
+                check: record.step.clone(),
+                key,
+                revision: source["revision"].as_str().map(str::to_owned),
+                dirty: source["dirty"] != false,
                 record,
             });
         }
@@ -371,6 +361,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
             .intersection(&at_parent)
             .map(|(check, _)| check.clone())
             .collect(),
+        unread: unread.said().into_iter().collect(),
         ..Measured::default()
     };
     for step in &steps {

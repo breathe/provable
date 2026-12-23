@@ -13,6 +13,8 @@
 //!
 //! Nothing is run and nothing is measured anew: this reads and adds up.
 
+use provable_steps::State;
+use provable_steps::runs::{self, Unread};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,6 +36,9 @@ pub struct Keys {
     pub all: Seen,
     /// Each check the records say something of, by name.
     pub checks: Vec<CheckKeys>,
+    /// The records of those runs that could not be read, and are in no count here.
+    #[serde(skip_serializing_if = "Unread::is_none")]
+    pub unread: Unread,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -118,24 +123,18 @@ fn json(file: &Path) -> Option<serde_json::Value> {
 /// run of a pass again it keeps.
 pub fn keys(state: &Path, runs: usize) -> Keys {
     let mut checks: BTreeMap<String, Seen> = BTreeMap::new();
-    let folder = state.join("runs");
-    // A run's id begins with its time.
-    let all_runs = names(&folder);
-    let newest: Vec<&String> = all_runs.iter().rev().take(runs).collect();
+    let mut unread = Unread::default();
+    let mut newest = unread.or_count(state, runs::newest(state)).unwrap_or_default();
+    newest.truncate(runs);
     for run in &newest {
-        let steps = folder.join(run).join("steps");
-        for step in names(&steps) {
-            let Some(record) = json(&steps.join(step)) else {
-                continue;
-            };
-            let Some(check) = record["step"].as_str() else { continue };
-            let seen = checks.entry(check.to_owned()).or_default();
-            match record["state"].as_str() {
-                Some("Reused") => seen.reused += 1,
-                Some("Succeeded" | "Failed") => seen.ran += 1,
+        for record in unread.steps(run) {
+            let seen = checks.entry(record.step.clone()).or_default();
+            match record.state {
+                State::Reused => seen.reused += 1,
+                State::Succeeded | State::Failed => seen.ran += 1,
                 _ => {}
             }
-            let observed = &record["output"]["observed"];
+            let observed = record.observed("observed");
             // A step the observer wrote no process of says so, and was not watched.
             if observed["observer"].is_string() && observed.get("not_observed").is_none() {
                 seen.watched += 1;
@@ -185,6 +184,7 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
         runs: newest.len(),
         all,
         checks,
+        unread,
     }
 }
 
@@ -240,6 +240,7 @@ pub fn said(keys: &Keys, state: &Path) -> Vec<String> {
         keys.runs,
         state.display()
     )];
+    lines.extend(keys.unread.said());
     if keys.checks.is_empty() {
         lines.push("  the records say nothing of any check".into());
         return lines;

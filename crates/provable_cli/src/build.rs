@@ -157,7 +157,7 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
 
     // The run says what it is before any step, as a check's does, so a reader finds it
     // while it runs (`provable sample`): an entry's step is read as a check's is.
-    let begun = crate::sample::RunRecord {
+    let begun = provable_steps::runs::RunRecord {
         run: run.clone(),
         pid: std::process::id(),
         started: timestamp(SystemTime::now()),

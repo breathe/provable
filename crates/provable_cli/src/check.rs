@@ -36,7 +36,7 @@ use provable_judgement::{
     read_manifest, record_manifest, record_pass, record_remade,
 };
 use provable_records::{Name, Schema, Store};
-use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, runs, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use serde::Serialize;
 use serde_json::json;
@@ -193,7 +193,7 @@ pub struct Report {
     pub claims: Option<Result<crate::claims::Judgement, String>>,
     /// What the run was of (docs/design.md, A run's subject); none for a folder in no Git
     /// repository.
-    pub subject: Option<crate::subject::Subject>,
+    pub subject: Option<runs::Subject>,
     /// The files that were in the working tree when the run began and are no part of it
     /// (`crate::subject::left_out`).
     pub left_out: Vec<String>,
@@ -1020,7 +1020,7 @@ fn check_begun(
         scratch::RunFolder::hold(&run).map_err(|error| format!("{}: {error}", scratch::run_folder(&run).display()))?;
     // The run says what it is before any step, so a reader that started it can find it while
     // it runs, before any step has a log (`provable sample`).
-    let begun = crate::sample::RunRecord {
+    let begun = runs::RunRecord {
         run: run.clone(),
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
@@ -1439,13 +1439,10 @@ fn check_begun(
             }
             // The numbers its command sent, kept when its events are gone; before its record
             // too, for the same reason.
-            if !record.processes.is_empty() {
-                let kept = serde_json::to_value(&record)
-                    .map_err(|error| error.to_string())
-                    .and_then(|record| crate::measured::keep(&state, &record));
-                if let Err(error) = kept {
-                    record.output.insert("measurement_error".into(), error.into());
-                }
+            if !record.processes.is_empty()
+                && let Err(error) = crate::measured::keep(&state, &record)
+            {
+                record.output.insert("measurement_error".into(), error.into());
             }
             let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
             store
@@ -4075,20 +4072,12 @@ pub struct Rank {
 pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSet<String> {
     let mut found: BTreeSet<String> = names
         .iter()
-        .filter(|name| claimed.iter().any(|o| o == *name || o.starts_with(&format!("{name}."))))
+        .filter(|name| claimed.iter().any(|o| runs::is_of(o, name)))
         .cloned()
         .collect();
     if claimed.is_empty() {
         return found;
     }
-    let runs = state.join("runs");
-    let mut folders: Vec<String> = fs::read_dir(&runs)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    folders.sort();
     let matches = |seen: &str| {
         claimed.iter().any(|o| {
             // A metric's claim may be `<check>.<metric>`: its metric's part is the name.
@@ -4096,19 +4085,11 @@ pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSe
             seen == o || seen.ends_with(&format!("::{o}")) || seen.ends_with(&format!("${o}"))
         })
     };
-    for run in folders.iter().rev().take(RANK_RUNS) {
-        for entry in fs::read_dir(runs.join(run).join("events"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let file = entry.file_name().to_string_lossy().into_owned();
-            let Some(step) = file.strip_suffix(".jsonl") else {
-                continue;
-            };
+    for run in runs::newest(state).unwrap_or_default().iter().take(RANK_RUNS) {
+        for step in run.begun().unwrap_or_default() {
             let Some(name) = names
                 .iter()
-                .filter(|name| step == name.as_str() || step.starts_with(&format!("{name}.")))
+                .filter(|name| runs::is_of(&step, name))
                 .max_by_key(|name| name.len())
             else {
                 continue;
@@ -4116,7 +4097,7 @@ pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSe
             if found.contains(name) {
                 continue;
             }
-            let observed = fs::read_to_string(entry.path())
+            let observed = fs::read_to_string(run.events(&step))
                 .unwrap_or_default()
                 .lines()
                 .any(|line| {
@@ -4145,44 +4126,21 @@ pub const QUICK: f64 = 10.0;
 /// The rank of each check named in `names` (a family by its own name), from the newest
 /// `RANK_RUNS` runs in `state` that ran it. A run that reused it says nothing of it.
 pub fn ranks(state: &Path, names: &[String]) -> BTreeMap<String, Rank> {
-    let runs = state.join("runs");
-    let mut folders: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    folders.sort();
     // The check a step is of: its own name, or the longest family it is a member of.
     let of = |step: &str| {
         names
             .iter()
-            .filter(|name| step == name.as_str() || step.starts_with(&format!("{name}.")))
+            .filter(|name| runs::is_of(step, name))
             .max_by_key(|name| name.len())
             .cloned()
     };
     let mut found: BTreeMap<String, Rank> = BTreeMap::new();
-    for run in folders.iter().rev().take(RANK_RUNS) {
-        let steps: Vec<StepRecord> = fs::read_dir(runs.join(run).join("steps"))
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| serde_json::from_slice(&fs::read(entry.ok()?.path()).ok()?).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+    for run in runs::newest(state).unwrap_or_default().iter().take(RANK_RUNS) {
         let mut here: BTreeMap<String, Rank> = BTreeMap::new();
-        for step in &steps {
+        for step in run.steps().unwrap_or_default() {
             let Some(name) = of(&step.step) else { continue };
-            let command: Option<f64> = step
-                .output
-                .get("phases")
-                .and_then(|phases| phases.as_array())
-                .into_iter()
-                .flatten()
-                .filter(|phase| phase["phase"] == "command")
-                .filter_map(|phase| phase["seconds"].as_f64())
-                .reduce(|a, b| a + b);
+            let Ok(step) = step.read() else { continue };
+            let command = step.command_seconds();
             if command.is_none() && step.state != State::Failed {
                 continue;
             }

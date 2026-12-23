@@ -13,7 +13,7 @@
 //! that holds just what `HEAD` does was asked for as the index and is that commit, and a
 //! snapshot named by its commit's id was asked for as a commit and is still a snapshot.
 
-use serde::{Deserialize, Serialize};
+use provable_steps::runs::{Asked, Kind, Subject};
 use std::path::{Path, PathBuf};
 
 /// What a snapshot's commit says, with [`EMAIL`] and a date of 0: how one is told from a
@@ -33,71 +33,6 @@ pub enum Of {
     Rev(String),
     /// A subject already taken, by what began the run: it is the run's as it is.
     Taken(Box<Subject>),
-}
-
-/// What was asked for, as a run's record says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Asked {
-    /// The tracked files of the working tree.
-    WorkingTree,
-    /// The index.
-    Index,
-    /// A commit, by a name.
-    Commit,
-}
-
-/// Which kind of thing a subject is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// A commit of the repository's history: one a lock and an admission may be of.
-    Commit,
-    /// A snapshot provable made of the working tree or of the index, on its parent.
-    Snapshot,
-}
-
-/// What a run is of.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subject {
-    pub asked: Asked,
-    pub kind: Kind,
-    /// The commit Nix evaluates: the subject's own for a commit, the snapshot's otherwise.
-    pub commit: String,
-    /// The tree the commit holds.
-    pub tree: String,
-    /// The commit a snapshot was taken on (`HEAD`), when there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<String>,
-    /// The flake, pinned to the commit: `git+file:///repo?rev=…`, with `dir=` for a flake
-    /// in a folder of the repository. The run's own to use: its record says the rest.
-    #[serde(skip)]
-    pub reference: String,
-}
-
-impl Subject {
-    /// Whether this is a commit of the repository's history, which a lock, an admission and
-    /// a publication may be of. A snapshot never is.
-    pub fn is_commit(&self) -> bool {
-        self.kind == Kind::Commit
-    }
-
-    /// What the subject is, in a few words, for the first line of a run.
-    pub fn said(&self) -> String {
-        let short = |commit: &str| commit.chars().take(12).collect::<String>();
-        let on = self
-            .parent
-            .as_deref()
-            .map_or(String::new(), |parent| format!(" on {}", short(parent)));
-        let commit = short(&self.commit);
-        match (self.asked, self.kind) {
-            (Asked::WorkingTree | Asked::Commit, Kind::Commit) => format!("commit {commit}"),
-            (Asked::Index, Kind::Commit) => format!("the index, which is commit {commit}"),
-            (Asked::WorkingTree, Kind::Snapshot) => format!("the working tree, as snapshot {commit}{on}"),
-            (Asked::Index, Kind::Snapshot) => format!("the index, as snapshot {commit}{on}"),
-            (Asked::Commit, Kind::Snapshot) => format!("snapshot {commit}{on}"),
-        }
-    }
 }
 
 /// A copy of an index, of this process's own, removed with the value (and the lock Git

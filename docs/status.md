@@ -49,7 +49,7 @@ answer it.
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
 | An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. On Linux a file opened only to be named (`O_PATH`) is not said. Where processes take processors from each other, some files are said to be asked for and not how that came out; a step's record lists those and does not count them. |
 | Marked data | What a build made and what a deployment's command left are not searched. |
-| Sampling a run | A gate's wait for another machine, a machine's interval and a shell's loading are not compared with earlier ones. |
+| Sampling a run | A gate's wait for another machine, a machine's interval and a shell's loading are not compared with earlier ones. A run does not record that it ended, so a reader works it out: one killed between two members of a family looks ended, and one whose process id another process has now looks as if it goes on. A deployment's attempt leaves a step's record of a form of its own. What a step's record holds under `output` has no types in the library that reads it. |
 
 ## A change on its way
 
@@ -103,5 +103,6 @@ that removes it saying why.
 | Where is a check recorded that can only pass once its commit is deployed? | Writing the one known case as a deployment's verify, and seeing what that does not cover |
 | Is what a killed effect left in a service outside provable (a held lock, an orphan) settled as a transaction is? | Killing an apply half way, and seeing what the next one can find out by itself |
 | Can provable say unasked that a check came to cost more, and at which commit? Among many numbers, three runs against three part by chance one time in ten. | One suspected move, run again in turns on the two commits' inputs, and how many of those the records suggest turn out real |
+| Does a step keep what a program says of its own work: what a stretch of time was for, what it waited on inside itself, its counts? And by which way in: the channel of events, a standard protocol on a local socket, or probes the collector reads? | One slow check whose program already emits spans, sent through the channel of events: whether they say where the time went when its CPU time and files do not, what each costs, and how many are lost |
 | Is one line that names the rules for documents enough for agents to follow them? Is any of it worth a check (links, a gap that names no section of the design)? | Some weeks of changes to documents in a few repositories that have only the line: how often a rule was broken, and which |
 | Are builds to be cut finer than a crate, by provable or by another tool? | The share of build time that goes to what no edit touched, from the records |

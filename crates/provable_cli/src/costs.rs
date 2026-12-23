@@ -14,7 +14,9 @@
 //! Of one check it says instead what each run cost, from the run's measurements
 //! ([`crate::measured`]).
 
+use provable_steps::State;
 use provable_steps::measurement::Measurement;
+use provable_steps::runs::{self, Run, Unread};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -38,6 +40,9 @@ pub struct Costs {
     pub checks: Vec<CheckCost>,
     /// Each test a check's command said the end of, the slowest first, by its mean.
     pub tests: Vec<TestCost>,
+    /// The records of those runs that could not be read, and are in no figure here.
+    #[serde(skip_serializing_if = "Unread::is_none")]
+    pub unread: Unread,
 }
 
 /// What a check's command cost over the runs read.
@@ -116,37 +121,17 @@ impl Sum {
     }
 }
 
-/// The ids of the newest `runs` runs recorded in `state`, the newest first.
-fn newest(state: &Path, runs: usize) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(state.join("runs"))
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    // A run's id begins with its time.
-    names.sort_by(|a, b| b.cmp(a));
-    names.truncate(runs);
-    names
-}
-
-/// The record of every step in a run's folder.
-fn steps(run_dir: &Path) -> impl Iterator<Item = serde_json::Value> {
-    let files = fs::read_dir(run_dir.join("steps")).into_iter().flatten().flatten();
-    files.filter_map(|file| serde_json::from_slice(&fs::read(file.path()).ok()?).ok())
-}
-
-/// How long a step's command took; none of a step whose command did not run.
-fn command_seconds(record: &serde_json::Value) -> Option<f64> {
-    let mut phases = record["output"]["phases"].as_array()?.iter();
-    phases.find(|phase| phase["phase"] == "command")?["seconds"].as_f64()
+/// The newest `count` runs recorded in `state`, the newest first.
+fn newest(state: &Path, count: usize, unread: &mut Unread) -> Vec<Run> {
+    let mut newest = unread.or_count(state, runs::newest(state)).unwrap_or_default();
+    newest.truncate(count);
+    newest
 }
 
 /// The costs over the newest `runs` runs recorded in `state`.
 pub fn costs(state: &Path, runs: usize) -> Costs {
-    let folder = state.join("runs");
-    let newest = newest(state, runs);
+    let mut unread = Unread::default();
+    let newest = newest(state, runs, &mut unread);
     let mut commands: BTreeMap<String, (Sum, usize)> = BTreeMap::new();
     // By check: each run's tests in all, and how many there were.
     let mut suites: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
@@ -156,25 +141,24 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
     // By check: what a run received, and what it sent.
     let mut network: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     for run in &newest {
-        let run_dir = folder.join(run);
-        for record in steps(&run_dir) {
-            let Some(check) = record["step"].as_str() else { continue };
-            if record["state"] == "Reused" {
+        for record in unread.steps(run) {
+            let check = &record.step;
+            if record.state == State::Reused {
                 commands.entry(check.to_owned()).or_default().1 += 1;
                 continue;
             }
-            let Some(seconds) = command_seconds(&record) else {
+            let Some(seconds) = record.command_seconds() else {
                 continue;
             };
             commands.entry(check.to_owned()).or_default().0.add(seconds);
-            if let Ok(usage) = serde_json::from_value::<provable_supervise::Usage>(record["output"]["usage"].clone()) {
+            if let Ok(usage) = serde_json::from_value::<provable_supervise::Usage>(record.observed("usage").clone()) {
                 let (processor, memory) = used.entry(check.to_owned()).or_default();
                 processor.add(usage.user_seconds + usage.system_seconds);
                 *memory = usage.memory_peak_bytes.max(*memory);
             }
             // The observer's is a part when it was not counted to the step's end.
-            let reckoned = &record["output"]["observed"]["used"];
-            if let Some(joules) = record["output"]["usage"]["energy_joules"]
+            let reckoned = &record.observed("observed")["used"];
+            if let Some(joules) = record.observed("usage")["energy_joules"]
                 .as_f64()
                 .or_else(|| reckoned["energy_joules"].as_f64().filter(|_| reckoned["whole"] == true))
             {
@@ -189,7 +173,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 sums.0.add(received);
                 sums.1.add(sent);
             }
-            let Ok(events) = fs::read_to_string(crate::events::file(&run_dir, check)) else {
+            let Ok(events) = fs::read_to_string(run.events(check)) else {
                 continue;
             };
             let mut suite = Sum::default();
@@ -266,6 +250,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
         runs: newest.len(),
         checks,
         tests,
+        unread,
     }
 }
 
@@ -276,6 +261,7 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
         costs.runs,
         state.display()
     )];
+    lines.extend(costs.unread.said());
     if costs.checks.is_empty() {
         lines.push("  no check ran its command in them".into());
         return lines;
@@ -350,6 +336,9 @@ pub struct CheckCosts {
     /// When none did: every check of the runs read that ran one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<String>,
+    /// As in [`Costs`].
+    #[serde(skip_serializing_if = "Unread::is_none")]
+    pub unread: Unread,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -373,15 +362,16 @@ pub struct RunCost {
 
 /// What each of the newest `runs` runs recorded in `state` that ran `check` cost.
 pub fn of_check(state: &Path, runs: usize, check: &str) -> CheckCosts {
-    let newest = newest(state, runs);
+    let mut unread = Unread::default();
+    let newest = newest(state, runs, &mut unread);
     let (mut ran, mut others) = (vec![], BTreeSet::new());
     for run in &newest {
-        for record in steps(&state.join("runs").join(run)) {
-            let (Some(step), Some(seconds)) = (record["step"].as_str(), command_seconds(&record)) else {
+        for record in unread.steps(run) {
+            let Some(seconds) = record.command_seconds() else {
                 continue;
             };
-            if step != check {
-                others.insert(step.to_owned());
+            if record.step != check {
+                others.insert(record.step);
                 continue;
             }
             let (measurements, unread) = match crate::measured::of(state, &record) {
@@ -389,15 +379,15 @@ pub fn of_check(state: &Path, runs: usize, check: &str) -> CheckCosts {
                 Err(why) => (vec![], Some(why)),
             };
             let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
-            let source = &record["output"]["source"];
+            let source = record.observed("source");
             ran.push(RunCost {
-                run: run.clone(),
+                run: run.id.clone(),
                 commit: text(&source["revision"]),
                 dirty: source["dirty"] != false,
-                state: text(&record["state"]).unwrap_or_default(),
-                started: text(&record["started"]),
+                state: format!("{:?}", record.state),
+                started: record.started.clone(),
                 seconds,
-                why: text(&record["output"]["reuse_summary"]),
+                why: text(record.observed("reuse_summary")),
                 measurements,
                 unread,
             });
@@ -412,6 +402,7 @@ pub fn of_check(state: &Path, runs: usize, check: &str) -> CheckCosts {
             false => vec![],
         },
         ran,
+        unread,
     }
 }
 
@@ -462,6 +453,7 @@ pub fn check_said(costs: &CheckCosts, state: &Path) -> Vec<String> {
         costs.runs,
         state.display()
     )];
+    lines.extend(costs.unread.said());
     if costs.ran.is_empty() {
         lines.push("  its command ran in none of them".into());
         if !costs.others.is_empty() {

@@ -13,6 +13,9 @@
 //! - who holds the machine (`exclusive = true`), and which exclusive check waits for it;
 //! - one level for each repository and one for all: `ok`, `attention` or `failing`.
 
+use crate::stderr::Wrote;
+use provable_steps::runs::{self, Unread};
+use provable_steps::{State, StepRecord};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -332,6 +335,10 @@ pub struct Repository {
     /// Why the folder could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
+    /// The records of its runs that could not be read, and that nothing here counts. It asks
+    /// for no look: a record of a later form is one the provable that wrote it reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_records: Option<String>,
 }
 
 /// A check's newest outcome.
@@ -693,6 +700,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
         running: vec![],
         targets: vec![],
         unread: None,
+        unread_records: None,
     };
     // A folder that is not there is a list that is wrong, which wants a look; one where
     // nothing has run yet has nothing to say.
@@ -701,23 +709,15 @@ fn repository(folder: &Path, now: i64) -> Repository {
         repository.level = Level::Attention;
         return repository;
     }
-    let runs = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    names.reverse();
+    let mut unread = Unread::default();
+    let runs = unread.or_count(&state, runs::newest(&state)).unwrap_or_default();
     let mut newest: BTreeMap<String, Check> = BTreeMap::new();
     // The failing checks whose run of failures is still being followed back.
     let mut following: std::collections::BTreeSet<String> = Default::default();
     // The checks whose standard error is still being followed back ([`trail`]).
     let mut noisy: std::collections::BTreeSet<String> = Default::default();
-    for (index, run) in names.iter().take(RUNS).enumerate() {
-        let Some(record) = run_record(&runs, run) else {
+    for (index, run) in runs.iter().take(RUNS).enumerate() {
+        let Some(record) = unread.or_count(&run.folder, run.record()).flatten() else {
             continue;
         };
         if repository.updated_at.is_none() {
@@ -725,9 +725,9 @@ fn repository(folder: &Path, now: i64) -> Repository {
         }
         // A run is going on while the command that made it lives (an `admit` is running
         // while it gates, after its checks ended); only the newest are asked.
-        if index < 20 && crate::sample::alive(record.pid) {
+        if index < 20 && runs::alive(record.pid) {
             repository.running.push(Running {
-                run: run.clone(),
+                run: run.id.clone(),
                 command: record.command.clone(),
                 started: record.started.clone(),
                 checks: record.checks.clone(),
@@ -737,33 +737,24 @@ fn repository(folder: &Path, now: i64) -> Repository {
         if record.command == "take" {
             continue;
         }
-        let Ok(steps) = fs::read_dir(runs.join(run).join("steps")) else {
-            continue;
-        };
-        for entry in steps.flatten() {
-            let Ok(file) = entry.file_name().into_string() else {
-                continue;
-            };
-            let Some(step) = file.split_once('_').and_then(|(_, rest)| rest.strip_suffix(".json")) else {
-                continue;
-            };
+        for ended in unread.or_count(&run.folder, run.steps()).unwrap_or_default() {
+            let step = ended.step.as_str();
             let seen = newest.contains_key(step);
             if seen && !following.contains(step) && !noisy.contains(step) {
                 continue;
             }
-            let Some(step_record) = fs::read(entry.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            else {
+            let Some(step_record) = unread.or_count(&ended.path, ended.read()) else {
                 continue;
             };
-            let failed = matches!(step_record["state"].as_str(), Some("Failed" | "Uncertain" | "Blocked"));
-            let log = || crate::events::log(&runs.join(run), step).display().to_string();
+            let failed = failing(step_record.state);
+            let wrote = || Wrote::of(step_record.observed("stderr"));
+            let at = || step_record.ended.clone();
+            let log = || run.log(step).display().to_string();
             if seen {
                 // An older failure moves when the failures began back; anything else ends them.
                 if following.contains(step) {
                     match (failed, newest.get_mut(step)) {
-                        (true, Some(check)) => check.failing_since = step_record["ended"].as_str().map(str::to_owned),
+                        (true, Some(check)) => check.failing_since = at(),
                         _ => drop(following.remove(step)),
                     }
                 }
@@ -772,15 +763,15 @@ fn repository(folder: &Path, now: i64) -> Repository {
                 if noisy.contains(step)
                     && !newest
                         .get_mut(step)
-                        .is_some_and(|c| trail(&mut c.noise, &step_record, log))
+                        .is_some_and(|c| trail(&mut c.noise, step_record.state, wrote(), at(), log))
                 {
                     noisy.remove(step);
                 }
                 continue;
             }
-            let mut found = check(&state, step, run, &record.command, &step_record, now);
-            found.record = entry.path().display().to_string();
-            if trail(&mut found.noise, &step_record, log) {
+            let mut found = check(&state, step, &run.id, &record.command, &step_record, now);
+            found.record = ended.path.display().to_string();
+            if trail(&mut found.noise, step_record.state, wrote(), at(), log) {
                 noisy.insert(step.to_owned());
             }
             if failed {
@@ -790,6 +781,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
             newest.insert(step.to_owned(), found);
         }
     }
+    repository.unread_records = unread.said();
     repository.checks = newest.into_values().collect();
     repository.takes = takes(&state);
     repository.targets = targets(&state);
@@ -803,9 +795,14 @@ fn repository(folder: &Path, now: i64) -> Repository {
     repository
 }
 
+/// Whether a step that ended so wants somebody to act.
+fn failing(state: State) -> bool {
+    matches!(state, State::Failed | State::Uncertain | State::Blocked)
+}
+
 /// Follow a step's standard error back one record, newest first: `noise` is what is known of
-/// it so far, `record` the next older record of the step, `log` that record's log. Whether an
-/// older record could still say more.
+/// it so far, and the rest is of the next older record of the step: how and when it ended,
+/// what it wrote there, and its log. Whether an older record could still say more.
 ///
 /// - A reuse ran nothing: it says nothing either way, and the run that made the pass is
 ///   looked for behind it.
@@ -813,18 +810,23 @@ fn repository(folder: &Path, now: i64) -> Repository {
 ///   when it wrote the same words.
 /// - Anything else ends it: a pass that wrote nothing or other words, or a step that did
 ///   not pass, whose standard error is what it has to say.
-fn trail(noise: &mut Option<Noise>, record: &serde_json::Value, log: impl Fn() -> String) -> bool {
-    let ended = || record["ended"].as_str().map(str::to_owned);
-    match (record["state"].as_str(), crate::stderr::Wrote::of(record)) {
-        (Some("Reused"), _) => true,
-        (Some("Succeeded"), Some(wrote)) => match noise {
+fn trail(
+    noise: &mut Option<Noise>,
+    state: State,
+    wrote: Option<Wrote>,
+    ended: Option<String>,
+    log: impl Fn() -> String,
+) -> bool {
+    match (state, wrote) {
+        (State::Reused, _) => true,
+        (State::Succeeded, Some(wrote)) => match noise {
             None => {
-                *noise = Some(Noise::of(wrote, ended(), log()));
+                *noise = Some(Noise::of(wrote, ended, log()));
                 true
             }
             Some(known) if known.digest == wrote.digest => {
                 known.runs += 1;
-                known.since = ended();
+                known.since = ended;
                 true
             }
             Some(_) => false,
@@ -839,23 +841,22 @@ fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
     deploying
         .iter()
         .filter_map(|deployment| {
-            let runs = root.join(&deployment.name).join("runs");
-            let mut names: Vec<String> = fs::read_dir(&runs)
-                .ok()?
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect();
-            names.sort();
             let mut noise = None;
-            for run in names.iter().rev() {
+            for run in runs::newest(&root.join(&deployment.name)).ok()? {
                 // A run of the deploy step has no verify record.
-                let Some(record) = fs::read(runs.join(run).join("steps").join("01_verify.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                else {
+                let Some(ended) = run.step("verify").ok().flatten() else {
                     continue;
                 };
-                let log = || crate::events::log(&runs.join(run), "verify").display().to_string();
-                if !trail(&mut noise, &record, log) {
+                let Some(record) = crate::deploy::AttemptStep::read(&ended) else {
+                    continue;
+                };
+                let state = match record.state.as_str() {
+                    "Succeeded" => State::Succeeded,
+                    _ => State::Failed,
+                };
+                let wrote = record.output.get("stderr").and_then(Wrote::of);
+                let log = || run.log("verify").display().to_string();
+                if !trail(&mut noise, state, wrote, Some(record.ended), log) {
                     break;
                 }
             }
@@ -1086,21 +1087,17 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
         .unwrap_or(Level::Ok);
 }
 
-fn run_record(runs: &Path, run: &str) -> Option<crate::sample::RunRecord> {
-    provable_records::decode(&fs::read(runs.join(run).join("run.json")).ok()?).ok()
-}
-
-fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json::Value, now: i64) -> Check {
-    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
-    let state_word = text(&record["state"]).unwrap_or_default();
-    let cause = record["cause"]["code"].as_str().map(|code| Cause {
-        code: code.to_owned(),
-        summary: text(&record["cause"]["summary"]).unwrap_or_default(),
+fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord, now: i64) -> Check {
+    let state_word = format!("{:?}", record.state);
+    let cause = record.cause.as_ref().map(|cause| Cause {
+        code: cause.code.clone(),
+        summary: cause.summary.clone(),
     });
-    let every = record["output"]["on"]["every"].as_u64();
-    let mut level = match state_word.as_str() {
-        "Failed" | "Uncertain" | "Blocked" => Level::Failing,
-        _ => Level::Ok,
+    let on = record.observed("on");
+    let every = on["every"].as_u64();
+    let mut level = match failing(record.state) {
+        true => Level::Failing,
+        false => Level::Ok,
     };
     let mut why = (level == Level::Failing).then(|| {
         cause
@@ -1111,7 +1108,7 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
     let (mut last_passed, mut due_in_seconds) = (None, None);
     // One that runs only when named is never due: when it last passed is said, and judged
     // by nothing but its newest outcome.
-    if record["output"]["on"]["named"] == true {
+    if on["named"] == true {
         let name = step.split('.').next().unwrap_or(step);
         last_passed = crate::due::last_ran(state, name).map(|at| {
             provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64))
@@ -1144,14 +1141,14 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
         cause,
         run: run.to_owned(),
         command: command.to_owned(),
-        ended: text(&record["ended"]),
+        ended: record.ended.clone(),
         every,
         last_passed,
         due_in_seconds,
         why,
         record: String::new(),
         failing_since: None,
-        summary: text(&record["output"]["summary"]),
+        summary: record.observed("summary").as_str().map(str::to_owned),
         noise: None,
     }
 }
@@ -1206,6 +1203,9 @@ pub fn said(status: &Status) -> Vec<String> {
         lines.push(format!("{}: {}", repository.folder, word(repository.level)));
         if let Some(why) = &repository.unread {
             lines.push(format!("  not read: {why}"));
+        }
+        if let Some(records) = &repository.unread_records {
+            lines.push(format!("  {records}"));
         }
         for check in repository.checks.iter().filter(|c| c.level != Level::Ok) {
             lines.push(format!(

@@ -6,6 +6,7 @@
 
 use crate::check::{Options, Report, check};
 use crate::nix::{Nix, Spec};
+use provable_steps::{State, runs};
 use std::fs;
 use std::path::Path;
 
@@ -14,28 +15,14 @@ use std::path::Path;
 /// succeeded or was reused. A run in which it failed, or did not start, does not hold the
 /// schedule: what it was to do is not done, so it is due again at the next look.
 pub fn last_ran(state: &Path, check: &str) -> Option<i64> {
-    let runs = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    names.iter().rev().find_map(|run| {
-        let steps = fs::read_dir(runs.join(run).join("steps")).ok()?;
+    // One that cannot be read shows no pass: the check is due the sooner for it.
+    runs::newest(state).ok()?.iter().find_map(|run| {
+        let steps = run.steps().ok()?.into_iter();
         steps
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let file = entry.file_name().into_string().ok()?;
-                // `NN_<check>.json` or `NN_<check>.<item>.json`.
-                let step = file.split_once('_')?.1.strip_suffix(".json")?;
-                if step != check && !step.starts_with(&format!("{check}.")) {
-                    return None;
-                }
-                let record: serde_json::Value = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
-                if record["state"] != "Succeeded" && record["state"] != "Reused" {
-                    return None;
-                }
-                crate::sample::millis(record["ended"].as_str()?)
+            .filter(|step| runs::is_of(&step.step, check))
+            .filter_map(|step| {
+                let record = step.read().ok().filter(|record| record.state.is_success())?;
+                crate::sample::millis(&record.ended?)
             })
             .max()
     })
@@ -124,17 +111,12 @@ pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
 
 /// How many steps of `check` in the runs under `state` started on `parent`'s code.
 fn started_on(state: &Path, check: &str, parent: &str) -> usize {
-    let runs = state.join("runs");
-    fs::read_dir(&runs)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .flat_map(|run| fs::read_dir(run.path().join("steps")).into_iter().flatten().flatten())
-        .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file.path()).ok()?).ok())
+    let runs = runs::newest(state).unwrap_or_default();
+    runs.iter()
+        .filter_map(|run| run.step(check).ok()??.read().ok())
         .filter(|record| {
-            record["step"] == check
-                && record["output"]["source"]["revision"] == parent
-                && !matches!(record["state"].as_str(), Some("NotStarted" | "Reused"))
+            record.observed("source")["revision"] == parent
+                && !matches!(record.state, State::NotStarted | State::Reused)
         })
         .count()
 }

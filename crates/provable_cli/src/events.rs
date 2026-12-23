@@ -43,15 +43,7 @@ impl Entry {
     }
 }
 
-/// Where the events of `check` are recorded in the run kept in `run_dir`.
-pub fn file(run_dir: &Path, check: &str) -> PathBuf {
-    run_dir.join("events").join(format!("{check}.jsonl"))
-}
-
-/// Where the log of `check` is in that run.
-pub fn log(run_dir: &Path, check: &str) -> PathBuf {
-    run_dir.join("logs").join(format!("{check}.log"))
-}
+pub use provable_steps::runs::{events as file, log};
 
 /// Add `entry` to the events of `check`: one line, in one write.
 pub fn record(run_dir: &Path, check: &str, entry: &Entry) -> std::io::Result<()> {

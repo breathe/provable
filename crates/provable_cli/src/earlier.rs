@@ -7,12 +7,10 @@
 //! this machine's system passed in it under the key the gate judged: a run of some checks
 //! is not a proof, and a check that reads the revision has another key in the commit.
 
-use crate::sample::RunRecord;
-use crate::subject::Subject;
 use provable_judgement::Requirement;
+use provable_steps::runs::{self, Run, Subject};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// How many runs are looked at, the newest first: one small record is read of each.
 pub const RUNS: usize = 50;
@@ -75,21 +73,14 @@ pub fn earlier(state: &Path, commit: &str, tree: &str, system: &str, requirement
     if required.is_empty() {
         return None;
     }
-    // A run's name begins with its time.
-    let mut runs: Vec<PathBuf> = fs::read_dir(state.join("runs"))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    runs.sort();
-    let of_the_tree = runs.iter().rev().take(RUNS).filter_map(|run| {
-        let record: RunRecord = provable_records::decode(&fs::read(run.join("run.json")).ok()?).ok()?;
-        let subject = record.subject?;
-        (subject.tree == tree && subject.commit != commit).then_some((run, record.run, subject))
+    let runs = runs::newest(state).ok()?;
+    let of_the_tree = runs.iter().take(RUNS).filter_map(|run| {
+        let subject = run.record().ok()??.subject?;
+        (subject.tree == tree && subject.commit != commit).then_some((run, subject))
     });
     let mut most: Option<Earlier> = None;
-    for (folder, run, subject) in of_the_tree.take(OF_THE_TREE) {
-        let passes = passes(folder);
+    for (run, subject) in of_the_tree.take(OF_THE_TREE) {
+        let passes = passes(run);
         let (mut passed, mut other_key) = (0, vec![]);
         for requirement in &required {
             match (passes.get(&requirement.name), &requirement.pass) {
@@ -100,7 +91,7 @@ pub fn earlier(state: &Path, commit: &str, tree: &str, system: &str, requirement
             }
         }
         let found = Earlier {
-            run,
+            run: run.id.clone(),
             subject,
             system: system.to_owned(),
             required: required.len(),
@@ -117,16 +108,13 @@ pub fn earlier(state: &Path, commit: &str, tree: &str, system: &str, requirement
     most
 }
 
-/// Each step of the run in `folder` that passed, or had a pass, with its key.
-fn passes(folder: &Path) -> BTreeMap<String, String> {
-    fs::read_dir(folder.join("steps"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|step| {
-            let record: serde_json::Value = serde_json::from_slice(&fs::read(step.path()).ok()?).ok()?;
-            matches!(record["state"].as_str(), Some("Succeeded" | "Reused"))
-                .then(|| Some((record["step"].as_str()?.to_owned(), record["key"].as_str()?.to_owned())))?
-        })
+/// Each step of `run` that passed, or had a pass, with its key. One whose record cannot be
+/// read is not said to have passed.
+fn passes(run: &Run) -> BTreeMap<String, String> {
+    let steps = run.steps().unwrap_or_default();
+    steps
+        .iter()
+        .filter_map(|step| step.read().ok().filter(|record| record.state.is_success()))
+        .filter_map(|record| Some((record.step, record.key?)))
         .collect()
 }

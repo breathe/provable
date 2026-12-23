@@ -25,6 +25,7 @@
 //! so it is bounded by them.
 
 use provable_judgement::{Entry, Manifest, Reuse};
+use provable_steps::{State, StepRecord, runs};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read as _;
@@ -264,50 +265,26 @@ pub struct Tally {
 pub const TALLY_RUNS: usize = 500;
 
 /// The tally of one step's record, when it holds a prediction.
-pub fn of_step(record: &serde_json::Value) -> Option<Tally> {
+pub fn of_step(record: &StepRecord) -> Option<Tally> {
     // Only a prediction that says what it rests on, and rests on this, is counted.
-    let basis = record["output"]["predicted"]["basis"].as_str()?;
+    let basis = record.observed("predicted")["basis"].as_str()?;
     if basis != BASIS && basis != OBSERVED {
         return None;
     }
-    let seconds = record["output"]["phases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|phase| phase["phase"] == "command")
-        .filter_map(|phase| phase["seconds"].as_f64())
-        .sum();
     Some(Tally {
         predicted: 1,
-        ended_otherwise: usize::from(record["state"] != "Succeeded"),
-        seconds,
+        ended_otherwise: usize::from(record.state != State::Succeeded),
+        seconds: record.command_seconds().unwrap_or_default(),
     })
 }
 
 /// The tally over the newest [`TALLY_RUNS`] runs of `state`.
 pub fn tally(state: &Path) -> Tally {
-    let runs = state.join("runs");
-    let mut names: Vec<String> = fs::read_dir(&runs)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
+    let runs = runs::newest(state).unwrap_or_default();
     let mut all = Tally::default();
-    for run in names.iter().rev().take(TALLY_RUNS) {
-        let Ok(steps) = fs::read_dir(runs.join(run).join("steps")) else {
-            continue;
-        };
-        for step in steps.flatten() {
-            let Some(one) = fs::read(step.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|record| of_step(&record))
-            else {
-                continue;
-            };
+    for run in runs.iter().take(TALLY_RUNS) {
+        let steps = run.steps().unwrap_or_default();
+        for one in steps.iter().filter_map(|step| of_step(&step.read().ok()?)) {
             all.predicted += one.predicted;
             all.ended_otherwise += one.ended_otherwise;
             all.seconds += one.seconds;

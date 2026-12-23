@@ -740,12 +740,12 @@ pub trait Nix: Sync {
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String>;
     /// The subject `of` names for the flake in `flake`, taken now (docs/design.md, A run's
     /// subject): a commit Git makes or names. None for a folder in no Git repository.
-    fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<crate::subject::Subject>, String> {
+    fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<provable_steps::runs::Subject>, String> {
         crate::subject::take(flake, of)
     }
     /// The checks a run's subject declares for `system`: its pinned reference, evaluated
     /// (docs/design.md, A run's subject).
-    fn checks_of(&self, subject: &crate::subject::Subject, system: &str) -> Result<Vec<Spec>, String> {
+    fn checks_of(&self, subject: &provable_steps::runs::Subject, system: &str) -> Result<Vec<Spec>, String> {
         self.checks_at(&subject.reference, system)
     }
     /// The targets the flake at `reference` declares.
