@@ -260,6 +260,7 @@
           # parent's code (red). A test inline in a module's own file is not among them.
           testFiles = [
             "crates/*/src/tests.rs"
+            "crates/*/src/tests/**"
             "crates/*/tests/**"
           ];
           # The tests that call Nix itself take most of the suite's time (`provable show costs`),
