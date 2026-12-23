@@ -4724,8 +4724,8 @@ fn main() -> ExitCode {
                 let again = match ended {
                     // Off its line until the branch or the channel moves, which a new look sees.
                     Ended::OffLine => false,
-                    Ended::Admitted | Ended::Builds | Ended::Checks { interrupted: false } => false,
-                    Ended::NotPublished | Ended::Checks { interrupted: true } => true,
+                    Ended::Admitted | Ended::Builds | Ended::Checks => false,
+                    Ended::NotPublished | Ended::Interrupted => true,
                     Ended::Refused => elsewhere,
                 };
                 Ok(provable_cli::landed::Judged { ended, again })
@@ -4866,7 +4866,7 @@ fn main() -> ExitCode {
             // The machine's status says what the gate decided, after the checks' run said
             // what they found.
             provable_cli::check::publish_status(&options.cache.root, &options.state);
-            if !matches!(ended, Ok(Ended::OffLine | Ended::Checks { interrupted: true }) | Err(_))
+            if !matches!(ended, Ok(Ended::OffLine | Ended::Interrupted) | Err(_))
                 && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
             {
                 let checked = Options {
@@ -4887,16 +4887,16 @@ fn main() -> ExitCode {
             }
             match ended {
                 Ok(Ended::Admitted) => ExitCode::SUCCESS,
-                Ok(Ended::Checks { interrupted: true }) => ExitCode::from(130),
+                Ok(Ended::Interrupted) => ExitCode::from(130),
                 Ok(ended) => {
                     let at = match ended {
                         Ended::OffLine => "the commit could not land, so nothing was run",
-                        Ended::Checks { .. } => "a check did not pass, so nothing was built or judged",
+                        Ended::Checks => "a check did not pass, so nothing was built or judged",
                         Ended::Builds => "the build did not succeed, so nothing was judged",
                         Ended::NotPublished => {
                             "the gate admitted the commit, and its channel was not published or the commit not landed"
                         }
-                        Ended::Refused | Ended::Admitted => "the gate did not admit the commit",
+                        Ended::Refused | Ended::Admitted | Ended::Interrupted => "the gate did not admit the commit",
                     };
                     let short = short.take().map(|short| format!(": {short}")).unwrap_or_default();
                     println!("provable admit: {at}{short}");

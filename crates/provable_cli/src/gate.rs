@@ -26,6 +26,7 @@ use provable_trust::algorithms::{Surface, migration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 pub struct GateOptions {
@@ -337,19 +338,45 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
 const UNREADABLE_PASS: &str = "its pass cannot be read: ";
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
-    gate_onto(nix, options, None)
+    gate_onto(nix, options, None, &AtomicBool::new(false))
 }
 
 /// `gate`, for a caller that pushes the admitted commit to `onto` itself, as a take does: the
 /// channel moves only with that branch. Without one, the target's own `land` says it.
-pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix::Land>) -> Result<GateReport, String> {
-    gate_of(nix, options, onto, None)
+///
+/// Raising `stop` ends a wait for another machine with an error: nothing is judged or
+/// published. A gate that waits for nobody runs to its end.
+pub fn gate_onto(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    onto: Option<&crate::nix::Land>,
+    stop: &AtomicBool,
+) -> Result<GateReport, String> {
+    gate_of(nix, options, onto, None, stop)
 }
 
 /// `gate`, for a machine that proves for a gate elsewhere, of what the request at `request`
 /// asks for: a request that names checks is answered for those, and by itself.
 pub fn gate_request(nix: &dyn Nix, options: &GateOptions, request: &str) -> Result<GateReport, String> {
-    gate_of(nix, options, None, Some(request))
+    gate_of(nix, options, None, Some(request), &AtomicBool::new(false))
+}
+
+/// Wait `long` before the next look for what `system` makes, unless told to stop.
+fn pause(long: std::time::Duration, system: &str, stop: &AtomicBool) -> Result<(), String> {
+    let until = std::time::Instant::now() + long;
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(format!(
+                "stopped while it waited for a machine of {system}, before the commit was judged; what was asked of \
+                 that machine stands"
+            ));
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+    }
 }
 
 /// Whether a request that names `named` asks for the check `name`: by its own name, or a
@@ -552,6 +579,7 @@ fn gate_of(
     options: &GateOptions,
     onto: Option<&crate::nix::Land>,
     request: Option<&str>,
+    stop: &AtomicBool,
 ) -> Result<GateReport, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
@@ -822,7 +850,7 @@ fn gate_of(
                 }
                 break;
             }
-            std::thread::sleep(options.wait_poll.min(wait));
+            pause(options.wait_poll.min(wait), &lacked.join(" and "), stop)?;
             (checked, passed) = judge_checks()?;
         }
         // Each check that machine says did not pass there says so, in its words.
@@ -975,7 +1003,7 @@ fn gate_of(
                 let mut said = None;
                 // One wait's length for the whole gate: what waiting for passes used is gone.
                 while said.is_none() && waits_began.elapsed() < wait {
-                    std::thread::sleep(options.wait_poll.min(wait));
+                    pause(options.wait_poll.min(wait), system, stop)?;
                     said = refusal();
                     if !lacks() {
                         held = true;

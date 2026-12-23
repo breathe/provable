@@ -1076,11 +1076,11 @@ pub fn take(
                     ),
                 }
             }
-            Ended::Checks { interrupted: true } => (
+            Ended::Interrupted => (
                 TakeEnded::Interrupted { commit: commit_made },
-                "interrupted while its checks ran".to_owned(),
+                "interrupted before it was admitted".to_owned(),
             ),
-            Ended::Checks { .. } => {
+            Ended::Checks => {
                 let said = format!(
                     "with {} at {} these checks do not pass: {}",
                     options.input,

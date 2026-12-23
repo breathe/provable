@@ -4392,10 +4392,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
     };
 
     // The required check fails: nothing is built or judged.
-    assert_eq!(
-        run(),
-        (Ok(Ended::Checks { interrupted: false }), vec!["checked 1".to_owned()])
-    );
+    assert_eq!(run(), (Ok(Ended::Checks), vec!["checked 1".to_owned()]));
     assert!(nix.built.borrow().is_empty());
 
     // It passes: built, pushed, admitted.
@@ -4446,7 +4443,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
             Step::OffLine { .. } => "off its line",
         })
     });
-    assert_eq!(ended, Ok(Ended::Checks { interrupted: false }));
+    assert_eq!(ended, Ok(Ended::Checks));
     steps.sort();
     assert_eq!(steps, ["built", "checked"]);
     *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &pass, &src)];
@@ -7124,7 +7121,7 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
         });
         // What the channel is published to is another test's subject.
         assert!(
-            !matches!(ended, Err(_) | Ok(Ended::Checks { .. } | Ended::Refused)),
+            !matches!(ended, Err(_) | Ok(Ended::Checks | Ended::Interrupted | Ended::Refused)),
             "{ended:?}"
         );
         assert_eq!(admitted, Some(true));
@@ -11231,6 +11228,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
                     hints: vec![],
                 },
                 by_a_take.then_some(&onto),
+                &Default::default(),
             )
             .unwrap();
             assert!(report.admission.admitted, "{:#?}", report.admission);
@@ -20273,6 +20271,45 @@ fn the_gate_waits_for_another_systems_passes() {
     let says = format!("answered at {} that nothing is unmet there", answered.admission.at);
     assert!(why.contains(&says) && !why.contains("had not answered"), "{why}");
     assert!(waited.said.as_deref().unwrap().contains(&says), "{waited:?}");
+    // Told to stop while it waits, a gate stops: it judges nothing, so records no admission
+    // that a reader would take for a refusal, and what it asked for stands.
+    let nobody = tempfile::tempdir().unwrap();
+    let stopped = tempfile::tempdir().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raise = stop.clone();
+    let teller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        raise.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let waiting = GateOptions {
+        flake: PathBuf::from("."),
+        state: stopped.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: CacheOverride {
+            url: Some(format!("file://{}", nobody.path().display())),
+            public_keys: vec!["test-1:key".into()],
+            routes: gating_routes.clone(),
+        },
+        cache_root: cache.path().into(),
+        wait: Some(std::time::Duration::from_secs(60)),
+        wait_poll: std::time::Duration::from_secs(60),
+        publish: true,
+        hints: vec![],
+    };
+    let began = std::time::Instant::now();
+    let why = crate::gate::gate_onto(&nix, &waiting, None, &stop).unwrap_err();
+    teller.join().unwrap();
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(
+        why.contains("stopped while it waited for a machine of other-system"),
+        "{why}"
+    );
+    assert!(!stopped.path().join("admissions").exists());
     // A pass that never arrives: the wait ends, and the commit is refused as without one.
     let other = store.path().join("src2");
     fs::create_dir(&other).unwrap();
@@ -25984,7 +26021,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // A take stopped from outside while its checks ran learnt nothing of the commit: it
     // is written down as that, holds nothing, and the next take tries the same commit.
     // Before it, this one settles the one that was killed: the branch has not its commit.
-    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Checks { interrupted: true }, &[])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Interrupted, &[])).unwrap() else {
         panic!("not tried");
     };
     assert!(
@@ -26016,12 +26053,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         "{}",
         record.said
     );
-    let Took::Tried(record) = take(
-        &nix,
-        &options,
-        &mut ends(Ended::Checks { interrupted: false }, &["unit"]),
-    )
-    .unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Checks, &["unit"])).unwrap() else {
         panic!("not tried");
     };
     assert_eq!(

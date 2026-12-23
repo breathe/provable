@@ -57,9 +57,9 @@ pub enum Ended {
     /// The commit is to land and is off the line of its channel or its branch: nothing ran.
     OffLine,
     /// A check did not pass; nothing was built or judged.
-    Checks {
-        interrupted: bool,
-    },
+    Checks,
+    /// It was told to stop, while checks ran or the gate waited: nothing was published.
+    Interrupted,
     /// An entry was not built and read back, or its lock was refused; nothing was judged.
     Builds,
     /// The gate judged the commit and did not admit it.
@@ -278,7 +278,7 @@ pub fn admit_onto(
                     of: Of::Rev(head.clone()),
                 },
             )),
-            _ => Done::Gated(gate_onto(nix, &gate_options(!red_first), onto).map(Box::new)),
+            _ => Done::Gated(gate_onto(nix, &gate_options(!red_first), onto, &options.interrupted).map(Box::new)),
         }
     };
     let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
@@ -287,10 +287,10 @@ pub fn admit_onto(
         match done {
             Done::Checked(Ok(report)) => {
                 said(Step::Checked(&report));
-                if report.interrupted || !report.all_passed() {
-                    checked = Some(Ended::Checks {
-                        interrupted: report.interrupted,
-                    });
+                if report.interrupted {
+                    checked = Some(Ended::Interrupted);
+                } else if !report.all_passed() {
+                    checked = Some(Ended::Checks);
                 }
             }
             Done::Built(Ok(report)) => {
@@ -326,7 +326,7 @@ pub fn admit_onto(
                             red_first_run(nix, options, &head);
                         }
                         // The gate that decides on the claims, red's among them, and publishes.
-                        match gate_onto(nix, &gate_options(true), onto) {
+                        match gate_onto(nix, &gate_options(true), onto, &options.interrupted) {
                             Ok(decided) => *report = decided,
                             Err(why) => {
                                 error.get_or_insert(why);
@@ -352,6 +352,11 @@ pub fn admit_onto(
         checked.is_none() && built.is_none() && error.is_none()
     });
     if let Some(why) = error {
+        // The gate says so when it was stopped as it waited.
+        if options.interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("provable admit: {why}");
+            return Ok(Ended::Interrupted);
+        }
         return Err(why);
     }
     Ok(checked
