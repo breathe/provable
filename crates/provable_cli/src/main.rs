@@ -2533,10 +2533,7 @@ fn say_root(answer: &provable_cli::root::Answer) -> u8 {
 
 fn run_root(asked: RootAsked) -> ExitCode {
     use provable_cli::root::{Answer, Asked};
-    let failed = |why: String| {
-        eprintln!("provable root: {why}");
-        ExitCode::from(2)
-    };
+    let failed = |why: String| fail("root", why);
     match asked {
         RootAsked::Serve { config, state, socket } => {
             let config = match provable_cli::root::Config::read(&config) {
@@ -3127,10 +3124,7 @@ fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> ExitC
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
-        Err(why) => {
-            eprintln!("provable ask: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => fail("ask", why),
     }
 }
 
@@ -3383,10 +3377,7 @@ fn main() -> ExitCode {
                 }
                 ExitCode::SUCCESS
             }
-            Err(why) => {
-                eprintln!("provable show signal: {why}");
-                ExitCode::from(2)
-            }
+            Err(why) => fail("show signal", why),
         },
         Request::GuideDocs => {
             println!("{}", provable_cli::help::guide_docs());
@@ -3557,10 +3548,7 @@ fn main() -> ExitCode {
             };
             let _turn = match provable_effect::service::turn(&name, holding, "provable machine service") {
                 Ok(turn) => turn,
-                Err(why) => {
-                    eprintln!("provable machine service: {why}");
-                    return ExitCode::from(2);
-                }
+                Err(why) => return fail("machine service", why),
             };
             let outcome = match request {
                 ServiceRequest::Restart {
@@ -3590,10 +3578,7 @@ fn main() -> ExitCode {
                         true => change(),
                         false => match restarting(&label, "provable machine service", change) {
                             Ok(done) => done,
-                            Err(why) => {
-                                eprintln!("provable machine service: {why}");
-                                return ExitCode::from(2);
-                            }
+                            Err(why) => return fail("machine service", why),
                         },
                     };
                     done.map(|did| {
@@ -3760,10 +3745,7 @@ fn main() -> ExitCode {
             };
             match done {
                 Ok(status) => ExitCode::from(status),
-                Err(why) => {
-                    eprintln!("provable mark: {why}");
-                    ExitCode::from(2)
-                }
+                Err(why) => fail("mark", why),
             }
         }
         // One turn of the repository's gate, each part by its own command and in this
@@ -3773,10 +3755,7 @@ fn main() -> ExitCode {
         Request::Gate(turn) => {
             let provable = match std::env::current_exe() {
                 Ok(provable) => provable,
-                Err(error) => {
-                    eprintln!("provable gate: where this program is could not be told: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("gate", format!("where this program is could not be told: {error}")),
             };
             let flake = turn.flake.display().to_string();
             let mut parts: Vec<Vec<String>> = vec![];
@@ -3859,10 +3838,7 @@ fn main() -> ExitCode {
                     say(&format!("{why}; next time"));
                     ExitCode::SUCCESS
                 }
-                Err(why) => {
-                    eprintln!("provable machine answer: {why}");
-                    ExitCode::from(2)
-                }
+                Err(why) => fail("machine answer", why),
             }
         }
         Request::Turn(asked, command) => match provable_cli::turn::turn_soon(
@@ -3881,10 +3857,7 @@ fn main() -> ExitCode {
                     .map_or(0, |since| since.as_secs())
             },
         ) {
-            Err(why) => {
-                eprintln!("provable machine turn: {why}");
-                ExitCode::from(2)
-            }
+            Err(why) => fail("machine turn", why),
             // Not its turn, as was said: it asks again at its next interval.
             Ok(Err(_)) => ExitCode::from(75),
             Ok(Ok(turn)) => {
@@ -3892,10 +3865,7 @@ fn main() -> ExitCode {
                 turn.end();
                 match status {
                     Ok(status) => ExitCode::from(status.code().map_or(1, |code| code.clamp(0, 255) as u8)),
-                    Err(error) => {
-                        eprintln!("provable machine turn: {}: {error}", command[0]);
-                        ExitCode::from(2)
-                    }
+                    Err(error) => fail("machine turn", format!("{}: {error}", command[0])),
                 }
             }
         },
@@ -3909,10 +3879,7 @@ fn main() -> ExitCode {
         }
         Request::AuthorityWith { name, routes, command } => match authority_with(&name, routes, &command) {
             Ok(code) => code,
-            Err(message) => {
-                eprintln!("provable authority: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("authority", message),
         },
         Request::AuthoritySync {
             flake,
@@ -3942,10 +3909,7 @@ fn main() -> ExitCode {
                         false => ExitCode::SUCCESS,
                     }
                 }
-                Err(why) => {
-                    eprintln!("provable authority sync: {why}");
-                    ExitCode::from(2)
-                }
+                Err(why) => fail("authority sync", why),
             }
         }
         Request::AuthorityEndorse {
@@ -3961,10 +3925,7 @@ fn main() -> ExitCode {
                 );
                 ExitCode::SUCCESS
             }
-            Err(why) => {
-                eprintln!("provable authority endorse: {why}");
-                ExitCode::from(2)
-            }
+            Err(why) => fail("authority endorse", why),
         },
         Request::AuthorityJwk { name, routes } => {
             let key = machine_routes(routes)
@@ -3975,10 +3936,7 @@ fn main() -> ExitCode {
                     println!("{}", serde_json::json!({ "keys": [key] }));
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable authority jwk: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("authority jwk", message),
             }
         }
         Request::AuthorityAudit {
@@ -3989,10 +3947,7 @@ fn main() -> ExitCode {
         } => match authority_audit(routes, &flake, state) {
             Ok(replaceable) if check && replaceable > 0 => ExitCode::from(1),
             Ok(_) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("provable authority audit: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("authority audit", message),
         },
         Request::Authority {
             make_key,
@@ -4002,10 +3957,7 @@ fn main() -> ExitCode {
             out,
         } => match authority(make_key, algorithm.as_deref(), presence, helper, &out) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("provable authority: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("authority", message),
         },
         Request::Check(mut options, of_target, then_recheck, observer) => {
             warn_if_stale(&NixCli);
@@ -4047,20 +3999,14 @@ fn main() -> ExitCode {
                         options.only = required.checks;
                         offered = Some(required.offered);
                     }
-                    Err(message) => {
-                        eprintln!("provable prove: {message}");
-                        return ExitCode::from(2);
-                    }
+                    Err(message) => return fail("prove", message),
                 }
             }
             // From here an interrupt stops the running check's processes and ends the run
             // with records, rather than ending provable where it stands.
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable prove: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("prove", format!("interrupts cannot be caught: {error}")),
             };
             let ran = match &offered {
                 Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref()),
@@ -4089,19 +4035,13 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                 }
-                Err(message) => {
-                    eprintln!("provable prove: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("prove", message),
             }
         }
         Request::Due(mut options) => {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable prove --due: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("prove --due", format!("interrupts cannot be caught: {error}")),
             };
             // The checks that are due, then a reading on a parent's code for a claim short of
             // them there, then the store's collection, as the scheduler runs them.
@@ -4165,10 +4105,7 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                 }
-                Err(message) => {
-                    eprintln!("provable prove --due: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("prove --due", message),
             }
         }
         Request::Root(asked) => run_root(asked),
@@ -4191,10 +4128,7 @@ fn main() -> ExitCode {
             json,
         } => {
             use provable_cli::change::{Asked, State, change, said};
-            let fail = |what: String| {
-                eprintln!("provable show change: {what}");
-                ExitCode::from(2)
-            };
+            let fail = |what: String| fail("show change", what);
             let named = format!("{commit}^{{commit}}");
             let Ok(whole) = provable_cli::git::git(&flake, &["rev-parse", "--verify", "--quiet", &named]) else {
                 return fail(format!("{commit:?} names no commit of {}", flake.display()));
@@ -4378,18 +4312,14 @@ fn main() -> ExitCode {
         }
         Request::Build(options) => match build(&NixCli, &options) {
             Ok(built) => say_built(&built, &options.state),
-            Err(message) => {
-                eprintln!("provable prove --builds: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("prove --builds", message),
         },
         Request::Evidence(options, lean, json) => match provable_cli::evidence::gather(&options) {
             Ok(chain) => {
                 if let Some(file) = &lean
                     && let Err(error) = std::fs::write(file, provable_cli::evidence::lean(&chain))
                 {
-                    eprintln!("provable show evidence: {}: {error}", file.display());
-                    return ExitCode::from(2);
+                    return fail("show evidence", format!("{}: {error}", file.display()));
                 }
                 if json {
                     let said = provable_cli::evidence::json(&chain);
@@ -4401,10 +4331,7 @@ fn main() -> ExitCode {
                 }
                 say_evidence(&chain)
             }
-            Err(message) => {
-                eprintln!("provable show evidence: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("show evidence", message),
         },
         Request::Ask(options, checks, withdraws) => say_asked(&options, &checks, withdraws),
         Request::Outstanding(options) => match provable_cli::outstanding::outstanding(&NixCli, &options) {
@@ -4415,10 +4342,7 @@ fn main() -> ExitCode {
                 }
                 ExitCode::from(passed(&outstanding).map_or(2, |passed| u8::from(!passed)))
             }
-            Err(message) => {
-                eprintln!("provable show due: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("show due", message),
         },
         Request::Taking(options, waits, request) => {
             let request = request.as_deref();
@@ -4443,10 +4367,10 @@ fn main() -> ExitCode {
                     );
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable admit: it could not be said that this machine {what}: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail(
+                    "admit",
+                    format!("it could not be said that this machine {what}: {message}"),
+                ),
             }
         }
         Request::Judge(options, request) => match match &request {
@@ -4454,18 +4378,12 @@ fn main() -> ExitCode {
             Some(request) => provable_cli::gate::gate_request(&NixCli, &options, request),
         } {
             Ok(report) => say_gated(&report, &options.state),
-            Err(message) => {
-                eprintln!("provable admit: {message}");
-                ExitCode::from(2)
-            }
+            Err(message) => fail("admit", message),
         },
         Request::Recheck(mut options, budget, observer) => {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable prove --recheck: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("prove --recheck", format!("interrupts cannot be caught: {error}")),
             };
             match provable_cli::recheck::run(&NixCli, &options, budget, observer.as_ref(), &mut |report| {
                 print(report, "prove", "checks")
@@ -4485,20 +4403,14 @@ fn main() -> ExitCode {
                     );
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable prove --recheck: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("prove --recheck", message),
             }
         }
         Request::Take(taking, mut options) => {
             warn_if_stale(&NixCli);
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable take: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("take", format!("interrupts cannot be caught: {error}")),
             };
             let state = options.state.clone();
             // The commit that moves the lock is admitted as `provable admit` admits one, in
@@ -4683,10 +4595,7 @@ fn main() -> ExitCode {
                         _ => ExitCode::from(1),
                     }
                 }
-                Err(message) => {
-                    eprintln!("provable take: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("take", message),
             }
         }
         Request::Landed(looking, mut options) => {
@@ -4694,10 +4603,7 @@ fn main() -> ExitCode {
             warn_if_stale(&NixCli);
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable admit --due: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("admit --due", format!("interrupts cannot be caught: {error}")),
             };
             let system = NixCli.system().unwrap_or_default();
             let state = options.state.clone();
@@ -4815,10 +4721,7 @@ fn main() -> ExitCode {
                     }
                     if all { ExitCode::SUCCESS } else { ExitCode::from(1) }
                 }
-                Err(message) => {
-                    eprintln!("provable admit --due: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("admit --due", message),
             }
         }
         Request::Admit(mut options, then_recheck, attempt) => {
@@ -4839,10 +4742,7 @@ fn main() -> ExitCode {
                     );
                     return ExitCode::from(2);
                 }
-                Err(why) => {
-                    eprintln!("provable admit: {why}");
-                    return ExitCode::from(2);
-                }
+                Err(why) => return fail("admit", why),
             };
             // Said first as well as by the gate: until it lands, the message can be amended.
             if let Ok(Some(said)) = provable_cli::claims::unread_of(&options.flake, &subject.commit) {
@@ -4851,10 +4751,7 @@ fn main() -> ExitCode {
             options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
-                Err(error) => {
-                    eprintln!("provable admit: interrupts cannot be caught: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("admit", format!("interrupts cannot be caught: {error}")),
             };
             let state = options.state.clone();
             // The target may ask for the recheck itself (`recheckAfter`).
@@ -4944,10 +4841,7 @@ fn main() -> ExitCode {
             warn_if_stale(&NixCli);
             let prepared = match prepare_run(&NixCli, &options) {
                 Ok(prepared) => prepared,
-                Err(message) => {
-                    eprintln!("provable run: {message}");
-                    return ExitCode::from(2);
-                }
+                Err(message) => return fail("run", message),
             };
             eprintln!(
                 "provable run: {} in {} (scratch {}, kept until its next run)",
@@ -4966,10 +4860,7 @@ fn main() -> ExitCode {
                     let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
                     ExitCode::from(u8::try_from(code).unwrap_or(1))
                 }
-                Err(error) => {
-                    eprintln!("provable run: {} could not be started: {error}", prepared.program);
-                    ExitCode::from(2)
-                }
+                Err(error) => fail("run", format!("{} could not be started: {error}", prepared.program)),
             }
         }
         Request::Update(options, only) => {
@@ -4984,10 +4875,7 @@ fn main() -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable update: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("update", message),
             }
         }
         Request::ShellEnv {
@@ -5003,10 +4891,7 @@ fn main() -> ExitCode {
             // loaded is said, never a reason for the prompt to fail.
             let here = match std::env::current_dir() {
                 Ok(here) => here,
-                Err(error) => {
-                    eprintln!("provable shell-env: the current directory: {error}");
-                    return ExitCode::from(2);
-                }
+                Err(error) => return fail("shell-env", format!("the current directory: {error}")),
             };
             let prompt = hook::prompt(
                 &NixCli,
@@ -5048,10 +4933,7 @@ fn main() -> ExitCode {
                     print!("{lines}");
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable shell-env: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("shell-env", message),
             }
         }
         Request::ShellHook { shell, within, cache } => {
@@ -5071,10 +4953,7 @@ fn main() -> ExitCode {
                     print!("{script}");
                     ExitCode::SUCCESS
                 }
-                Err(message) => {
-                    eprintln!("provable shell-hook: {message}");
-                    ExitCode::from(2)
-                }
+                Err(message) => fail("shell-hook", message),
             }
         }
         Request::Shell {
@@ -5085,10 +4964,7 @@ fn main() -> ExitCode {
         } => {
             let session = match session(&NixCli, &flake, attribute.as_deref(), &cache) {
                 Ok(session) => session,
-                Err(message) => {
-                    eprintln!("provable shell: {message}");
-                    return ExitCode::from(2);
-                }
+                Err(message) => return fail("shell", message),
             };
             if command.is_empty() {
                 // The caller's own interactive shell, as the system names it.
@@ -5105,10 +4981,7 @@ fn main() -> ExitCode {
                     let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
                     ExitCode::from(u8::try_from(code).unwrap_or(1))
                 }
-                Err(error) => {
-                    eprintln!("provable shell: {} could not be started: {error}", command[0]);
-                    ExitCode::from(2)
-                }
+                Err(error) => fail("shell", format!("{} could not be started: {error}", command[0])),
             }
         }
     }
@@ -5210,13 +5083,9 @@ fn verify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) 
 
 fn deploy_main(request: DeployRequest) -> ExitCode {
     let Some(root) = deploy::default_root() else {
-        eprintln!("provable deploy: HOME is not set");
-        return ExitCode::from(2);
+        return fail("deploy", "HOME is not set");
     };
-    let fail = |message: String| {
-        eprintln!("provable deploy: {message}");
-        ExitCode::from(2)
-    };
+    let fail = |message: String| fail("deploy", message);
     let now = || provable_steps::timestamp(std::time::SystemTime::now());
     // What a channel offers is read first, and is then wanted as if it had been told.
     let request = match request {
