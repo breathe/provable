@@ -116,8 +116,9 @@ const BEGAN: &str = ".began.json";
 pub struct Attempt {
     pub began: Began,
     pub ended: Option<Ended>,
-    /// Whether its lock is held: it, or a push it began, goes on.
-    pub running: bool,
+    /// Whether its lock is held: it, or a push it began, goes on. Only a lock that was had
+    /// says that nobody does: one that could not be asked is an error, which says why.
+    pub running: Result<bool, String>,
 }
 
 /// The record of attempt `name` on `target`, `what` it is (`began.json`, `ended.json`).
@@ -138,10 +139,19 @@ pub fn read(state: &Path, target: &str, name: &str) -> Result<Option<Attempt>, E
     };
     // The lock first: one that ends between the two looks is read as ended, and not as one
     // that was cut short.
-    let running = std::fs::File::open(lock(state, target, name))
-        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)));
+    let running = held(&lock(state, target, name));
     let ended = provable_records::read(&store, &record(target, name, "ended.json")?)?;
     Ok(Some(Attempt { began, ended, running }))
+}
+
+fn held(lock: &Path) -> Result<bool, String> {
+    use std::fs::{File, TryLockError};
+    let why = |error: std::io::Error| format!("whether {} is held cannot be told: {error}", lock.display());
+    match File::open(lock).map_err(why)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(why(error)),
+    }
 }
 
 /// Every attempt on `target` recorded in `state`, oldest first.

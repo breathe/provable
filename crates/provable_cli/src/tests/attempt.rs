@@ -109,8 +109,9 @@ impl Place {
                 branch: "main".into(),
             }),
         };
-        let name = record("main", name, "began.json").unwrap();
-        provable_records::create(&DirectoryStore::new(&self.state), &name, &began).unwrap();
+        let recorded = record("main", name, "began.json").unwrap();
+        provable_records::create(&DirectoryStore::new(&self.state), &recorded, &began).unwrap();
+        File::create(lock(&self.state, "main", name)).unwrap();
     }
 
     fn show(&self, name: Option<&str>) -> Option<Shown> {
@@ -273,4 +274,48 @@ fn an_attempt_whose_branch_moved_as_it_was_read_is_settled_by_a_later_look() {
     assert_eq!(place.read("raced").ended, None);
     place.admit("later", 2).unwrap();
     assert_eq!(place.read("raced").ended.unwrap().branch, Some(Has::Yes));
+}
+
+/// Only a lock that was had says that nobody holds it. An attempt whose lock is gone or cannot
+/// be opened may have a push that goes on, so it is given no end; the others are, all the same.
+#[test]
+fn an_attempt_whose_lock_cannot_be_asked_is_given_no_end() {
+    let place = Place::new();
+    for name in ["shut", "gone", "free"] {
+        place.killed(name, 0, "channels");
+    }
+    let shut = lock(&place.state, "main", "shut");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::remove_file(lock(&place.state, "main", "gone")).unwrap();
+    for name in ["shut", "gone"] {
+        let why = show(&place.repo, &place.state, "main", Some(name)).unwrap_err();
+        assert!(why.contains("is held cannot be told"), "{why}");
+        // Nor is its name free.
+        assert!(place.admit(name, 0).unwrap_err().contains("has no end on record"));
+    }
+    assert_eq!(place.admit("next", 0).unwrap().came, Came::Admitted);
+    assert_eq!(place.read("shut").ended, None);
+    assert_eq!(place.read("gone").ended, None);
+    assert_eq!(place.read("free").ended.unwrap().came, Came::CutShort);
+    // Once it can be asked, it is settled.
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
+    place.admit("later", 0).unwrap();
+    assert_eq!(place.read("shut").ended.unwrap().came, Came::CutShort);
+}
+
+/// A shallow clone lacks history without a sign of it in what is asked of a commit, so there a
+/// commit that is not found is not said to be missing from its branch.
+#[test]
+fn a_shallow_clone_does_not_say_that_a_branch_lacks_a_commit() {
+    let place = Place::new();
+    let last = format!("{}:refs/heads/main", place.commits[2]);
+    run_in(&place.repo, "git", &["push", "-q", "code", &last]);
+    let shallow = tempfile::tempdir().unwrap();
+    let from = format!("file://{}", place.remotes[1].display());
+    run_in(shallow.path(), "git", &["clone", "-q", "--depth", "1", &from, "."]);
+    let has = |commit: &str| crate::git::branch_has(shallow.path(), "origin", "main", commit);
+    assert_eq!(has(&place.commits[2]), Ok(true));
+    assert!(has(&place.commits[0]).unwrap_err().contains("shallow clone"));
+    run_in(shallow.path(), "git", &["fetch", "-q", "--unshallow"]);
+    assert_eq!(has(&place.commits[0]), Ok(true));
 }

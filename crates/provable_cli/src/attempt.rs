@@ -9,6 +9,7 @@ use provable_records::{Created, DirectoryStore, Error, Schema};
 use provable_steps::attempt::{self, Attempt, Began, Branch, Came, Channel, Ended, Has};
 use provable_steps::timestamp;
 use serde::Serialize;
+use std::fs::TryLockError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -72,18 +73,8 @@ fn begin(
         None => crate::check::run_id(now),
     };
     let record = attempt::record(target, &name, "began.json").map_err(|e| e.to_string())?;
-    let path = attempt::lock(state, target, &name);
-    let at = |error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
-    let lock = std::fs::File::create(&path).map_err(at)?;
-    let held = lock.try_lock().is_ok();
     match attempt::read(state, target, &name) {
         Ok(Some(before)) => {
-            // The lock is had here now, when it was free.
-            let before = Attempt {
-                running: !held,
-                ..before
-            };
             let of = match before.began.commit == commit {
                 true => "this commit".to_owned(),
                 false => format!("{}, and this is {commit}", before.began.commit),
@@ -94,17 +85,25 @@ fn begin(
                 stands(&before)
             ));
         }
-        Ok(None) if held => {}
-        Ok(None) => {
-            return Err(format!(
-                "the attempt {name:?} on {target} is being begun by another process"
-            ));
-        }
+        Ok(None) => {}
         Err(error) => {
             return Err(format!(
                 "the attempt {name:?} on {target} is there and cannot be read: {error}"
             ));
         }
+    }
+    let path = attempt::lock(state, target, &name);
+    let at = |error: std::io::Error| format!("{}: {error}", path.display());
+    std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
+    let lock = std::fs::File::create(&path).map_err(at)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!(
+                "the attempt {name:?} on {target} is being begun by another process"
+            ));
+        }
+        Err(TryLockError::Error(error)) => return Err(at(error)),
     }
     let began = Began {
         target: target.to_owned(),
@@ -127,10 +126,11 @@ fn begin(
 
 /// How an attempt stands, in a few words.
 fn stands(attempt: &Attempt) -> String {
-    match (&attempt.ended, attempt.running) {
+    match (&attempt.ended, &attempt.running) {
         (Some(ended), _) => format!("ended at {}: {}", ended.ended, ended.said),
-        (None, true) => format!("goes on (process {})", attempt.began.pid),
-        (None, false) => "was cut short before it said how it ended".to_owned(),
+        (None, Ok(true)) => format!("goes on (process {})", attempt.began.pid),
+        (None, Ok(false)) => "was cut short before it said how it ended".to_owned(),
+        (None, Err(why)) => format!("has no end on record, and {why}"),
     }
 }
 
@@ -273,12 +273,20 @@ fn cut_short(flake: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
 }
 
 /// Settle each attempt on `target` that was cut short: look for what it moved, and record its
-/// end, as `by` found it. One whose remote cannot be asked stays open, for the next to
-/// settle.
+/// end, as `by` found it. One whose remote or lock cannot be asked stays open, for the next
+/// to settle: an end is written once, and a push of it may go on.
 fn settle(flake: &Path, state: &Path, target: &str, by: &str) -> Result<(), String> {
     for open in attempt::all(state, target).map_err(|e| e.to_string())? {
-        if open.ended.is_some() || open.running {
-            continue;
+        match (&open.ended, &open.running) {
+            (None, Ok(false)) => {}
+            (None, Err(why)) => {
+                eprintln!(
+                    "provable admit: an earlier attempt, {:?}, stays open: {why}",
+                    open.began.name
+                );
+                continue;
+            }
+            _ => continue,
         }
         let ended = cut_short(flake, &open.began, Some(by));
         if [ended.channel, ended.branch].contains(&Some(Has::Unknown)) {
@@ -349,8 +357,9 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
     };
     let (state, end) = match (ended, running) {
         (Some(ended), _) => (Stands::Ended, Some(ended)),
-        (None, true) => (Stands::Running, None),
-        (None, false) => (Stands::CutShort, Some(cut_short(flake, &began, None))),
+        (None, Ok(true)) => (Stands::Running, None),
+        (None, Ok(false)) => (Stands::CutShort, Some(cut_short(flake, &began, None))),
+        (None, Err(why)) => return Err(format!("{} on {target} has no end on record, and {why}", began.name)),
     };
     Ok(Some(Shown { began, state, end }))
 }

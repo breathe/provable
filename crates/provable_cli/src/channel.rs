@@ -658,7 +658,8 @@ pub fn has_named(
         return Ok(false);
     }
     let named = named_in(flake, target, (&tip, String::new()), commit, keys)?;
-    Ok(named.names == commit && (keys.is_empty() || named.signed))
+    let found = named.names == commit && (keys.is_empty() || named.signed);
+    crate::git::in_whole_history(flake, found)
 }
 
 /// [`named`], of the channel as its commit `tip` has it, which names `now`.

@@ -81,8 +81,21 @@ pub fn has(repository: &Path, commit: &str) -> bool {
     git(repository, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
 }
 
+/// `found`, where a "no" is known to be one: a shallow clone lacks history it does not say it
+/// lacks, so what was not found there may be there all the same.
+pub fn in_whole_history(repository: &Path, found: bool) -> Result<bool, String> {
+    if !found && git(repository, &["rev-parse", "--is-shallow-repository"])? == "true" {
+        return Err(format!(
+            "{} is a shallow clone, and what was looked for may be in the history it lacks (git fetch --unshallow)",
+            repository.display()
+        ));
+    }
+    Ok(found)
+}
+
 /// Whether `branch` of `remote` has `commit`, asked of the remote. One with no such branch has
-/// not; an error when it cannot be told, as when the branch moved while it was being read.
+/// not; an error when it cannot be told, as when the branch moved while it was being read or
+/// this repository is shallow.
 pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
     let reference = format!("refs/heads/{branch}");
     let listed = git(repository, &["ls-remote", remote, &reference])?;
@@ -97,8 +110,9 @@ pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -
         return Err(unread());
     }
     // A commit the branch had would have come with its tip.
-    match has(repository, commit) {
-        true => comes_after(repository, commit, tip).ok_or_else(unread),
-        false => Ok(false),
-    }
+    let found = match has(repository, commit) {
+        true => comes_after(repository, commit, tip).ok_or_else(unread)?,
+        false => false,
+    };
+    in_whole_history(repository, found)
 }
