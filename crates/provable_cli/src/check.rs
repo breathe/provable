@@ -641,16 +641,19 @@ fn reached_into_home(log: &Path, home: &Path, own: &[PathBuf]) -> Vec<String> {
 }
 
 /// The first lines of a log, three at most, that say a path was not there, where this
-/// machine has it and a check is not shown it (`confine::SHOWN`).
-fn reached_for_the_machine(log: &Path) -> Vec<String> {
+/// machine has it, a check is not shown it (`confine::shows`), and it is in none of the
+/// check's `own` folders.
+fn reached_for_the_machine(log: &Path, own: &[PathBuf]) -> Vec<String> {
     let text = fs::read(log)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     let unshown = |path: &str| {
         let path = Path::new(path);
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         path.parent().is_some()
-            && !crate::confine::SHOWN.iter().any(|shown| path.starts_with(shown))
+            && !crate::confine::shows(path)
             && !["/dev", "/proc"].iter().any(|own| path.starts_with(own))
+            && !own.iter().any(|own| path.starts_with(own) || resolved.starts_with(own))
             && path.exists()
     };
     text.lines()
@@ -1362,12 +1365,9 @@ fn check_begun(
                         let worked = PathBuf::from(&process.directory);
                         let worked = worked.canonicalize().unwrap_or(worked);
                         // What the step's confinement hid: a read there that failed is one
-                        // it refused. The home folder, or all but what is named.
+                        // it refused. All but what is named.
                         let hidden = match record.output.get("reads").and_then(|reads| reads.as_str()) {
                             Some("named") => Some(PathBuf::from("/")),
-                            Some("home_hidden") => std::env::var_os("HOME")
-                                .map(PathBuf::from)
-                                .map(|home| home.canonicalize().unwrap_or(home)),
                             _ => None,
                         };
                         match observer.step(started, ended, &own, Some(&worked), hidden.as_deref()) {
@@ -2532,19 +2532,19 @@ fn one(
         Some("cut") => reached_for_a_network(&log_path),
         _ => vec![],
     };
-    // And one that provable hid the home folder from, whose log says a path there could not
-    // be read: the tool's line names the path and not that provable hid it.
-    let hid = match (prepared.confinement.reads(), &prepared.hidden_home) {
-        (Some("home_hidden" | "named"), Some((home, own))) if reached.is_empty() => {
-            reached_into_home(&log_path, home, own)
-        }
+    // And one that saw only what provable names of the machine, whose log says a path in the
+    // home folder could not be read: the tool's line names the path and not that provable
+    // hid it.
+    let named = prepared.confinement.reads() == Some("named");
+    let hid = match &prepared.home {
+        Some(home) if named && reached.is_empty() => reached_into_home(&log_path, home, &prepared.own),
         _ => vec![],
     };
-    // And one that saw only what provable names of the machine, whose log says it did not
-    // find a path that is there: the reader would find it, and wonder.
-    let unshown = match prepared.confinement.reads() {
-        Some("named") if reached.is_empty() && hid.is_empty() => reached_for_the_machine(&log_path),
-        _ => vec![],
+    // Or that a path elsewhere was not there, which is: the reader would find it, and
+    // wonder.
+    let unshown = match named && reached.is_empty() && hid.is_empty() {
+        true => reached_for_the_machine(&log_path, &prepared.own),
+        false => vec![],
     };
     let summary = if !hid.is_empty() {
         format!(
@@ -2952,9 +2952,10 @@ pub struct Prepared {
     pub generated: Option<PathBuf>,
     /// What confines the command: where it may write, and whom it may signal.
     pub confinement: Confinement,
-    /// The home folder that confinement hides, when it hides one, and the check's own
-    /// folders, which are read wherever they are.
-    pub hidden_home: Option<(PathBuf, Vec<PathBuf>)>,
+    /// The home folder of whoever runs provable, by its resolved path.
+    pub home: Option<PathBuf>,
+    /// The check's own folders: all it may write, and what it is shown beside the store.
+    pub own: Vec<PathBuf>,
     /// The machine-wide locks held until this is dropped, taken once it is prepared.
     pub exclusive: Vec<roots::Exclusive>,
     /// The machine, held shared, or alone for an exclusive check, until this is dropped.
@@ -3594,29 +3595,23 @@ pub fn prepare(
             writable.extend(crate::confine::SHADER_CACHES.iter().map(|cache| folder.join(cache)));
         }
     }
-    // And it reads nothing of the home folder of whoever runs provable but those: what is
-    // there is in no key. The store is read wherever it is.
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // And of the machine it reads only what `confine` names: the rest is in no key. The
+    // store is read wherever it is.
     let store = PathBuf::from(nix.store());
     let readable = std::slice::from_ref(&store);
-    let hidden = crate::confine::hidden_home(
-        home.as_deref(),
-        &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
-    );
-    let confinement = Confinement::of(
-        spec.host,
-        &writable,
-        spec.network,
-        spec.gpu,
-        readable,
-        hidden.as_deref(),
-    );
+    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, readable);
     if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
         environment.insert(crate::confine::NIX_CONFIG.into(), config);
     }
+    // None where it is `/`, which every path is in.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home
+        .and_then(|home| home.canonicalize().ok())
+        .filter(|home| home.parent().is_some());
     Ok(Prepared {
         confinement,
-        hidden_home: hidden.map(|hidden| (hidden, writable)),
+        home,
+        own: writable,
         exclusive: vec![],
         machine: None,
         program,

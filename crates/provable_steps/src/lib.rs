@@ -168,9 +168,9 @@ pub struct StepRecord {
     ///   check whose network was cut fails and its log shows it reached for one, its cause
     ///   lists the lines (`details.network_refused`).
     /// - `reads`: what of the machine it could read, beside the store and its own folders.
-    ///   `named`: only the files provable names (Linux); `home_hidden`: all but the home
-    ///   folder of whoever ran provable and the settings in folders above its own (macOS);
-    ///   `open`: the home folder was not hidden. When a check
+    ///   `named`: only the files provable names; `open`: everything, since nothing of
+    ///   provable's confined it. (`home_hidden`, in records made on macOS until December
+    ///   2026: all but the home folder of whoever ran provable.) When a check
     ///   that was hidden something fails and its log names a path there, its cause lists the
     ///   lines (`details.home_refused`, or `details.not_shown` for one elsewhere on the
     ///   machine).

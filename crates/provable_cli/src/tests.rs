@@ -9723,11 +9723,10 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
     // what it asks for. Nix's command, finding no network of its own, turned the daemon's
     // fetching off, so on a machine whose garbage had been collected every check that
     // asked Nix for a build failed: what was gone had to be built from source, offline.
-    use crate::confine::{Confinement, Reads};
+    use crate::confine::Confinement;
     let cut = Confinement::Provable {
         start: vec![],
         network_cut: true,
-        reads: Reads::HomeHidden,
     };
     assert_eq!(cut.nix_config(None).as_deref(), Some("substitute = true"));
     // Said first, so a setting the check's own shell gives still decides.
@@ -9739,7 +9738,6 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
     let open = Confinement::Provable {
         start: vec![],
         network_cut: false,
-        reads: Reads::HomeHidden,
     };
     let inherited = Confinement::Inherited {
         why: "a sandbox".into(),
@@ -9917,64 +9915,49 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
 /// The profile allows writes under the given folders and a few devices, denies the rest,
 /// and denies signals to processes outside the sandbox. Asked to cut the network, it
 /// denies that too, operation by operation, but for loopback, the check's own folders and
-/// the sockets it is told to keep. And it answers "no such file" for what is in the folders
-/// above the check's own, and for a folder it is told to hide.
+/// the sockets it is told to keep. And it answers "no such file" for all of the machine
+/// but what it is told to show and the check's own folders.
 #[test]
 fn the_sandbox_profile_names_only_the_checks_folders() {
-    use crate::confine::profile as made;
+    use crate::confine::{SHOWN_ON_MACOS, profile as made};
     let folders = [PathBuf::from("/scratch/a \"b\""), PathBuf::from("/slot")];
-    // One in `/`, above which nobody can put a file, has nothing to be kept from.
-    let profile = made(&folders[1..], &[], None, None);
-    assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
-    assert!(profile.contains(r#"(subpath "/slot") (literal "/dev/null")"#));
+    let shown = [PathBuf::from("/home/someone/store")];
+    let whole = made(&folders, &shown, None);
+    assert!(whole.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
+    assert!(whole.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
+    assert!(!whole.contains("network"));
+    // The folders on the way are passed through, not listed, and so are the system's links.
+    let reads = "(deny file-read* process-exec* (with errno ENOENT) (subpath \"/\"))\n\
+         (allow file-read* process-exec* (literal \"/\") (subpath \"/scratch/a \\\"b\\\"\") (subpath \"/slot\") \
+         (subpath \"/home/someone/store\"))\n\
+         (allow file-read-metadata (literal \"/\") (literal \"/etc\") (literal \"/home\") (literal \"/home/someone\") \
+         (literal \"/private/etc/resolv.conf\") (literal \"/scratch\") (literal \"/tmp\") (literal \"/var\"))\n";
+    let profile = whole.strip_suffix(reads).unwrap_or_else(|| panic!("{whole}"));
     assert!(profile.ends_with("(deny signal)\n(allow signal (target self) (target same-sandbox))\n"));
-    assert!(!profile.contains("network"));
-    // In a folder above: no file, and nothing whose name begins with a dot.
-    let with = made(&folders, &[], None, None);
-    assert!(with.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
-    assert!(
-        with.ends_with(
-            "(deny file-read* process-exec* (with errno ENOENT) (regex #\"^/scratch/\\.\") \
-             (require-all (regex #\"^/scratch/[^/]+$\") (require-not (vnode-type DIRECTORY))))\n\
-             (allow file-read* process-exec* (subpath \"/scratch/a \\\"b\\\"\") (subpath \"/slot\"))\n\
-             (allow file-read-metadata (literal \"/scratch\"))\n"
-        ),
-        "{with}"
-    );
-    // A folder's name is matched as it is, whatever it means in a pattern.
-    let odd = made(&[PathBuf::from("/a.b+(c)/own")], &[], None, None);
-    assert!(odd.contains(r#"(regex #"^/a\.b\+\(c\)/\.")"#), "{odd}");
-    // With a folder hidden: nothing in it is there but the check's own folders and what it
-    // is to read, and the folders on the way to those are passed through, not listed.
-    let inside = [
-        PathBuf::from("/home/someone/work/.provable/scratch"),
-        PathBuf::from("/slot"),
-    ];
-    let store = [PathBuf::from("/home/someone/store")];
-    let with = made(&inside, &store, None, Some(Path::new("/home/someone")));
-    assert!(
-        with.ends_with(
-            "(deny file-read* process-exec* (with errno ENOENT) (subpath \"/home/someone\") \
-             (regex #\"^/home/\\.\") \
-             (require-all (regex #\"^/home/[^/]+$\") (require-not (vnode-type DIRECTORY))))\n\
-             (allow file-read* process-exec* (subpath \"/home/someone/work/.provable/scratch\") \
-             (subpath \"/slot\") (subpath \"/home/someone/store\"))\n\
-             (allow file-read-metadata (literal \"/home\") (literal \"/home/someone\") \
-             (literal \"/home/someone/work\") (literal \"/home/someone/work/.provable\"))\n"
-        ),
-        "{with}"
-    );
+    // Nothing named holds more than its name says: not people's folders, the machine's
+    // settings, or what is whoever's puts something there.
+    for wide in [
+        "/",
+        "/Library",
+        "/Users",
+        "/private",
+        "/private/etc",
+        "/private/var",
+        "/usr",
+        "/nix",
+    ] {
+        assert!(!SHOWN_ON_MACOS.contains(&wide), "{wide}");
+    }
 
-    let folders = [PathBuf::from("/a \"b\""), PathBuf::from("/slot")];
-    let profile = made(&folders, &[], None, None);
-    let cut = made(&folders, &[], Some(&[PathBuf::from("/run/daemon.socket")]), None);
-    assert!(cut.starts_with(&profile));
+    let cut = made(&folders, &shown, Some(&[PathBuf::from("/run/daemon.socket")]));
+    let cut = cut.strip_suffix(reads).unwrap();
+    assert!(cut.starts_with(profile));
     assert_eq!(
         &cut[profile.len()..],
         "(deny network*)\n(allow network-bind (local ip \"*:*\"))\n\
          (allow network-inbound (local ip \"localhost:*\"))\n\
          (allow network-outbound (remote ip \"localhost:*\"))\n\
-         (allow network-bind network-inbound network-outbound (subpath \"/a \\\"b\\\"\") (subpath \"/slot\"))\n\
+         (allow network-bind network-inbound network-outbound (subpath \"/scratch/a \\\"b\\\"\") (subpath \"/slot\"))\n\
          (allow network-outbound (literal \"/run/daemon.socket\"))\n"
     );
     // No rule gives the whole network to a local address: an outbound connection's local
@@ -21079,19 +21062,12 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     fs::create_dir_all(nodes.path().join("card1/device")).unwrap();
     assert_eq!(crate::confine::gpus(nodes.path()), ["1002:1586", "10de:2684"]);
     assert!(crate::confine::gpus(&nodes.path().join("none")).is_empty());
-    // Nothing is hidden where hiding the folder would hide the system, or there is none.
-    use crate::confine::hidden_home;
-    assert_eq!(hidden_home(Some(Path::new("/")), &[]), None);
-    assert_eq!(hidden_home(None, &[]), None);
-    let home = tempfile::tempdir().unwrap();
-    let resolved = home.path().canonicalize().unwrap();
-    assert_eq!(hidden_home(Some(home.path()), &[&resolved.join("nix/store")]), None);
-    assert_eq!(hidden_home(Some(home.path()), &[Path::new("/usr")]), Some(resolved));
 }
 
-/// A setting left in a folder above a check's own, where a tool looks for one, is not there
-/// for the check, so it gets one answer on every machine and its key need say nothing of it.
-/// One in its own folder is. And it makes nothing above.
+/// A check finds nothing of the machine but what is named: a setting left in a folder above
+/// its own, where a tool looks for one, is not there, so it gets one answer on every
+/// machine and its key need say nothing of it. One in its own folder is. And it makes
+/// nothing above.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_check_finds_nothing_in_the_folders_above_its_own() {
@@ -21115,7 +21091,7 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
             .output();
         command.unwrap().status.success()
     };
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], None);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]);
     let exists = |folder: &Path, setting: &str| format!("file {} exists", folder.join(setting).display());
     let found = settings.map(|setting| holds(&confinement, exists(&above, setting)));
     assert_eq!(
@@ -21134,22 +21110,21 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
                 format!("write {} more", own.join("made").display())
             ));
             // What was asked to be readable is, and not written.
-            let shown = Confinement::of(
-                false,
-                std::slice::from_ref(&own),
-                false,
-                false,
-                &[above.join(".cargo")],
-                None,
-            );
+            let shown = Confinement::of(false, std::slice::from_ref(&own), false, false, &[above.join(".cargo")]);
             let setting = above.join(settings[0]);
             assert!(holds(&shown, format!("file {} exists", setting.display())));
             assert!(!holds(&shown, format!("write {} more", setting.display())));
-            // On Linux the rest of the machine is not there either.
-            if cfg!(target_os = "linux") {
-                assert_eq!(confinement.reads(), Some("named"));
-                assert!(!holds(&confinement, "file /etc/machine-id exists".into()));
+            // Nor is the rest of the machine, by any name it has, while what is named is.
+            assert_eq!(confinement.reads(), Some("named"));
+            for file in [
+                "/etc/machine-id",
+                "/etc/shells",
+                "/private/etc/shells",
+                "/System/Volumes/Data/private/etc/shells",
+            ] {
+                assert!(!holds(&confinement, format!("file {file} exists")), "{file}");
             }
+            assert!(holds(&confinement, "file /etc/passwd exists".into()));
         }
         _ => assert!(found == [true; 4] && confinement.reads() == Some("open")),
     }
@@ -21163,7 +21138,7 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
-    use crate::confine::{Confinement, hidden_home};
+    use crate::confine::Confinement;
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
     fs::write(home.join("secret"), "theirs\n").unwrap();
@@ -21172,8 +21147,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
     fs::write(own.join("note"), "mine\n").unwrap();
     let tool = test_tool_as(&own, "tool");
     let theirs = test_tool_as(&home, "theirs");
-    let hidden = hidden_home(Some(&home), &[]);
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], hidden.as_deref());
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]);
     let holds = |step: String| {
         confinement
             .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
@@ -21195,7 +21169,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
         .unwrap();
     match confinement {
         Confinement::Provable { .. } => {
-            assert_eq!(confinement.reads(), Some(HIDES));
+            assert_eq!(confinement.reads(), Some("named"));
             assert!(!reads_home, "a file of the home folder was read");
             assert!(!lists_home, "a file of the home folder was found");
             assert!(!started.status.success(), "a program of the home folder was started");
@@ -21210,14 +21184,6 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
         }
     }
 }
-
-/// What a record says of a check's reads under provable's confinement on this system.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const HIDES: &str = if cfg!(target_os = "macos") {
-    "home_hidden"
-} else {
-    "named"
-};
 
 /// Marked data: a string planted where nothing a flake declares should consume it. A step
 /// whose command prints one has it in its record, by hash and place, whatever became of the
@@ -21949,7 +21915,7 @@ fn provable_mark_makes_plants_lists_and_scans() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder() {
-    use crate::confine::{Confinement, hidden_home};
+    use crate::confine::Confinement;
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
     let own = home.join("work/own");
@@ -21966,9 +21932,7 @@ fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder(
     )
     .unwrap();
     let tool = test_tool_as(&own, "tool");
-    let hidden = hidden_home(Some(&home), &[]);
-    let confinement =
-        Confinement::of(false, std::slice::from_ref(&own), false, false, &[], hidden.as_deref()).seeing(&log_path);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]).seeing(&log_path);
     let steps = ["--steps", "say before", "event progress done:=1 of:=2", "say after"].map(str::to_owned);
     let ran = confinement
         .command(tool.to_str().unwrap(), &steps)
@@ -22045,7 +22009,7 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
     // The path is in the home folder and in none of the check's own folders, wherever this
     // test runs: where provable hid the home folder, the step says so.
     match record.output["reads"].as_str().unwrap() {
-        HIDES => {
+        "named" => {
             assert!(
                 cause.summary.contains("could not read a path in the home folder")
                     && cause.summary.contains("`host = true`")

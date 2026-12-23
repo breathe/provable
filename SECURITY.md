@@ -28,19 +28,15 @@ by a sandbox profile on macOS and by namespaces on Linux:
 | Writes | Only its scratch and kept folders. | Only those; the rest of what it sees is read-only. |
 | Signals | None to a process outside the sandbox. | It is alone in a process namespace. |
 | Network, unless the check declares it | Every address but the machine's loopback is denied. | A network of its own, with a loopback that is its alone. |
-| The home folder of whoever runs provable | Nothing in it is there, to read or to start, but for the check's own folders. | Is not there. |
-| A folder above one of the check's own | No file in it is there, nor anything whose name begins with a dot. Names can be listed. | Holds nothing else. |
-| The rest of the machine | Can be read. | Is not there, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. |
+| Files of the machine, the home folder of whoever runs provable among them | Are not there, to read or to start, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. | The same. |
 
 This is a guard against a check that depends on the machine by accident. It is not a
 boundary against a hostile check:
 
-- **On macOS other reads are not confined**: the system's files, other users' folders, and
-  what others keep in folders of the machine's temporary ones.
 - **On macOS the loopback is the machine's**, so a check reaches any service that listens
-  there.
-- **What a check declares opens more on Linux**: a network shows it how the machine looks up
-  a name and whom it trusts; a graphics processor shows it the drivers and `/sys`.
+  there, and the system's own services answer it, whatever file they read to do so.
+- **What a check declares opens more**: a network shows it how the machine looks up a name
+  and whom it trusts; a graphics processor shows it the drivers, and on Linux `/sys`.
 - **A host check** (`host = true` in the flake) is not confined at all. Only a check that
   says so gets this.
 - **Confinement cannot always be applied.** Inside a sandbox that forbids another, the
@@ -48,7 +44,7 @@ boundary against a hostile check:
 
 Each step's record, and the pass made from it, says what applied: `output.confined` is
 `provable`, `inherited` or `none`; `output.network` is `cut`, `declared` or `open`;
-`output.reads` is `named`, `home_hidden` or `open`. A flake that says `provable.requireConfined`
+`output.reads` is `named` or `open`. A flake that says `provable.requireConfined`
 has its checks run only under provable's own confinement, and a target that says
 `requireConfined` takes only passes made there.
 
