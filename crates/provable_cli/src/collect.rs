@@ -139,13 +139,23 @@ fn free(path: &str) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
-/// Whether this process may collect the store `nix` names with the lock under `cache`. Nix's
-/// own store (`/nix/store`) is one for the whole machine, while its lock is a cache
-/// folder's: a collection that took another folder's lock would run beside every run that
-/// holds the machine's, and delete what they had made and not yet held. So the machine's
-/// store is collected only with the machine's cache folder, and never from inside a step
-/// of provable's (`PROVABLE_EVENTS` is set), whose home and cache folders are its own. A
-/// store of a test's own is any folder's to collect.
+/// The cache folder whose lock the store `store` is held by, for a run whose own is
+/// `cache`. Nix's own store (`/nix/store`) is one for the whole machine, so its lock is in
+/// the machine's cache folder, whichever folder a run was given (`--cache`): a run that held
+/// another would not be seen by a collection, which would delete what it had made and not
+/// yet held. A store of a test's own has its lock in the folder it is used with.
+pub fn lock_folder(store: &str, cache: &Path) -> PathBuf {
+    crate::cache::CacheConfig::default_root()
+        .filter(|_| store == "/nix/store")
+        .unwrap_or_else(|| cache.to_path_buf())
+}
+
+/// Whether this process may collect the store `nix` names with the lock under `cache`. The
+/// machine's store has its lock in the machine's cache folder (`lock_folder`), and what a
+/// collection reads beside it, what was let go and what is held, is of the folder it was
+/// given. So the machine's store is collected only with the machine's cache folder, and
+/// never from inside a step of provable's (`PROVABLE_EVENTS` is set), whose home and cache
+/// folders are its own. A store of a test's own is any folder's to collect.
 fn may_collect(nix: &dyn Nix, cache: &Path) -> Result<(), String> {
     if nix.store() != "/nix/store" {
         return Ok(());

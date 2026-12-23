@@ -561,7 +561,7 @@ pub(crate) fn held_here(
     // The store, held shared from the copy, which leaves the path unrooted, until it is
     // held: no collection runs between.
     let _store = crate::cache::CacheConfig::default_root()
-        .and_then(|cache| crate::check::held_store(&cache, &format!("deployment fetching {whole}")));
+        .and_then(|cache| crate::check::held_store("/nix/store", &cache, &format!("deployment fetching {whole}")));
     let nix = |program: &str, arguments: &[&str]| -> Result<(), String> {
         let output = std::process::Command::new(program)
             .args(arguments)

@@ -94,7 +94,11 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
     // The store, held shared from the evaluation until the lock's outputs are held, where
     // they are: no collection runs meanwhile.
     let held = options.roots.as_deref().and_then(|cache| {
-        crate::check::held_store(cache, &format!("build in {}", crate::roots::named(&options.flake)))
+        crate::check::held_store(
+            nix.store(),
+            cache,
+            &format!("build in {}", crate::roots::named(&options.flake)),
+        )
     });
     let evaluation = Instant::now();
     let system = nix.system()?;

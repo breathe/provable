@@ -816,6 +816,7 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     // The store, held shared from before the flake is evaluated (which writes derivations
     // nothing roots) until every output is held: no collection runs meanwhile.
     let store = held_store(
+        nix.store(),
         &options.cache.root,
         &format!("run {run} in {}", roots::named(&options.flake)),
     );
@@ -848,15 +849,17 @@ pub(crate) fn let_old_runs_go(state: &Path) {
     }
 }
 
-/// The store under `cache` held shared for a run (`roots::store`), or none when the cache
-/// folder cannot hold its lock (one that cannot be made, say): the run goes on, said on
-/// standard error, as it would with no lock to keep.
-pub(crate) fn held_store(cache: &Path, holder: &str) -> Option<roots::Store> {
-    roots::store(cache, holder)
+/// The store `store` held shared for a run whose cache folder is `cache`
+/// (`roots::store`, `collect::lock_folder`), or none when the folder of its lock cannot
+/// hold it (one that cannot be made, say): the run goes on, said on standard error, as it
+/// would with no lock to keep.
+pub(crate) fn held_store(store: &str, cache: &Path, holder: &str) -> Option<roots::Store> {
+    let folder = crate::collect::lock_folder(store, cache);
+    roots::store(&folder, holder)
         .inspect_err(|error| {
             eprintln!(
                 "provable: the store's lock under {} was not taken: {error}",
-                cache.display()
+                folder.display()
             )
         })
         .ok()

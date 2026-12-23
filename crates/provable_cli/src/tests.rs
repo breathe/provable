@@ -7559,6 +7559,27 @@ fn the_machines_store_is_collected_only_with_the_machines_cache_folder() {
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
+/// And every run holds that lock, whichever cache folder it was given: one that held its own
+/// folder's was not seen by a collection, which deleted a derivation the run had evaluated
+/// and was about to build. A run on a store of its own holds the lock in its folder.
+#[test]
+fn a_run_given_another_cache_folder_holds_the_machines_store() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let machine = crate::cache::CacheConfig::default_root().unwrap();
+    let holder = format!("run of a test, process {}", std::process::id());
+    let holds = |cache: &Path| {
+        let held = crate::roots::store_held(cache);
+        held.iter().any(|who| who.starts_with(&holder))
+    };
+    for (store, folder, other) in [
+        ("/nix/store", machine.as_path(), elsewhere.path()),
+        ("/a/store/of/its/own", elsewhere.path(), machine.as_path()),
+    ] {
+        let _held = crate::check::held_store(store, elsewhere.path(), &holder).unwrap();
+        assert!(holds(folder) && !holds(other), "{store}");
+    }
+}
+
 /// A check that declares a graphics processor has a shader cache of its own on macOS:
 /// Metal's folders under a per-user cache folder named for the check's root, which it may
 /// write, given by the suffix macOS names a program's per-user folders with. What it keeps
