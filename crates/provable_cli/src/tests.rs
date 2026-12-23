@@ -2748,7 +2748,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit answer ask attempt audit authorities brought build change channel check claims collect
         costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
-        keys landed machine marks measured nix objects offered old_runs outstanding passes project reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs order outstanding passes project reach reads recheck red root roots run
         sample schedule shared shell signal status subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -26491,7 +26491,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
             ("c_quick".into(), State::Reused),
         ]
     );
-    let ranks = crate::check::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
+    let ranks = crate::order::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
     assert!(ranks["b_fails"].failed && !ranks["a_slow"].failed);
     assert!(ranks["a_slow"].seconds.unwrap() >= 1.2, "{ranks:?}");
 }
@@ -26578,7 +26578,7 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
 /// of those alike in that, one that failed last runs before one that did not.
 #[test]
 fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
-    use crate::check::{Rank, order_by};
+    use crate::order::{Rank, order_by};
     use proptest::prelude::*;
     let inputs = prop::collection::vec(
         (
@@ -26805,7 +26805,7 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
 /// checks after it took longer: what waits on it starts sooner, and the run ends sooner.
 #[test]
 fn a_check_with_more_work_behind_it_goes_first() {
-    use crate::check::{Rank, order_by};
+    use crate::order::{Rank, order_by};
     let src = Path::new("/nix/store/src");
     let tests = Spec {
         needs: vec!["compile".into()],

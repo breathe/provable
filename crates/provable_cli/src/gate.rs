@@ -12,8 +12,9 @@
 use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Publication, Published, Source, publish, source_reference, source_url, want};
 use crate::check::run_id;
-use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
+use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
+use crate::order::order;
 use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,

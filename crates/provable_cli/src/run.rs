@@ -40,7 +40,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     };
     // What it consumes, and for a family its members, come from its producers' passes: run
     // makes no outputs and no pass, and holds nothing.
-    crate::check::order(&specs)?;
+    crate::order::order(&specs)?;
     let records = provable_records::DirectoryStore::new(&options.state);
     let first = |why: String| format!("{why}; run `provable prove {}` first", declared.name);
     let member = if declared.each.is_empty() {
