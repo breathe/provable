@@ -628,21 +628,52 @@ pub struct Named {
 /// the channel names now. `None` when the channel has never been published here. With no
 /// key pinned nothing is signed by a pinned key.
 pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Result<Option<Named>, String> {
-    let Some((tip, now)) = current(flake, target)? else {
-        return Ok(None);
+    match current(flake, target)? {
+        Some((tip, now)) => named_in(flake, target, (&tip, now.commit), commit, keys).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Whether the channel of `target` has named `commit`, asked of `remote` where it is published
+/// there: signed as `keys` pin it, when they do. This checkout's own ref stays where it is.
+pub fn has_named(
+    flake: &Path,
+    target: &str,
+    commit: &str,
+    remote: Option<&str>,
+    keys: &[String],
+) -> Result<bool, String> {
+    let reference = reference(target);
+    let tip = match remote {
+        None => git(flake, &["rev-parse", "--verify", "--quiet", &reference], None).unwrap_or_default(),
+        Some(remote) => {
+            let listed = git(flake, &["ls-remote", remote, &reference], None)?;
+            if !listed.is_empty() {
+                git(flake, &["fetch", "--quiet", remote, &reference], None)?;
+            }
+            listed.split_whitespace().next().unwrap_or_default().to_owned()
+        }
     };
+    if tip.is_empty() {
+        return Ok(false);
+    }
+    let named = named_in(flake, target, (&tip, String::new()), commit, keys)?;
+    Ok(named.names == commit && (keys.is_empty() || named.signed))
+}
+
+/// [`named`], of the channel as its commit `tip` has it, which names `now`.
+fn named_in(
+    flake: &Path,
+    target: &str,
+    (tip, now): (&str, String),
+    commit: &str,
+    keys: &[String],
+) -> Result<Named, String> {
     // A move's message names its commit; its record is what is believed.
     let said = format!("{target} at {commit}");
     let moves = git(
         flake,
-        &[
-            "log",
-            "--format=%H",
-            "--fixed-strings",
-            "--grep",
-            &said,
-            &reference(target),
-        ],
+        &["log", "--format=%H", "--fixed-strings", "--grep", &said, tip],
         None,
     )?;
     let moved = moves.lines().find(|at| {
@@ -652,12 +683,12 @@ pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Resul
             .is_some_and(|channel| channel.commit == commit)
     });
     let Some(at) = moved else {
-        return Ok(Some(Named {
-            names: now.commit,
-            at: tip,
+        return Ok(Named {
+            names: now,
+            at: tip.to_owned(),
             signed: false,
             signed_by: vec![],
-        }));
+        });
     };
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
     let mut signers = vec![];
@@ -675,12 +706,12 @@ pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Resul
     if let Some(held) = cosignature(flake, at).filter(|_| cosigned) {
         signers.push(format!("{} {}", held.algorithm, held.public));
     }
-    Ok(Some(Named {
+    Ok(Named {
         names: commit.to_owned(),
         at: at.to_owned(),
         signed: signed && (cosigned || !asks),
         signed_by: signers,
-    }))
+    })
 }
 
 /// Whether the channel's commit `at` holds a co-signature by one of the co-signing keys
@@ -758,6 +789,8 @@ pub struct Publication<'a> {
     /// The branch the commit lands on, when one is named: the channel moves with it, or
     /// not at all (docs/design.md, The gate).
     pub onto: Option<&'a crate::nix::Land>,
+    /// The turn the pushes are made in, when whoever publishes has one.
+    pub turn: Option<&'a Turn>,
 }
 
 /// The branch `commit` is to land on beside its channel's move: whether it has still to be
@@ -1003,16 +1036,13 @@ pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<boo
 }
 
 /// Push the commit that may land where `to` says, never forced: a branch that has moved to
-/// something the commit is not after refuses it. The ref it now names.
-pub fn land(flake: &Path, may: MayLand, to: &Land) -> Result<String, String> {
+/// something the commit is not after refuses it. Made in `turn`, when there is one. The ref
+/// it now names.
+pub fn land(flake: &Path, may: MayLand, to: &Land, turn: Option<&Turn>) -> Result<String, String> {
     let (reference, remote) = (format!("refs/heads/{}", to.branch), &to.remote);
-    git_push(
-        flake,
-        &[remote, &format!("{}:{reference}", may.commit())],
-        to.turn.as_ref(),
-    )
-    .map(|_| format!("{reference} of {remote}"))
-    .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
+    git_push(flake, &[remote, &format!("{}:{reference}", may.commit())], turn)
+        .map(|_| format!("{reference} of {remote}"))
+        .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
 
 /// Move this checkout's `reference` forward to what `remote` names, when that is ahead of
@@ -1041,8 +1071,8 @@ fn catch_up(flake: &Path, remote: &str, reference: &str, keys: &[String]) {
 
 /// Push the channel's commit `at` to `reference` of `remote` (a remote's name or a URL),
 /// never forced: a remote whose ref is not an ancestor of `at` refuses it.
-fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), String> {
-    git_push(flake, &[remote, &format!("{at}:{reference}")], None)
+fn push(flake: &Path, remote: &str, at: &str, reference: &str, turn: Option<&Turn>) -> Result<(), String> {
+    git_push(flake, &[remote, &format!("{at}:{reference}")], turn)
         .map(|_| ())
         .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
@@ -1664,8 +1694,8 @@ pub fn publish(
         (Move::Moves(may), _) => may,
         (Move::Stands, Some((at, _))) => {
             if let Some(remote) = remote {
-                carry(flake, remote, channel)?;
-                push(flake, remote, at, &reference)?;
+                carry(flake, remote, channel, to.turn)?;
+                push(flake, remote, at, &reference, to.turn)?;
             }
             return Ok(Published::Unchanged {
                 reference,
@@ -1723,7 +1753,7 @@ pub fn publish(
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
     let parents: Vec<&str> = before.iter().map(|(at, _)| at.as_str()).collect();
     let at = commit_signed(flake, &tree, message, &parents, &signing)?;
-    set(flake, may, channel, &at, remote, landing)?;
+    set(flake, may, channel, &at, to, landing)?;
 
     let repository = git(
         flake,
@@ -1751,26 +1781,26 @@ pub fn publish(
 
 /// The admitted commit of a channel that gives its source, pushed where the channel is, on a
 /// ref of its own, before the channel names it: what follows the channel can then fetch it.
-fn carry(flake: &Path, remote: &str, channel: &Channel) -> Result<(), String> {
+fn carry(flake: &Path, remote: &str, channel: &Channel, turn: Option<&Turn>) -> Result<(), String> {
     match &channel.source {
-        Some(source) => push(flake, remote, &channel.commit, &source.reference),
+        Some(source) => push(flake, remote, &channel.commit, &source.reference, turn),
         None => Ok(()),
     }
 }
 
 /// Set the refs of `channel` as was judged that they may be: its own to `at`, its new
-/// commit, with its source's; on `remote` first, and with them the branch it lands on when
-/// it has still to be pushed (`land`).
+/// commit, with its source's; on the remote it is published `to` first, and with them the
+/// branch it lands on when it has still to be pushed (`land`).
 fn set(
     flake: &Path,
     may: MayMove,
     channel: &Channel,
     at: &str,
-    remote: Option<&str>,
+    to: &Publication,
     land: Option<&Land>,
 ) -> Result<(), String> {
     let (reference, commit) = (reference(&channel.target), may.commit());
-    if let Some(remote) = remote {
+    if let Some(remote) = to.remote {
         let place = |named: &str| git(flake, &["remote", "get-url", named], None).unwrap_or_else(|_| named.to_owned());
         match land.filter(|land| place(&land.remote) == place(remote)) {
             // One push of them all, so a branch that moved since it was asked refuses the
@@ -1783,13 +1813,13 @@ fn set(
                 }
                 let mut arguments = vec!["--atomic", remote];
                 arguments.extend(moves.iter().map(String::as_str));
-                git_push(flake, &arguments, land.turn.as_ref()).map_err(|error| {
+                git_push(flake, &arguments, to.turn).map_err(|error| {
                     format!("{reference} and {branch} could not be pushed to {remote} together: {error}")
                 })?;
             }
             None => {
-                carry(flake, remote, channel)?;
-                push(flake, remote, at, &reference)?;
+                carry(flake, remote, channel, to.turn)?;
+                push(flake, remote, at, &reference, to.turn)?;
             }
         }
     }
@@ -2035,7 +2065,7 @@ pub fn publish_verified(repository: &Path, proved: &Proved, to: &Publication) ->
         let same = named.commit == commit && proven.is_some_and(|proven| proven.path == path);
         if same && signed_by(repository, at, std::slice::from_ref(&public))? {
             if let Some(remote) = remote {
-                push(repository, remote, at, &reference)?;
+                push(repository, remote, at, &reference, to.turn)?;
             }
             return Ok(VerifiedRef::Unchanged {
                 reference,
@@ -2068,7 +2098,7 @@ pub fn publish_verified(repository: &Path, proved: &Proved, to: &Publication) ->
     let parents: Vec<&str> = before.iter().map(String::as_str).chain([offered.as_str()]).collect();
     let at = commit_signed(repository, &tree, &message, &parents, &signing)?;
     if let Some(remote) = remote {
-        push(repository, remote, &at, &reference)?;
+        push(repository, remote, &at, &reference, to.turn)?;
     }
     let zero = "0".repeat(40);
     git(
@@ -2160,7 +2190,7 @@ pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result
         && taken_at(repository, at).as_ref() == Some(took)
     {
         if let Some(remote) = to.remote {
-            push(repository, remote, at, &reference)?;
+            push(repository, remote, at, &reference, to.turn)?;
         }
         return Ok(TookSaid {
             reference,
@@ -2178,7 +2208,7 @@ pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result
     let at = commit_signed(repository, tree.trim(), &message, &parents, &signing)?;
     let at = at.trim().to_owned();
     if let Some(remote) = to.remote {
-        push(repository, remote, &at, &reference)?;
+        push(repository, remote, &at, &reference, to.turn)?;
     }
     let zero = "0".repeat(40);
     git(

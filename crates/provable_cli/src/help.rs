@@ -29,6 +29,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("show keys", include_str!("help/show_keys.txt")),
     ("show signal", include_str!("help/show_signal.txt")),
     ("show evidence", include_str!("help/show_evidence.txt")),
+    ("show attempt", include_str!("help/show_attempt.txt")),
     ("sample", include_str!("help/sample.txt")),
     (GUIDE_DOCS, include_str!("help/guide_docs.txt")),
     ("run", include_str!("help/run.txt")),

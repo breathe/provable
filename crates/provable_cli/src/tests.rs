@@ -9,6 +9,8 @@ use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+mod attempt;
+
 /// What a fake keeps and changes as it is asked, readable from the threads a run's steps
 /// run on: `RefCell`'s `borrow` and `borrow_mut`, over a lock.
 #[derive(Default)]
@@ -2744,7 +2746,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!(
-        admit answer ask audit authorities brought build cache change channel check claims collect confine
+        admit answer ask attempt audit authorities brought build cache change channel check claims collect confine
         costs crates deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs outstanding passes project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
@@ -2789,6 +2791,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_observation/src/observer.rs"),
         ),
         (
+            "crates/provable_steps/src/attempt.rs",
+            include_str!("../../provable_steps/src/attempt.rs"),
+        ),
+        (
             "crates/provable_steps/src/lib.rs",
             include_str!("../../provable_steps/src/lib.rs"),
         ),
@@ -2811,6 +2817,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     ]);
     // Documents a command prints, which no file holds: its `--json` describes them.
     let printed = [
+        "provable.attempt_shown",
         "provable.change",
         "provable.check_costs",
         "provable.costs",
@@ -11121,7 +11128,6 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
         declared.land = Some(crate::nix::Land {
             remote: remote.display().to_string(),
             branch: branch.into(),
-            turn: None,
         });
     };
     landing("main");
@@ -11143,11 +11149,11 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
 /// pushes to the branch while a commit is being proven: the channel once moved to that
 /// commit, the push of the branch was then refused, and no later commit of the branch was
 /// after what the channel named, so it could never move again. The branch is a take's, which
-/// pushes it itself (`gate_onto`), or the target's own (`land`).
+/// pushes it itself (`gate::Caller`), or the target's own (`land`).
 #[test]
 fn a_channel_moves_with_its_branch_or_not_at_all() {
     use crate::channel::Published;
-    use crate::gate::{GateOptions, gate_onto};
+    use crate::gate::{Caller, GateOptions, gate_for};
     use crate::nix::{Land, Offered, Target};
     for by_a_take in [true, false] {
         let store = tempfile::tempdir().unwrap();
@@ -11188,7 +11194,6 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         let onto = Land {
             remote: "origin".into(),
             branch: "main".into(),
-            turn: None,
         };
 
         let nix = FakeNix::new(store.path(), vec![]);
@@ -11213,7 +11218,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         nix.targets.borrow_mut().insert("main".into(), target);
         let gated = |commit: &str| {
             *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
-            let report = gate_onto(
+            let report = gate_for(
                 &nix,
                 &GateOptions {
                     flake: repo.path().into(),
@@ -11227,8 +11232,10 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
                     publish: true,
                     hints: vec![],
                 },
-                by_a_take.then_some(&onto),
-                &Default::default(),
+                Caller {
+                    onto: by_a_take.then_some(&onto),
+                    ..Default::default()
+                },
             )
             .unwrap();
             assert!(report.admission.admitted, "{:#?}", report.admission);
@@ -11408,7 +11415,6 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
             land: to.map(|remote| Land {
                 remote: remote.into(),
                 branch: "main".into(),
-                turn: None,
             }),
             ..Default::default()
         };
@@ -20298,7 +20304,11 @@ fn the_gate_waits_for_another_systems_passes() {
         hints: vec![],
     };
     let began = std::time::Instant::now();
-    let why = crate::gate::gate_onto(&nix, &waiting, None, &stop).unwrap_err();
+    let caller = crate::gate::Caller {
+        stop: Some(&stop),
+        ..Default::default()
+    };
+    let why = crate::gate::gate_for(&nix, &waiting, caller).unwrap_err();
     teller.join().unwrap();
     assert!(
         began.elapsed() < std::time::Duration::from_secs(30),
@@ -25385,10 +25395,9 @@ fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
     let to = crate::nix::Land {
         remote: "origin".into(),
         branch: "main".into(),
-        turn: None,
     };
     let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
-    crate::channel::land(&work, may, &to).unwrap();
+    crate::channel::land(&work, may, &to, None).unwrap();
     assert_eq!(
         git(&origin, &["rev-parse", "main"]),
         crate::channel::commit_of(&work, "HEAD").unwrap()
@@ -25412,10 +25421,10 @@ fn a_push_made_in_a_turn() {
     let to = crate::nix::Land {
         remote: "origin".into(),
         branch: "main".into(),
-        turn: Some(crate::nix::Turn(std::sync::Arc::new(held))),
     };
+    let turn = crate::nix::Turn(std::sync::Arc::new(held));
     let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
-    crate::channel::land(Path::new("work"), may, &to).unwrap();
+    crate::channel::land(Path::new("work"), may, &to, Some(&turn)).unwrap();
 }
 
 /// A take killed while it pushes leaves a push that goes on. The take's turn is not free

@@ -41,6 +41,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable show keys` | Says how right each check's key has been | [show_keys.txt](../crates/provable_cli/src/help/show_keys.txt) |
 | `provable show signal` | Says how long runs take to say something | [show_signal.txt](../crates/provable_cli/src/help/show_signal.txt) |
 | `provable show evidence` | Reads the records behind an admitted commit together | [show_evidence.txt](../crates/provable_cli/src/help/show_evidence.txt) |
+| `provable show attempt` | Says what came of one `provable admit` | [show_attempt.txt](../crates/provable_cli/src/help/show_attempt.txt) |
 | `provable sample` | Reads a step while it runs or after it ended | [sample.txt](../crates/provable_cli/src/help/sample.txt) |
 | `provable guide docs` | Prints the rules a repository's documents keep | [guide_docs.txt](../crates/provable_cli/src/help/guide_docs.txt) |
 | `provable run` | Runs a check's command by hand, in its environment | [run.txt](../crates/provable_cli/src/help/run.txt) |
@@ -81,6 +82,7 @@ A field that is not known is left out or null, as its type says. A name that end
 | `provable.keys` | `provable show keys --json` | `Keys` in [keys.rs](../crates/provable_cli/src/keys.rs) |
 | `provable.signal` | `provable show signal --json` | `json` in [signal.rs](../crates/provable_cli/src/signal.rs) |
 | `provable.evidence` | `provable show evidence --json` | `Chain` in [evidence.rs](../crates/provable_cli/src/evidence.rs) |
+| `provable.attempt_shown` | `provable show attempt --json` | `Shown` in [attempt.rs](../crates/provable_cli/src/attempt.rs) |
 
 `provable sample` prints JSON that its help describes, and `provable deploy status` one line
 of it.
@@ -309,6 +311,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `old_runs` | When old runs were last looked at, by its modification time; replaced | | [old_runs.rs](../crates/provable_cli/src/old_runs.rs) |
 | `samples/<run>/<check>/<at>-<pid>-<n>.json` | One read of a step by `provable sample`: how far it read and why it returned | `provable.sample` | [sample.rs](../crates/provable_cli/src/sample.rs) |
+| `attempts/<target>/<name>.began.json`, `….ended.json`, `….lock` | One `provable admit`: what it is to admit and move, how it ended, and the lock it and its pushes hold while they go on | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs) |
 | `admissions/<target>/<commit>/<run>.json` | The gate's answer, and what each requirement stands on | `provable.admission` | [admission.rs](../crates/provable_judgement/src/admission.rs) |
 | `claims/<commit>/<run>.json` | Whether the records bear out what an admitted commit claims | `provable.claims` | [claims.rs](../crates/provable_cli/src/claims.rs) |
 | `red/<commit>/<run>.json` | How a fix's test ended against its parent's code | `provable.red` | [red.rs](../crates/provable_cli/src/red.rs) |

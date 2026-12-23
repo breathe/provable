@@ -18,8 +18,14 @@ that prove for this repository, and waits for them as --wait or the target says.
 refuses the commit ends the wait. Run again, this asks that machine anew, since what failed
 may have been the machine; the refusal stays on record, and the admission lists it.
 
+Each run is an attempt, on record in the state folder before anything is proved and once it
+has ended; `provable show attempt` reads it. One that was killed is given its end by the
+next, from what the channel and the branch have.
+
   TARGET                  A name in the flake's `provable.targets`
   --rev REV               The commit to admit. Default: HEAD
+  --attempt NAME          What this attempt is called, for whoever will ask how it ended. A
+                          name is used once. Default: one made from the time
   --wait SECONDS          How long to wait for another system's checks and builds.
                           Default: the target's `wait`, or not at all
   --hint HOST:PORT        A machine to tell to look at once, when something is asked of it
@@ -50,5 +56,6 @@ Exit status:
   0    admitted, and published and landed where the target says so
   1    a check or a build failed, the gate refused it, or it could not be published or
        landed
-  2    it could not be tried: the options, the flake or the target is wrong
+  2    it could not be tried: the options, the flake or the target is wrong, or the
+       attempt's name was used before
   130  interrupted

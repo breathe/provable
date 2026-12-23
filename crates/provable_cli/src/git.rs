@@ -82,7 +82,7 @@ pub fn has(repository: &Path, commit: &str) -> bool {
 }
 
 /// Whether `branch` of `remote` has `commit`, asked of the remote. One with no such branch has
-/// not.
+/// not; an error when it cannot be told, as when the branch moved while it was being read.
 pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
     let reference = format!("refs/heads/{branch}");
     let listed = git(repository, &["ls-remote", remote, &reference])?;
@@ -92,6 +92,13 @@ pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -
     if !has(repository, tip) {
         git(repository, &["fetch", "--quiet", remote, &reference])?;
     }
-    // One the branch had would have come with it.
-    Ok(is_after(repository, commit, tip))
+    let unread = || format!("{reference} of {remote} was at {tip}, which could not be read here");
+    if !has(repository, tip) {
+        return Err(unread());
+    }
+    // A commit the branch had would have come with its tip.
+    match has(repository, commit) {
+        true => comes_after(repository, commit, tip).ok_or_else(unread),
+        false => Ok(false),
+    }
 }

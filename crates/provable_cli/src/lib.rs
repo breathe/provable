@@ -4,6 +4,7 @@
 pub mod admit;
 pub mod answer;
 pub mod ask;
+pub mod attempt;
 pub mod audit;
 pub mod authorities;
 pub mod brought;

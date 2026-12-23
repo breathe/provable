@@ -2,7 +2,7 @@
 //! with the library. `USAGE` lists every command and its options; what each does and how it
 //! exits is its help (`provable_cli::help`).
 
-use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
+use provable_cli::admit::{AdmitOptions, Ended, Step, admit, admit_for};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
@@ -15,6 +15,7 @@ use provable_cli::run::{
     RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
 };
 use provable_observation::observer::Asked;
+use provable_steps::attempt::Came;
 use std::path::PathBuf;
 
 /// The variable naming this machine's binary cache for `build` and `gate`.
@@ -28,6 +29,12 @@ const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 /// observe now (`notNow`): sysexits' "try again later".
 const NOT_NOW: u8 = 75;
 use std::process::ExitCode;
+
+/// What `command` was asked could not be tried or read, and why.
+fn fail(command: &str, why: impl std::fmt::Display) -> ExitCode {
+    eprintln!("provable {command}: {why}");
+    ExitCode::from(2)
+}
 
 /// `provable machine service …`.
 enum ServiceRequest {
@@ -68,7 +75,7 @@ fn brief() -> bool {
 
 /// What `provable show` shows, beside a change and the board: each reads records and is
 /// typed only after `show`.
-const SHOWN: &[&str] = &["due", "taken", "costs", "keys", "signal", "evidence"];
+const SHOWN: &[&str] = &["due", "taken", "costs", "keys", "signal", "evidence", "attempt"];
 
 /// The word a machine's upkeep commands are under: `provable machine gc`. No person types them
 /// in ordinary use, and under one word the commands a person does type are the ones left
@@ -119,7 +126,7 @@ const USAGE: &str = "usage, what a person types:
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable ask TARGET [CHECK ...]       ask other machines for evidence of a commit, and go on
        provable show due TARGET              what a commit still lacks, what of it is asked for, and since when it is put off
-       provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
+       provable show taken|costs|keys|signal|evidence|attempt ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
        provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
@@ -149,8 +156,9 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
+       provable show attempt [--flake DIR] [--state DIR] [--json] TARGET [NAME]
        provable sample [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
@@ -296,7 +304,15 @@ enum Request {
     /// Lean term.
     /// The options, the file Lean is given the chain in, and whether it is said as JSON.
     Evidence(provable_cli::evidence::Options, Option<PathBuf>, bool),
-    Admit(AdmitOptions, bool),
+    /// Whether a recheck follows, and what the attempt is called.
+    Admit(AdmitOptions, bool, Option<String>),
+    Attempt {
+        flake: PathBuf,
+        state: PathBuf,
+        target: String,
+        name: Option<String>,
+        json: bool,
+    },
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
     Update(RunOptions, Vec<String>),
@@ -1051,6 +1067,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     | "admit"
                     | "take"
                     | "evidence"
+                    | "attempt"
                     | "run"
                     | "update"
                     | "shell-env"
@@ -1648,7 +1665,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let mut for_request: Option<String> = None;
     let mut withdraws = false;
     let mut shared = false;
-    let mut evidence_json = false;
+    let mut as_json = false;
+    let mut attempt = None;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -1666,6 +1684,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         | "admit"
                         | "take"
                         | "evidence"
+                        | "attempt"
                         | "run"
                         | "update"
                         | "outstanding"
@@ -1699,7 +1718,10 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             }
             "--staged" if matches!(command.as_str(), "prove" | "build") => staged = true,
             "--shared" if command == "evidence" => shared = true,
-            "--json" if command == "evidence" => evidence_json = true,
+            "--json" if command == "evidence" || command == "attempt" => as_json = true,
+            "--attempt" if command == "admit" => {
+                attempt = Some(args.next().ok_or("--attempt needs a name for this attempt")?)
+            }
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
             "--hint" if matches!(command.as_str(), "judge" | "admit" | "take" | "ask") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
@@ -1995,10 +2017,28 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     shared,
                 },
                 lean,
-                evidence_json,
+                as_json,
             )),
             Err(_) => Err(format!("provable show evidence takes one target\n{USAGE}")),
         },
+        "attempt" => {
+            let mut words = words.into_iter();
+            match (words.next(), words.next(), words.next()) {
+                (Some(target), name, None) => Ok(Request::Attempt {
+                    state: state.unwrap_or_else(|| flake.join(".provable")),
+                    flake,
+                    target,
+                    name,
+                    json: as_json,
+                }),
+                _ => Err(format!(
+                    "provable show attempt takes a target, and the name of one attempt\n{USAGE}"
+                )),
+            }
+        }
+        "admit" if landed && attempt.is_some() => {
+            Err(format!("provable admit --due makes no attempt to name\n{USAGE}"))
+        }
         "take" => match <[String; 2]>::try_from(words) {
             Ok([input, target]) => {
                 let state = state.unwrap_or_else(|| flake.join(".provable"));
@@ -2079,6 +2119,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     of: of.clone(),
                 },
                 then_recheck,
+                attempt,
             )),
             Err(_) => Err(format!("provable admit takes one target\n{USAGE}")),
         },
@@ -4507,9 +4548,10 @@ fn main() -> ExitCode {
                 let onto = provable_cli::nix::Land {
                     remote: taking.remote.clone(),
                     branch: taking.branch.clone(),
-                    turn: Some(turn.clone()),
                 };
-                let ended = provable_cli::admit::admit_onto(&NixCli, &there, Some(&onto), &mut said)?;
+                // The take has records of its own, and its own turn.
+                let mut begin = |_: &_, _: Option<&_>, _: &_| Ok(Some(turn.clone()));
+                let ended = admit_for(&NixCli, &there, Some(&onto), &mut begin, &mut said)?;
                 Ok(provable_cli::take::Taken {
                     ended,
                     may_land,
@@ -4779,7 +4821,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Request::Admit(mut options, then_recheck) => {
+        Request::Admit(mut options, then_recheck, attempt) => {
             warn_if_stale(&NixCli);
             let began = std::time::Instant::now();
             // What is admitted, taken once, first: its checks, builds and judgement, and the
@@ -4820,36 +4862,30 @@ fn main() -> ExitCode {
             // What the gate spent waiting for another machine is none of this run's work: the
             // recheck's time is a share of the work.
             let waited = std::cell::Cell::new(0u64);
-            // What the run fell short of, by name, for the last line to say.
-            let short = std::cell::RefCell::new(None::<String>);
             let mut said = |step: Step| match step {
-                Step::OffLine { off, ends: true } => *short.borrow_mut() = Some(off.said()),
+                // The last line says it.
+                Step::OffLine { ends: true, .. } => {}
                 Step::OffLine { off, ends: false } => eprintln!(
                     "provable admit: warning: {}, or the channel stays where it is",
                     off.said()
                 ),
-                Step::Checked(report) => {
-                    print(report, "prove", "checks");
-                    *short.borrow_mut() = report.short_of();
-                }
+                Step::Checked(report) => print(report, "prove", "checks"),
                 Step::Built(built) => {
                     let _ = say_built(built, &state);
-                    if let Some(entries) = built.report.short_of() {
-                        short.borrow_mut().get_or_insert(entries);
-                    }
                 }
                 Step::Gated(report) => {
-                    *short.borrow_mut() = report.admission.short_of();
                     asked.set(asked.get() || report.recheck_after);
                     waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
                     let _ = say_gated(report, &state);
                 }
             };
-            let ended = admit(&NixCli, &options, &mut said);
+            let ended = provable_cli::attempt::admit(&NixCli, &options, attempt.as_deref(), &mut said);
             // The machine's status says what the gate decided, after the checks' run said
             // what they found.
             provable_cli::check::publish_status(&options.cache.root, &options.state);
-            if !matches!(ended, Ok(Ended::OffLine | Ended::Interrupted) | Err(_))
+            if ended
+                .as_ref()
+                .is_ok_and(|ended| !matches!(ended.came, Came::OffLine | Came::Interrupted | Came::Error))
                 && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
             {
                 let checked = Options {
@@ -4869,28 +4905,41 @@ fn main() -> ExitCode {
                 recheck_behind(&checked, worked);
             }
             match ended {
-                Ok(Ended::Admitted) => ExitCode::SUCCESS,
-                Ok(Ended::Interrupted) => ExitCode::from(130),
-                Ok(ended) => {
-                    let at = match ended {
-                        Ended::OffLine => "the commit could not land, so nothing was run",
-                        Ended::Checks => "a check did not pass, so nothing was built or judged",
-                        Ended::Builds => "the build did not succeed, so nothing was judged",
-                        Ended::NotPublished => {
-                            "the gate admitted the commit, and its channel was not published or the commit not landed"
-                        }
-                        Ended::Refused | Ended::Admitted | Ended::Interrupted => "the gate did not admit the commit",
-                    };
-                    let short = short.take().map(|short| format!(": {short}")).unwrap_or_default();
-                    println!("provable admit: {at}{short}");
-                    ExitCode::from(1)
-                }
-                Err(message) => {
-                    eprintln!("provable admit: {message}");
-                    ExitCode::from(2)
-                }
+                Ok(ended) => match ended.came {
+                    Came::Admitted => ExitCode::SUCCESS,
+                    Came::Interrupted => ExitCode::from(130),
+                    Came::Error => fail("admit", ended.said),
+                    _ => {
+                        println!("provable admit: {}", ended.said);
+                        ExitCode::from(1)
+                    }
+                },
+                Err(message) => fail("admit", message),
             }
         }
+        Request::Attempt {
+            flake,
+            state,
+            target,
+            name,
+            json,
+        } => match provable_cli::attempt::show(&flake, &state, &target, name.as_deref()) {
+            Ok(Some(shown)) => {
+                match json {
+                    true => println!(
+                        "{}",
+                        String::from_utf8_lossy(&provable_records::encode(&shown).expect("JSON"))
+                    ),
+                    false => println!("provable show attempt: {}", shown.said()),
+                }
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                println!("provable show attempt: no such attempt on {target} is recorded here");
+                ExitCode::from(1)
+            }
+            Err(why) => fail("show attempt", why),
+        },
         Request::Run(options) => {
             warn_if_stale(&NixCli);
             let prepared = match prepare_run(&NixCli, &options) {

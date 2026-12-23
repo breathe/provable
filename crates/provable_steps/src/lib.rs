@@ -10,6 +10,7 @@
 //! starts with the record it writes. An effect is recorded as a [`transaction`], and what was
 //! read of a step as a [`measurement`]. The [`runs`] a state folder keeps are read there.
 
+pub mod attempt;
 pub mod measurement;
 pub mod output;
 pub mod runs;

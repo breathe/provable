@@ -12,8 +12,8 @@
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build};
 use crate::cache::CacheConfig;
 use crate::check::{Options, Report, check_required};
-use crate::gate::{GateOptions, GateReport, gate_onto};
-use crate::nix::{CacheOverride, Nix, Offered, Target};
+use crate::gate::{Caller, GateOptions, GateReport, gate_for};
+use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
 use crate::schedule::Task;
 use crate::subject::Of;
 use std::path::PathBuf;
@@ -151,14 +151,21 @@ fn red_first_run(nix: &dyn Nix, options: &AdmitOptions, commit: &str) {
 }
 
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
-    admit_onto(nix, options, None, said)
+    admit_for(nix, options, None, &mut |_, _, _| Ok(None), said)
 }
 
-/// `admit`, for a caller that pushes the admitted commit to `onto` itself (`gate_onto`).
-pub fn admit_onto(
+/// Called once what is to be admitted is known, and before anything is done for it: the
+/// target, the branch it lands on and the commit. The turn its pushes are made in, when the
+/// caller has one; an error ends it there.
+pub type Begin<'a> = dyn FnMut(&Target, Option<&crate::nix::Land>, &str) -> Result<Option<Turn>, String> + 'a;
+
+/// `admit`, for a caller that says when it begins, and may push the admitted commit to `onto`
+/// itself (`gate::Caller`).
+pub fn admit_for(
     nix: &dyn Nix,
     options: &AdmitOptions,
     onto: Option<&crate::nix::Land>,
+    begin: &mut Begin,
     said: &mut dyn FnMut(Step),
 ) -> Result<Ended, String> {
     // The commit `HEAD` names now, taken once: the checks, the builds and the judgement are
@@ -198,6 +205,12 @@ pub fn admit_onto(
     // published however its checks end (docs/design.md, The gate). Where it is to land, that
     // is the answer; where it lands nowhere, the judgement is still worth having.
     let onto = onto.or(target.land.as_ref());
+    let turn = begin(target, onto, &head)?;
+    let caller = Caller {
+        onto,
+        turn: turn.as_ref(),
+        stop: Some(&options.interrupted),
+    };
     if let Some(off) = crate::channel::off_line(&options.flake, &options.target, target, onto, &head) {
         let ends = onto.is_some();
         said(Step::OffLine { off: &off, ends });
@@ -278,7 +291,7 @@ pub fn admit_onto(
                     of: Of::Rev(head.clone()),
                 },
             )),
-            _ => Done::Gated(gate_onto(nix, &gate_options(!red_first), onto, &options.interrupted).map(Box::new)),
+            _ => Done::Gated(gate_for(nix, &gate_options(!red_first), caller).map(Box::new)),
         }
     };
     let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
@@ -326,7 +339,7 @@ pub fn admit_onto(
                             red_first_run(nix, options, &head);
                         }
                         // The gate that decides on the claims, red's among them, and publishes.
-                        match gate_onto(nix, &gate_options(true), onto, &options.interrupted) {
+                        match gate_for(nix, &gate_options(true), caller) {
                             Ok(decided) => *report = decided,
                             Err(why) => {
                                 error.get_or_insert(why);

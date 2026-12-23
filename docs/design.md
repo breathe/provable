@@ -660,6 +660,12 @@ declared: the wait, the recheck, where it lands.
   channel, or of the branch it lands on, cannot move them however its checks end. Where the
   commit is to land, that ends the run at its start and names what to merge. Where it lands
   nowhere, it is a warning and the commit is judged.
+- **Each try is on record from its start.** An admission says what is true of a commit; an
+  attempt says what became of trying: that it goes on, how it ended, or that it was cut
+  short. Whoever starts one names it, and can ask by that name when both programs have
+  stopped since. An attempt that was killed cannot say whether it published, so the channel
+  and the branch are asked where they are kept, and are said to have the commit or not, never
+  that this attempt put it there.
 
 ### A target's channel
 

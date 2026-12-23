@@ -1021,10 +1021,9 @@ pub fn take(
                 let to = Land {
                     remote: options.remote.clone(),
                     branch: options.branch.clone(),
-                    turn: Some(turn.clone()),
                 };
                 let landed = match taken.may_land.filter(|may| may.commit() == moved) {
-                    Some(may) => crate::channel::land(&checkout, may, &to),
+                    Some(may) => crate::channel::land(&checkout, may, &to, Some(&turn)),
                     None => Err(format!("nothing judged that {moved} may land")),
                 };
                 match landed {

@@ -337,35 +337,39 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
 /// requirement by it.
 const UNREADABLE_PASS: &str = "its pass cannot be read: ";
 
-pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
-    gate_onto(nix, options, None, &AtomicBool::new(false))
+/// What whoever runs a gate adds to its options.
+#[derive(Clone, Copy, Default)]
+pub struct Caller<'a> {
+    /// The branch the caller pushes the admitted commit to itself, as a take does: the
+    /// channel moves only with it. Without one, the target's own `land` says it.
+    pub onto: Option<&'a crate::nix::Land>,
+    /// The turn the caller has, which every push the gate makes is made in.
+    pub turn: Option<&'a crate::nix::Turn>,
+    /// Raised, it ends a wait for another machine with an error: nothing is judged or
+    /// published. A gate that waits for nobody runs to its end.
+    pub stop: Option<&'a AtomicBool>,
 }
 
-/// `gate`, for a caller that pushes the admitted commit to `onto` itself, as a take does: the
-/// channel moves only with that branch. Without one, the target's own `land` says it.
-///
-/// Raising `stop` ends a wait for another machine with an error: nothing is judged or
-/// published. A gate that waits for nobody runs to its end.
-pub fn gate_onto(
-    nix: &dyn Nix,
-    options: &GateOptions,
-    onto: Option<&crate::nix::Land>,
-    stop: &AtomicBool,
-) -> Result<GateReport, String> {
-    gate_of(nix, options, onto, None, stop)
+pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
+    gate_of(nix, options, None, Caller::default())
+}
+
+/// `gate`, with what `caller` adds.
+pub fn gate_for(nix: &dyn Nix, options: &GateOptions, caller: Caller) -> Result<GateReport, String> {
+    gate_of(nix, options, None, caller)
 }
 
 /// `gate`, for a machine that proves for a gate elsewhere, of what the request at `request`
 /// asks for: a request that names checks is answered for those, and by itself.
 pub fn gate_request(nix: &dyn Nix, options: &GateOptions, request: &str) -> Result<GateReport, String> {
-    gate_of(nix, options, None, Some(request), &AtomicBool::new(false))
+    gate_of(nix, options, Some(request), Caller::default())
 }
 
 /// Wait `long` before the next look for what `system` makes, unless told to stop.
-fn pause(long: std::time::Duration, system: &str, stop: &AtomicBool) -> Result<(), String> {
+fn pause(long: std::time::Duration, system: &str, stop: Option<&AtomicBool>) -> Result<(), String> {
     let until = std::time::Instant::now() + long;
     loop {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
             return Err(format!(
                 "stopped while it waited for a machine of {system}, before the commit was judged; what was asked of \
                  that machine stands"
@@ -577,9 +581,8 @@ impl Judging<'_> {
 fn gate_of(
     nix: &dyn Nix,
     options: &GateOptions,
-    onto: Option<&crate::nix::Land>,
     request: Option<&str>,
-    stop: &AtomicBool,
+    Caller { onto, turn, stop }: Caller,
 ) -> Result<GateReport, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
@@ -1396,6 +1399,7 @@ fn gate_of(
         let signers = signers(options, target)?;
         let to = crate::channel::Publication {
             onto: onto.or(target.land.as_ref()),
+            turn,
             ..signers.publication(target)
         };
         // The commit's own outputs, when the channel gives them: named and fingerprinted
@@ -1544,14 +1548,7 @@ fn gate_of(
             "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",
             land.branch, land.remote
         ))),
-        (Some(land), Some(may), None | Some(Ok(_))) => Some(crate::channel::land(
-            &options.flake,
-            may,
-            &crate::nix::Land {
-                turn: onto.and_then(|onto| onto.turn.clone()),
-                ..land.clone()
-            },
-        )),
+        (Some(land), Some(may), None | Some(Ok(_))) => Some(crate::channel::land(&options.flake, may, land, turn)),
         _ => None,
     };
     // Looked for once the commit is judged, so it can have had no say in that.
@@ -1684,6 +1681,7 @@ impl Signers {
                 .as_ref()
                 .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
             onto: None,
+            turn: None,
         }
     }
 }
