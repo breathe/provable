@@ -602,8 +602,8 @@ fn reached_for_a_network(log: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What a tool says of a path it could not read: refused where a sandbox profile hides it,
-/// not there where an empty folder stands in its place.
+/// What a tool says of a path it could not use: not there, when it read or started what is
+/// hidden; refused, when it wrote there.
 const READ_FAILURES: &[&str] = &[
     "operation not permitted",
     "permission denied",
@@ -3596,18 +3596,24 @@ pub fn prepare(
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let store = PathBuf::from(nix.store());
     let readable = std::slice::from_ref(&store);
-    let hidden = crate::confine::Hidden::home(
+    let hidden = crate::confine::hidden_home(
         home.as_deref(),
-        readable,
         &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
     );
-    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, readable, hidden.as_ref());
+    let confinement = Confinement::of(
+        spec.host,
+        &writable,
+        spec.network,
+        spec.gpu,
+        readable,
+        hidden.as_deref(),
+    );
     if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
         environment.insert(crate::confine::NIX_CONFIG.into(), config);
     }
     Ok(Prepared {
         confinement,
-        hidden_home: hidden.map(|hidden| (hidden.folder, writable)),
+        hidden_home: hidden.map(|hidden| (hidden, writable)),
         exclusive: vec![],
         machine: None,
         program,

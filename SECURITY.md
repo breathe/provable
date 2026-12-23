@@ -28,14 +28,15 @@ by a sandbox profile on macOS and by namespaces on Linux:
 | Writes | Only its scratch and kept folders. | Only those; the rest of what it sees is read-only. |
 | Signals | None to a process outside the sandbox. | It is alone in a process namespace. |
 | Network, unless the check declares it | Every address but the machine's loopback is denied. | A network of its own, with a loopback that is its alone. |
-| The home folder of whoever runs provable | Cannot be read or listed, but for the check's own folders in it. | Is not there. |
+| The home folder of whoever runs provable | Nothing in it is there, to read or to start, but for the check's own folders. | Is not there. |
+| A folder above one of the check's own | No file in it is there, nor anything whose name begins with a dot. Names can be listed. | Holds nothing else. |
 | The rest of the machine | Can be read. | Is not there, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. |
 
 This is a guard against a check that depends on the machine by accident. It is not a
 boundary against a hostile check:
 
-- **On macOS other reads are not confined**: the system's files, other users' folders, the
-  machine's temporary folders.
+- **On macOS other reads are not confined**: the system's files, other users' folders, and
+  what others keep in folders of the machine's temporary ones.
 - **On macOS the loopback is the machine's**, so a check reaches any service that listens
   there.
 - **What a check declares opens more on Linux**: a network shows it how the machine looks up
