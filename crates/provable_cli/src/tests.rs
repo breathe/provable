@@ -25266,6 +25266,78 @@ fn a_takes_turn_lasts_until_its_push_has_ended() {
     assert_eq!(git(&origin, &["rev-parse", "main"]), commit);
 }
 
+/// A state folder named from where the command was started, as `--flake .` names it, is the
+/// one a take works in, though it runs Git in others: it gets as far as the gate, which is
+/// given a checkout that is there.
+#[test]
+fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
+    let all = tempfile::tempdir().unwrap();
+    let all = all.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    // The publisher: two commits, and a channel that names the second.
+    let publisher = all.join("publisher");
+    fs::create_dir(&publisher).unwrap();
+    git(&publisher, &["init", "-q", "-b", "main"]);
+    let commit = |text: &str| {
+        git(&publisher, &["commit", "-q", "--allow-empty", "-m", text]);
+        git(&publisher, &["rev-parse", "HEAD"])
+    };
+    let (first, second) = (commit("one"), commit("two"));
+    let record = format!(r#"{{"project":"dep","commit":"{second}"}}"#);
+    fs::write(publisher.join("channel.json"), record).unwrap();
+    git(&publisher, &["add", "channel.json"]);
+    commit("channel");
+    git(&publisher, &["update-ref", "refs/provable/channel/main", "HEAD"]);
+    // The repository that takes, locked to the first, with itself as its remote.
+    let work = all.join("work");
+    fs::create_dir(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "test"), ("user.email", "test@example.invalid")] {
+        git(&work, &["config", key, value]);
+    }
+    git(&work, &["remote", "add", "origin", work.to_str().unwrap()]);
+    let lock = serde_json::json!({
+        "nodes": {
+            "root": { "inputs": { "dep": "dep" } },
+            "dep": { "locked": { "type": "git", "url": format!("file://{}", publisher.display()), "rev": first } }
+        },
+        "root": "root", "version": 7
+    });
+    fs::write(work.join("flake.lock"), serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+    git(&work, &["add", "flake.lock"]);
+    git(&work, &["commit", "-q", "-m", "lock"]);
+
+    // The state folder by a path from here: up to the root, and down.
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let up: PathBuf = here.ancestors().skip(1).map(|_| "..").collect();
+    let state = up.join(work.join(".provable").strip_prefix("/").unwrap());
+    assert!(state.is_relative());
+    let nix = FakeNix::new(&all.join("store"), vec![]);
+    *nix.updates_to.borrow_mut() = Some(second);
+    let options = crate::take::TakeOptions {
+        flake: work.clone(),
+        state,
+        input: "dep".into(),
+        branch: "main".into(),
+        remote: "origin".into(),
+        channel: "main".into(),
+        project: "dep".into(),
+        signed_by: vec![],
+    };
+    let mut given = None;
+    let mut gate = |checkout: &Path, _: &crate::nix::Turn| {
+        given = Some(checkout.join("flake.lock").is_file());
+        Err("the gate, as far as this goes".to_owned())
+    };
+    let ended = crate::take::take(&nix, &options, &mut gate, &mut |_, _, _| Ok(()));
+    assert_eq!(given, Some(true), "{:?}", ended.err());
+    assert!(!work.join(".provable/take/.provable").exists());
+}
+
 /// `provable take`: a repository takes the commit of an input that the input's gate
 /// admitted, on a commit of its own that goes through its own gate. Refused, nothing is
 /// pushed, the record says which commit of the input it does not pass with and at what, and

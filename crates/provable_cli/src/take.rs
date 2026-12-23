@@ -757,7 +757,11 @@ pub fn take(
 ) -> Result<Took, String> {
     let flake = &options.flake;
     let folder = options.state.join("take");
-    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // By its whole path: Git is run in other folders and told of what is in this one, and a
+    // path from here (`.provable`, as `--flake .` makes it) would name something else there.
+    let folder = fs::create_dir_all(&folder)
+        .and_then(|()| folder.canonicalize())
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
     // One take of an input at a time in a state folder.
     let held =
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;

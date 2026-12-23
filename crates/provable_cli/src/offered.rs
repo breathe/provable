@@ -125,7 +125,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let holding = dir.join("channel.git");
     if !holding.is_dir() {
-        git(dir, &["init", "--quiet", "--bare", &holding.display().to_string()])?;
+        git(dir, &["init", "--quiet", "--bare", "channel.git"])?;
     }
     let named = git(&holding, &["ls-remote", url, &reference])?;
     let Some(at) = named.split_whitespace().next().map(str::to_owned) else {
