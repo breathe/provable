@@ -161,8 +161,11 @@ pub struct Waited {
     /// Whether the wait was for that system's passes, shared, and not for its builds.
     pub passes: bool,
     /// What the machine asked said was unmet there, when it answered so: the wait ended on
-    /// that, since waiting longer would get nothing.
+    /// that, since waiting longer would get nothing. Or what else ended it early.
     pub said: Option<String>,
+    /// Whether it ended since that machine answered that nothing is unmet there, and no pass
+    /// was found: another release of provable here or there may find one.
+    pub other_keys: bool,
     /// When a machine of that system said it took the request, if one did: a request nobody
     /// took is no machine's work, and one that was taken and not answered is a machine
     /// still working, or one that stopped.
@@ -193,6 +196,17 @@ fn silence(system: &str, taken: Option<&str>, waits: Option<&(String, String)>) 
             "no machine of {system} said it has the request: none builds for this repository, or none was reached"
         ),
     }
+}
+
+/// What it means that the machine asked met everything and no pass of it was found: its
+/// passes were shared before it answered, so they are there, under other keys.
+fn under_other_keys(answer: &crate::shared::Answer) -> String {
+    format!(
+        "the machine of {} answered at {} that nothing is unmet there, so no pass is still coming, and what it made is \
+         under a key this gate does not compute: a check's key holds how the provable that runs it runs a check, so \
+         look first at whether both machines have one release of provable",
+        answer.system, answer.at
+    )
 }
 
 /// Whether this machine already refused `commit` on this very answer: an earlier admission
@@ -736,8 +750,9 @@ fn gate_of(
             },
             wait.as_secs()
         );
-        // What a machine asked says is unmet there ends the wait for its system: its passes
-        // are not coming.
+        // What a machine asked answers ends the wait for its system, whatever it says: its
+        // passes were shared before it answered, so none is still coming (time to explain,
+        // case 58: a gate waited two hours on a machine that had answered in 32 minutes).
         let mut said: BTreeMap<String, crate::shared::Answer> = BTreeMap::new();
         // And a pass that is shared and cannot be read here is not one that is still coming:
         // it is there, and waiting longer reads the same thing. A system whose pass could
@@ -779,7 +794,6 @@ fn gate_of(
                 if let Some(Ok(answers)) = place.map(|place| place.answers(&options.target, &commit, &system))
                     && answers.len() >= nth
                     && let Some(answer) = answers.last()
-                    && !answer.unmet.is_empty()
                 {
                     said.insert(system, answer.clone());
                 }
@@ -825,36 +839,38 @@ fn gate_of(
                     requirement.system, unmet.why
                 ));
             } else if requirement.system != local_system
-                && !said.contains_key(&requirement.system)
-                && !settled_unread(&unread, &requirement.system)
+                && !unread.contains_key(&requirement.system)
                 && let Some(why) = &mut requirement.why
             {
-                // No answer came: whether a machine ever took the request says which kind
-                // of silence it was. A machine whose pass is there and cannot be read here
-                // was not silent.
                 let system = &requirement.system;
-                why.push_str("; ");
-                why.push_str(&silence(
-                    system,
-                    took.get(system).map(String::as_str),
-                    queued.get(system),
-                ));
+                let more = match said.get(system) {
+                    Some(answer) if answer.unmet.is_empty() => under_other_keys(answer),
+                    Some(_) => continue,
+                    // No answer came: whether a machine ever took the request says which
+                    // kind of silence it was. A machine whose pass is there and cannot be
+                    // read here was not silent.
+                    None => silence(system, took.get(system).map(String::as_str), queued.get(system)),
+                };
+                why.push_str(&format!("; {more}"));
             }
         }
         let still = lacking(&checked);
         for system in lacked {
             waits.push(Waited {
+                other_keys: still.contains(&system)
+                    && !unread.contains_key(&system)
+                    && said.get(&system).is_some_and(|answer| answer.unmet.is_empty()),
                 held: !still.contains(&system),
                 taken: took.get(&system).cloned(),
                 waits: queued.get(&system).cloned(),
-                said: said.get(&system).map(crate::shared::Answer::said).or_else(|| {
-                    unread
-                        .get(&system)
-                        .filter(|_| settled_unread(&unread, &system))
-                        .map(|(_, why)| {
-                            format!("a pass it shared cannot be read here, so no longer wait would help: {why}")
-                        })
-                }),
+                said: match (said.get(&system), unread.get(&system)) {
+                    (Some(answer), _) if !answer.unmet.is_empty() => Some(answer.said()),
+                    (answered, Some((_, why))) if answered.is_some() || settled_unread(&unread, &system) => Some(
+                        format!("a pass it shared cannot be read here, so no longer wait would help: {why}"),
+                    ),
+                    (Some(answer), None) if still.contains(&system) => Some(under_other_keys(answer)),
+                    _ => None,
+                },
                 system,
                 seconds: waits_began.elapsed().as_secs(),
                 asked: asked.clone(),
@@ -968,6 +984,7 @@ fn gate_of(
                 }
                 let said = said.filter(|_| !held);
                 let waited = Waited {
+                    other_keys: false,
                     system: system.clone(),
                     seconds: began.elapsed().as_secs(),
                     asked,

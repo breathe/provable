@@ -20217,6 +20217,62 @@ fn the_gate_waits_for_another_systems_passes() {
     );
     assert!(began.elapsed() < std::time::Duration::from_secs(10));
     nix.targets.borrow_mut().get_mut("main").unwrap().wait = None;
+    // An answer ends the wait whatever it says. The machine asked made the check's pass and
+    // answers that nothing is unmet there, and its pass is under a key this gate does not
+    // compute, as when the two run releases of provable that run a check differently: no
+    // pass is still coming, and the gate says when it was answered and what differs.
+    let apart = tempfile::tempdir().unwrap();
+    let differs = store.path().join("differs");
+    fs::create_dir(&differs).unwrap();
+    fs::write(differs.join("a.txt"), "as the other computes it\n").unwrap();
+    let mine = std::mem::replace(&mut *nix.specs.borrow_mut(), vec![spec("unit", &pass, &differs)]);
+    *nix.system.borrow_mut() = "other-system".into();
+    let its = tempfile::tempdir().unwrap();
+    let answering = GateOptions {
+        flake: PathBuf::from("."),
+        state: its.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: CacheOverride {
+            url: Some(format!("file://{}", apart.path().display())),
+            public_keys: vec!["test-1:key".into()],
+            routes: other_routes.clone(),
+        },
+        cache_root: cache.path().into(),
+        wait: Default::default(),
+        wait_poll: Default::default(),
+        publish: false,
+        hints: vec![],
+    };
+    assert_eq!(crate::gate::taking(&nix, &answering, None), Ok(true));
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: its.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+            select: Default::default(),
+            of: Default::default(),
+        },
+    );
+    assert!(ran.unwrap().all_passed());
+    let answered = gate(&nix, &answering).unwrap();
+    assert_eq!(answered.answered, Some(Ok(true)));
+    *nix.system.borrow_mut() = "test-system".into();
+    *nix.specs.borrow_mut() = mine;
+    let asking = tempfile::tempdir().unwrap();
+    let report = gated(asking.path(), apart.path(), &gating_routes, 20_000);
+    assert!(!report.admission.admitted, "{:#?}", report.admission);
+    let waited = &report.waited[0];
+    assert!(!waited.held && waited.seconds < 20, "{waited:?}");
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    let says = format!("answered at {} that nothing is unmet there", answered.admission.at);
+    assert!(why.contains(&says) && !why.contains("had not answered"), "{why}");
+    assert!(waited.said.as_deref().unwrap().contains(&says), "{waited:?}");
     // A pass that never arrives: the wait ends, and the commit is refused as without one.
     let other = store.path().join("src2");
     fs::create_dir(&other).unwrap();

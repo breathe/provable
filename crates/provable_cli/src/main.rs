@@ -3233,7 +3233,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             }
         );
         match &waited.said {
-            Some(said) if said.starts_with("a pass it shared") => println!("waited: it ended there: {said}"),
+            Some(said) if waited.other_keys || said.starts_with("a pass it shared") => {
+                println!("waited: it ended there: {said}")
+            }
             Some(said) => {
                 println!("waited: it ended there, since that machine answered that it does not meet: {said}")
             }
@@ -4709,10 +4711,9 @@ fn main() -> ExitCode {
                         let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
                         let may_come = |on: &str| {
                             asks == Asks::Nobody
-                                || report
-                                    .waited
-                                    .iter()
-                                    .any(|wait| wait.system == on && !wait.held && wait.said.is_none())
+                                || report.waited.iter().any(|wait| {
+                                    wait.system == on && !wait.held && (wait.said.is_none() || wait.other_keys)
+                                })
                         };
                         elsewhere =
                             !unmet.is_empty() && unmet.iter().all(|r| r.system != system && may_come(&r.system));

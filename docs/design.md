@@ -795,6 +795,8 @@ device elsewhere, a command that needs root. Whatever runs a step for someone el
 - **Taking it is said**, then whether it runs or what it waits for and for how long at most.
   So whoever asked can tell a request nobody has seen from one in hand.
 - **The answer** is records, signed by the executor. That it could not do it is an answer too.
+  Any answer ends the wait: what the executor made was shared before it, so where that is not
+  found, the two do not mean the same by it, and that is what whoever asked is told.
 - **A refusal can be asked again, by a person.** What failed may have been the machine and not
   the commit. Running `admit` again, once it has read a refusal, asks anew. The next answer is
   kept beside the refusal and never in place of it, and the admission says it came second.
