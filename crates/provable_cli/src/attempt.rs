@@ -14,12 +14,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-/// `provable admit`: admit, as an attempt called `name`, or one named here. First, each
-/// earlier attempt on the target that was cut short is settled. How it ended, as recorded;
-/// an error when none began.
+/// `provable admit`: admit, as an attempt called `name`, or one named here. The commit lands on
+/// `onto`, or where its target says. First, each earlier attempt on the target that was cut
+/// short is settled. How it ended, as recorded; an error when none began.
 pub fn admit(
     nix: &dyn Nix,
     options: &AdmitOptions,
+    onto: Option<&Land>,
     name: Option<&str>,
     said: &mut dyn FnMut(Step),
 ) -> Result<Ended, String> {
@@ -29,7 +30,7 @@ pub fn admit(
     let came = admit_for(
         nix,
         options,
-        None,
+        onto,
         &mut |target, onto, commit| {
             let (began, turn) = begin(state, (&options.target, target), onto, name, commit)?;
             if let Err(why) = settle(&options.flake, state, &options.target, &began.name) {
@@ -164,7 +165,7 @@ impl Heard {
                 self.short = self.short.take().or(built.report.short_of());
             }
             Step::Gated(report) => {
-                self.short = report.admission.short_of().or(report.unpublished());
+                self.short = report.unmet().or(report.unpublished());
                 self.admission = Some(report.record.to_string());
                 // A push that failed may have been made all the same: that is looked for.
                 self.channel = match &report.channel {
@@ -272,37 +273,70 @@ fn cut_short(flake: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
     }
 }
 
-/// Settle each attempt on `target` that was cut short: look for what it moved, and record its
-/// end, as `by` found it. One whose remote or lock cannot be asked stays open, for the next
-/// to settle: an end is written once, and a push of it may go on.
+/// Settle each attempt on `target` that was cut short. One that cannot be asked stays open, for
+/// the next to settle.
 fn settle(flake: &Path, state: &Path, target: &str, by: &str) -> Result<(), String> {
     for open in attempt::all(state, target).map_err(|e| e.to_string())? {
-        match (&open.ended, &open.running) {
-            (None, Ok(false)) => {}
-            (None, Err(why)) => {
-                eprintln!(
-                    "provable admit: an earlier attempt, {:?}, stays open: {why}",
-                    open.began.name
-                );
-                continue;
-            }
-            _ => continue,
-        }
-        let ended = cut_short(flake, &open.began, Some(by));
-        if [ended.channel, ended.branch].contains(&Some(Has::Unknown)) {
+        if open.ended.is_some() || open.running == Ok(true) {
             continue;
         }
-        match end(state, &open.began, &ended) {
-            Ok(_) => eprintln!(
-                "provable admit: an earlier attempt, {:?}, was {}",
-                open.began.name, ended.said
-            ),
-            // Another settled it in the same moment.
-            Err(Error::Conflict { .. }) => {}
-            Err(why) => return Err(why.to_string()),
+        if let Err(why) = settle_one(flake, state, &open, by) {
+            eprintln!(
+                "provable admit: an earlier attempt, {:?}, stays open: {why}",
+                open.began.name
+            );
         }
     }
     Ok(())
+}
+
+/// How `open` ended. Where it was cut short that is looked for in what it moved, and recorded
+/// as `by` found it. It is an error while a push of it may go on, and where its remote cannot
+/// be asked: an end is written once.
+fn settle_one(flake: &Path, state: &Path, open: &Attempt, by: &str) -> Result<Ended, String> {
+    if let Some(ended) = &open.ended {
+        return Ok(ended.clone());
+    }
+    if open.running.clone()? {
+        return Err(format!("it goes on (process {})", open.began.pid));
+    }
+    let ended = cut_short(flake, &open.began, Some(by));
+    if [ended.channel, ended.branch].contains(&Some(Has::Unknown)) {
+        return Err(ended.said);
+    }
+    match end(state, &open.began, &ended) {
+        Ok(_) => {
+            eprintln!(
+                "provable admit: an earlier attempt, {:?}, was {}",
+                open.began.name, ended.said
+            );
+            Ok(ended)
+        }
+        // Another settled it in the same moment.
+        Err(Error::Conflict { .. }) => attempt::read(state, &open.began.target, &open.began.name)
+            .map_err(|e| e.to_string())?
+            .and_then(|settled| settled.ended)
+            .ok_or_else(|| "its end is there and cannot be read".into()),
+        Err(why) => Err(why.to_string()),
+    }
+}
+
+/// How the attempt `name` on `target` ended, for whoever made it a part of something of its
+/// own and was cut short: what it began is waited for, and then it is settled. None when it
+/// never began, so nothing of it moved anything.
+pub fn settled(flake: &Path, state: &Path, target: &str, name: &str, by: &str) -> Result<Option<Ended>, String> {
+    let read = || attempt::read(state, target, name).map_err(|e| format!("the attempt {name:?} on {target}: {e}"));
+    let Some(mut open) = read()? else { return Ok(None) };
+    if open.running == Ok(true) {
+        let path = attempt::lock(state, target, name);
+        std::fs::File::open(&path)
+            .and_then(|lock| lock.lock_shared())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        open = read()?.ok_or_else(|| format!("the attempt {name:?} on {target} was there and is not"))?;
+    }
+    settle_one(flake, state, &open, by)
+        .map(Some)
+        .map_err(|why| format!("how the attempt {name:?} on {target} ended cannot be told: {why}"))
 }
 
 /// What `provable show attempt --json` prints.

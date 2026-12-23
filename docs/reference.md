@@ -311,7 +311,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `old_runs` | When old runs were last looked at, by its modification time; replaced | | [old_runs.rs](../crates/provable_cli/src/old_runs.rs) |
 | `samples/<run>/<check>/<at>-<pid>-<n>.json` | One read of a step by `provable sample`: how far it read and why it returned | `provable.sample` | [sample.rs](../crates/provable_cli/src/sample.rs) |
-| `attempts/<target>/<name>.began.json`, `….ended.json`, `….lock` | One `provable admit`: what it is to admit and move, how it ended, and the lock it and its pushes hold while they go on | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs) |
+| `attempts/<target>/<name>.began.json`, `….ended.json`, `….lock` | One try at admitting a commit, by `provable admit` or for a take: what it is to admit and move, how it ended, and the lock it and its pushes hold while they go on | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs) |
 | `admissions/<target>/<commit>/<run>.json` | The gate's answer, and what each requirement stands on | `provable.admission` | [admission.rs](../crates/provable_judgement/src/admission.rs) |
 | `claims/<commit>/<run>.json` | Whether the records bear out what an admitted commit claims | `provable.claims` | [claims.rs](../crates/provable_cli/src/claims.rs) |
 | `red/<commit>/<run>.json` | How a fix's test ended against its parent's code | `provable.red` | [red.rs](../crates/provable_cli/src/red.rs) |

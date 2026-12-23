@@ -1,6 +1,7 @@
 Says what came of one `provable admit`: whether it goes on, how it ended, or that it was cut
 short. Whoever starts an admission can so learn how it ended though both programs stopped
-meanwhile.
+meanwhile. `provable take` admits its commit by an attempt too, named `take-`, the input and
+the time the take began, and `provable admit --due` makes one for each commit it judges.
 
   TARGET       The target it was to be admitted to
   NAME         The attempt, as `provable admit --attempt` named it. Default: the newest

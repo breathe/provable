@@ -23,9 +23,9 @@
 //! commit the branch names now. Without that no commit of such a branch would be admitted,
 //! though each one was made.
 
-use crate::admit::Ended;
 use crate::git::{git, is_after};
 use crate::nix::Nix;
+use provable_steps::attempt::Came;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -63,7 +63,7 @@ pub enum Asks {
 /// new commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Judged {
-    pub ended: Ended,
+    pub came: Came,
     pub again: bool,
 }
 
@@ -257,7 +257,7 @@ pub fn look(
                 true => drop(kept.before[at].asked.remove(target)),
                 false => drop(kept.before[at].asked.insert(target.clone(), (tries, options.now))),
             }
-            if judged.as_ref().is_ok_and(|judged| judged.ended == Ended::Admitted) {
+            if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
                 kept.overtaken(target, at);
             }
             earlier.push((before.commit.clone(), target.clone(), judged));
@@ -294,7 +294,7 @@ pub fn look(
                         kept.asked.insert(name.clone(), (tries + 1, options.now));
                     }
                 }
-                if judged.as_ref().is_ok_and(|judged| judged.ended == Ended::Admitted) {
+                if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
                     kept.overtaken(name, kept.before.len());
                 }
                 targets.push((name.clone(), judged));

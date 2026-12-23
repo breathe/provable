@@ -2,7 +2,7 @@
 //! with the library. `USAGE` lists every command and its options; what each does and how it
 //! exits is its help (`provable_cli::help`).
 
-use provable_cli::admit::{AdmitOptions, Ended, Step, admit, admit_for};
+use provable_cli::admit::{AdmitOptions, Step};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
@@ -2047,6 +2047,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         flake: flake.clone(),
                         state: state.clone(),
                         input,
+                        target: target.clone(),
                         branch: take_branch,
                         remote: take_remote,
                         channel: take_channel,
@@ -4415,7 +4416,7 @@ fn main() -> ExitCode {
             let state = options.state.clone();
             // The commit that moves the lock is admitted as `provable admit` admits one, in
             // the checkout made for it, with this repository's records.
-            let mut admit_there = |checkout: &std::path::Path, turn: &provable_cli::nix::Turn| {
+            let mut admit_there = |checkout: &std::path::Path, attempt: &str| {
                 let there = AdmitOptions {
                     flake: checkout.into(),
                     state: options.state.clone(),
@@ -4428,50 +4429,22 @@ fn main() -> ExitCode {
                     jobs: options.jobs,
                     of: Default::default(),
                 };
-                let mut run = None;
-                let mut failed = vec![];
-                let mut unpublished = None;
-                let mut unmet = None;
-                let mut may_land = None;
                 let mut said = |step: Step| match step {
-                    Step::OffLine { off, .. } => unpublished = Some(off.said()),
-                    Step::Checked(report) => {
-                        run = Some(report.run.clone());
-                        failed = report
-                            .outcomes
-                            .iter()
-                            .filter(|outcome| !outcome.record.state.is_success())
-                            .map(|outcome| outcome.name.clone())
-                            .collect();
-                        print(report, "prove", "checks")
-                    }
+                    // The end of the take says it.
+                    Step::OffLine { .. } => {}
+                    Step::Checked(report) => print(report, "prove", "checks"),
                     Step::Built(built) => {
                         let _ = say_built(built, &state);
                     }
                     Step::Gated(report) => {
-                        unpublished = report.unpublished();
-                        unmet = report.unmet();
-                        let judged = &report.admission;
-                        may_land = provable_judgement::judge_landing(&judged.commit, &judged.requirements);
                         let _ = say_gated(report, &state);
                     }
                 };
-                // The take pushes the commit to its branch, so the channel moves with that.
                 let onto = provable_cli::nix::Land {
                     remote: taking.remote.clone(),
                     branch: taking.branch.clone(),
                 };
-                // The take has records of its own, and its own turn.
-                let mut begin = |_: &_, _: Option<&_>, _: &_| Ok(Some(turn.clone()));
-                let ended = admit_for(&NixCli, &there, Some(&onto), &mut begin, &mut said)?;
-                Ok(provable_cli::take::Taken {
-                    ended,
-                    may_land,
-                    run,
-                    failed,
-                    unpublished,
-                    unmet,
-                })
+                provable_cli::attempt::admit(&NixCli, &there, Some(&onto), Some(attempt), &mut said)
             };
             use provable_cli::take::Took;
             // What the repository says moves with the input runs in its development shell,
@@ -4651,15 +4624,19 @@ fn main() -> ExitCode {
                         let _ = say_gated(report, &state);
                     }
                 };
-                let ended = admit(&NixCli, &there, &mut said)?;
-                let again = match ended {
+                let ended = provable_cli::attempt::admit(&NixCli, &there, None, None, &mut said)?;
+                let again = match ended.came {
+                    Came::Error => return Err(ended.said),
                     // Off its line until the branch or the channel moves, which a new look sees.
-                    Ended::OffLine => false,
-                    Ended::Admitted | Ended::Builds | Ended::Checks => false,
-                    Ended::NotPublished | Ended::Interrupted => true,
-                    Ended::Refused => elsewhere,
+                    Came::OffLine => false,
+                    Came::Admitted | Came::BuildsFailed | Came::ChecksFailed => false,
+                    Came::NotPublished | Came::Interrupted | Came::CutShort => true,
+                    Came::Refused => elsewhere,
                 };
-                Ok(provable_cli::landed::Judged { ended, again })
+                Ok(provable_cli::landed::Judged {
+                    came: ended.came,
+                    again,
+                })
             };
             let looked = provable_cli::landed::look(&NixCli, &looking, &mut admit_there);
             provable_cli::check::publish_status(&options.cache.root, &options.state);
@@ -4696,7 +4673,7 @@ fn main() -> ExitCode {
                     // commit that is asked for.
                     for (commit, target, judged) in &earlier {
                         let came = match judged {
-                            Ok(judged) if judged.ended == Ended::Admitted => {
+                            Ok(judged) if judged.came == Came::Admitted => {
                                 "admitted, on what was asked for before the branch moved on"
                             }
                             Ok(judged) if judged.again => "what was asked for is not there yet",
@@ -4708,15 +4685,15 @@ fn main() -> ExitCode {
                     let mut all = true;
                     for (target, judged) in &targets {
                         let came = match judged {
-                            Ok(judged) if judged.ended == Ended::Admitted => "admitted".to_owned(),
-                            Ok(judged) if judged.ended == Ended::OffLine => {
+                            Ok(judged) if judged.came == Came::Admitted => "admitted".to_owned(),
+                            Ok(judged) if judged.came == Came::OffLine => {
                                 "not judged: it could not land, as said above".to_owned()
                             }
                             Ok(judged) if judged.again => "not admitted yet; asked again at the next look".to_owned(),
                             Ok(_) => "not admitted; its record says why".to_owned(),
                             Err(why) => format!("could not be judged: {why}"),
                         };
-                        all = all && matches!(judged, Ok(judged) if judged.ended == Ended::Admitted);
+                        all = all && matches!(judged, Ok(judged) if judged.came == Came::Admitted);
                         println!("provable admit --due: {target} at {commit} ({branch}): {came}");
                     }
                     if all { ExitCode::SUCCESS } else { ExitCode::from(1) }
@@ -4776,7 +4753,7 @@ fn main() -> ExitCode {
                     let _ = say_gated(report, &state);
                 }
             };
-            let ended = provable_cli::attempt::admit(&NixCli, &options, attempt.as_deref(), &mut said);
+            let ended = provable_cli::attempt::admit(&NixCli, &options, None, attempt.as_deref(), &mut said);
             // The machine's status says what the gate decided, after the checks' run said
             // what they found.
             provable_cli::check::publish_status(&options.cache.root, &options.state);

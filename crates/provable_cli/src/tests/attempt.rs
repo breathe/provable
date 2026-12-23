@@ -89,7 +89,7 @@ impl Place {
         if let Some(builds) = self.nix.builds.borrow_mut().as_mut() {
             builds.revision = Some(self.commits[at].clone());
         }
-        admit(&self.nix, &self.options, Some(name), &mut |_| {})
+        admit(&self.nix, &self.options, None, Some(name), &mut |_| {})
     }
 
     /// An attempt whose process was killed: it began, and nobody holds its lock.
@@ -163,6 +163,30 @@ fn how_an_attempt_to_admit_ended_is_read_by_its_name() {
     assert_eq!(ended.came, Came::NotPublished);
     assert_eq!((ended.channel, ended.branch), (Some(Has::Yes), Some(Has::No)));
     assert!(ended.said.contains("could not be pushed"), "{}", ended.said);
+}
+
+/// A commit lands on the branch whoever asked named, where the target names none and has no
+/// channel that would move with it: a repository may take what it only judges.
+#[test]
+fn an_admitted_commit_lands_on_the_branch_it_was_asked_to() {
+    let place = Place::new();
+    let mut targets = place.nix.targets.borrow_mut();
+    let target = targets.get_mut("main").unwrap();
+    (target.land, target.channel, target.channel_remote) = (None, Default::default(), None);
+    drop(targets);
+    *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
+    place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
+    let onto = Land {
+        remote: "code".into(),
+        branch: "main".into(),
+    };
+    let ended = admit(&place.nix, &place.options, Some(&onto), Some("asked"), &mut |_| {}).unwrap();
+    assert_eq!(
+        (ended.came, ended.channel, ended.branch),
+        (Came::Admitted, None, Some(Has::Yes))
+    );
+    let at = run_in(&place.remotes[1], "git", &["rev-parse", "main"]);
+    assert_eq!(at.trim(), place.commits[0]);
 }
 
 /// An attempt told to stop says so itself.

@@ -1524,9 +1524,9 @@ fn gate_of(
         }
         _ => None,
     };
-    // An admitted commit lands where the target says. Where the channel moved, the branch
-    // moved with it and this finds it there; a target with no channel lands here.
-    let landed = match (&target.land, may_land(), &channel) {
+    // An admitted commit lands where whoever asked says, or its target. Where the channel moved,
+    // the branch moved with it and this finds it there; a target with no channel lands here.
+    let landed = match (onto.or(target.land.as_ref()), may_land(), &channel) {
         // Where the channel cannot follow, the branch does not go.
         (Some(land), Some(_), Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
             "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",

@@ -19,17 +19,18 @@
 //!
 //! A take is a transaction on the branch (docs/design.md, The model). Its beginning is on
 //! the disk before its commit is judged, since the branch moves with that, and its record
-//! is its end. One that was cut short between the two is settled by the next take of the
-//! input, before anything else: what the branch has says how it ended.
-//!
+//! is its end. The commit is admitted, and pushed, by an attempt (`crate::attempt`) that the
+//! take names. A take that was cut short is settled by the next take of the input, before
+//! anything else: how its attempt ended says how it did.
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
-use crate::admit::Ended;
-use crate::git::{branch_has, git, is_after};
-use crate::nix::{Land, Nix, Turn};
-use provable_judgement::{Fetched, MayLand, NotTaken, Offer};
+use crate::git::{git, is_after};
+use crate::nix::Nix;
+use provable_judgement::{Fetched, NotTaken, Offer};
 use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_steps::attempt::{self, Came, Has};
+use provable_steps::runs::RunRecord;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ pub struct TakeOptions {
     pub state: PathBuf,
     /// The flake input to move.
     pub input: String,
+    /// The target the commit that moves it is admitted to.
+    pub target: String,
     /// The branch the lock is moved on, and the remote it is on.
     pub branch: String,
     pub remote: String,
@@ -53,20 +56,6 @@ pub struct TakeOptions {
     /// SSH public keys, one of which must have signed the channel's commit for it to be
     /// taken; none: any commit the ref names is.
     pub signed_by: Vec<String>,
-}
-
-/// What became of the commit made for a take, as whoever admits says it.
-pub struct Taken {
-    pub ended: Ended,
-    /// The judgement that it may land, when it was admitted.
-    pub may_land: Option<MayLand>,
-    /// The run of the checks, and the checks that did not pass.
-    pub run: Option<String>,
-    pub failed: Vec<String>,
-    /// Why the channel of an admitted commit did not move, when it did not.
-    pub unpublished: Option<String>,
-    /// What was not met, when the gate refused it (`GateReport::unmet`).
-    pub unmet: Option<String>,
 }
 
 /// One take, as it ended: `takes/<input>/<at>-<commit>.json`.
@@ -111,20 +100,46 @@ pub struct Differed {
     pub run_before: String,
 }
 
+/// The steps recorded in a run's folder, each with its name, in the order they were declared.
+fn steps(run: &Path) -> Vec<(String, serde_json::Value)> {
+    let folder = fs::read_dir(run.join("steps")).into_iter().flatten().flatten();
+    let mut files: Vec<PathBuf> = folder.map(|file| file.path()).collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file).ok()?).ok())
+        .filter_map(|record| Some((record["step"].as_str()?.to_owned(), record)))
+        .collect()
+}
+
+fn passed(record: &serde_json::Value) -> bool {
+    matches!(record["state"].as_str(), Some("Succeeded" | "Reused"))
+}
+
+/// Of the `runs` an attempt made, the one of the repository's checks, and those that did not
+/// pass in it.
+fn checked(state: &Path, runs: &[String]) -> (Option<String>, Vec<String>) {
+    let of_checks = |run: &&String| {
+        fs::read(state.join("runs").join(run).join("run.json"))
+            .ok()
+            .and_then(|bytes| provable_records::decode::<RunRecord>(&bytes).ok())
+            .is_some_and(|record| record.command != "build")
+    };
+    let Some(run) = runs.iter().find(of_checks) else {
+        return (None, vec![]);
+    };
+    let failed = steps(&state.join("runs").join(run))
+        .into_iter()
+        .filter(|(_, record)| !passed(record))
+        .map(|(name, _)| name)
+        .collect();
+    (Some(run.clone()), failed)
+}
+
 /// Of the steps of `run` in `state`, those that ended otherwise than the newest step of the
 /// same name in another run here at `at` (with nothing changed in the tree): passed (or
 /// reused) there and not in `run`, or the other way. A step with none there is not said.
 pub fn differed(state: &Path, run: &str, at: &str) -> Vec<Differed> {
-    let steps = |run: &Path| -> Vec<(String, serde_json::Value)> {
-        fs::read_dir(run.join("steps"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file.path()).ok()?).ok())
-            .filter_map(|record| Some((record["step"].as_str()?.to_owned(), record)))
-            .collect()
-    };
-    let passed = |record: &serde_json::Value| matches!(record["state"].as_str(), Some("Succeeded" | "Reused"));
     let runs = state.join("runs");
     let mut others: Vec<String> = fs::read_dir(&runs)
         .into_iter()
@@ -636,10 +651,6 @@ pub fn stands_said(folder: &Path, stands: &Stands) -> String {
     }
 }
 
-/// Take what the channel of `options.input` admitted, when the branch's lock names
-/// something else: see the module. `update` moves the input in the lock file of the
-/// checkout it is given (Nix's part), and `admit` takes that checkout's commit through the
-/// repository's target.
 /// The source commit `commit` stands for: itself, or, for a commit of a channel, the commit
 /// its record says was admitted. Fetched from `url` into `holding` when it is not there.
 fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, String> {
@@ -705,45 +716,94 @@ fn end(state: &Path, input: &str) -> Result<(), String> {
     }
 }
 
-/// Settle the take of the input that was cut short, if one was: record how it ended, by
-/// what the branch has now. The caller has the input's turn, so nobody is carrying it out.
-/// Settling is itself safe to cut short: what is recorded is not recorded again.
+/// The attempt that admits the commit of the take `begins`.
+fn attempt_of(begins: &TakeRecord) -> String {
+    format!("take-{}-{}", begins.input, begins.at.replace([':', '.'], ""))
+}
+
+/// Settle the take of the input that was cut short, if one was: record how it ended, by how
+/// its attempt did. The caller has the input's turn, so nobody is carrying it out. Settling is
+/// itself safe to cut short: what is recorded is not recorded again.
 fn settle(options: &TakeOptions) -> Result<Option<TakeRecord>, String> {
     let store = DirectoryStore::new(&options.state);
     let name = begun(&options.input)?;
-    let Some(mut record) = provable_records::read::<TakeRecord>(&store, &name).map_err(|e| format!("{name}: {e}"))?
-    else {
+    let Some(begins) = provable_records::read::<TakeRecord>(&store, &name).map_err(|e| format!("{name}: {e}"))? else {
         return Ok(None);
     };
-    let recorded = recorded_as(&record)?;
+    let recorded = recorded_as(&begins)?;
     let known = provable_records::read::<TakeRecord>(&store, &recorded).map_err(|e| format!("{recorded}: {e}"))?;
+    let mut settled = None;
     if known.is_none() {
-        let made = record
+        let made = begins
             .ended
             .made()
             .cloned()
             .ok_or(format!("{name} names no commit made"))?;
-        if branch_has(&options.flake, &options.remote, &record.branch, &made.made)? {
-            record.said = format!(
-                "{} is at {}: the take was cut short before it said how it ended, and {} of {} has its commit, which \
-                 only an admitted one is pushed to",
-                record.input,
-                short(&record.commit),
-                record.branch,
-                options.remote
-            );
-            record.ended = TakeEnded::Admitted { commit: made };
-        }
+        let by = format!("a later take of {}", options.input);
+        let attempt = attempt_of(&begins);
+        let (ended, said) =
+            match crate::attempt::settled(&options.flake, &options.state, &options.target, &attempt, &by)? {
+                Some(ended) => came(options, &begins, made, &ended),
+                // It never began, so nothing moved.
+                None => (begins.ended.clone(), begins.said.clone()),
+            };
+        let record = begins.ends(&options.state, ended, said);
         provable_records::create(&store, &recorded, &record).map_err(|e| format!("{recorded}: {e}"))?;
+        settled = Some(record);
     }
     end(&options.state, &options.input)?;
-    Ok(known.is_none().then_some(record))
+    Ok(settled)
 }
 
+/// How the take `begins` ended, and that in words, by what came of the attempt to admit the
+/// commit it `made`.
+fn came(options: &TakeOptions, begins: &TakeRecord, made: Made, attempt: &attempt::Ended) -> (TakeEnded, String) {
+    let (run, failed) = checked(&options.state, &attempt.runs);
+    let commit = Made { run, ..made };
+    let (input, at) = (&options.input, short(&begins.commit));
+    let said = format!("with {input} at {at}: {}", attempt.said);
+    let there = format!("pushed to {} of {}", options.branch, options.remote);
+    let on_branch = attempt.branch == Some(Has::Yes);
+    let on_channel = matches!(attempt.channel, None | Some(Has::Yes));
+    match attempt.came {
+        Came::Admitted => (
+            TakeEnded::Admitted { commit },
+            format!("{input} is at {at}, admitted and {there}"),
+        ),
+        // Only an admitted commit is pushed, so where the branch has it the take was made,
+        // whatever came after.
+        Came::CutShort | Came::Error if on_branch => (
+            TakeEnded::Admitted { commit },
+            format!("{input} is at {at} and {there}; then: {}", attempt.said),
+        ),
+        Came::NotPublished if on_branch && on_channel => (
+            TakeEnded::Admitted { commit },
+            format!("{input} is at {at} and {there}; then: {}", attempt.said),
+        ),
+        Came::NotPublished if on_channel => (TakeEnded::AdmittedNotPushed { commit }, said),
+        Came::CutShort if attempt.channel == Some(Has::Yes) => (TakeEnded::AdmittedNotPushed { commit }, said),
+        // A branch that moved during the take, or a channel off the branch's line: nothing was
+        // learnt of the two commits, and the next take asks again.
+        Came::NotPublished | Came::OffLine => (TakeEnded::ChannelNotPublished { commit }, said),
+        Came::ChecksFailed => {
+            let said = format!("with {input} at {at} these checks do not pass: {}", failed.join(", "));
+            (TakeEnded::ChecksFailed { commit, failed }, said)
+        }
+        Came::BuildsFailed => (TakeEnded::BuildsFailed { commit }, said),
+        Came::Refused => (TakeEnded::GateRefused { commit }, said),
+        Came::Interrupted | Came::CutShort => (TakeEnded::Interrupted { commit }, said),
+        Came::Error => (TakeEnded::Error, attempt.said.clone()),
+    }
+}
+
+/// Take what the channel of `options.input` admitted, when the branch's lock names
+/// something else: see the module. `update` moves the input in the lock file of the
+/// checkout it is given (Nix's part), and `admit` admits that checkout's commit to the target
+/// and pushes it to the branch, as the attempt it is told the name of.
 pub fn take(
     nix: &dyn Nix,
     options: &TakeOptions,
-    admit: &mut dyn FnMut(&Path, &Turn) -> Result<Taken, String>,
+    admit: &mut dyn FnMut(&Path, &str) -> Result<attempt::Ended, String>,
     also: &mut Also,
 ) -> Result<Took, String> {
     let flake = &options.flake;
@@ -757,7 +817,6 @@ pub fn take(
     let held =
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
     held.lock().map_err(|e| format!("take lock: {e}"))?;
-    let turn = Turn(std::sync::Arc::new(held));
     if let Some(settled) = settle(options)? {
         // One that was taken after all is this take's answer. One that was not is tried
         // again now, as after any interruption.
@@ -983,124 +1042,14 @@ pub fn take(
         };
         let name = begun(&options.input)?;
         provable_records::create(&store, &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
-        let taken = match admit(&checkout, &turn) {
-            Ok(taken) => taken,
-            // It may have failed after the branch moved.
-            Err(why) => {
-                return match branch_has(flake, &options.remote, &options.branch, &moved) {
-                    Ok(true) => Ok((
-                        TakeEnded::Admitted {
-                            commit: Made {
-                                made: moved,
-                                moved: changed,
-                                run: None,
-                            },
-                        },
-                        format!(
-                            "{} is at {} and pushed to {} of {}; then: {why}",
-                            options.input,
-                            short(&commit),
-                            options.branch,
-                            options.remote
-                        ),
-                    )),
-                    _ => Err(why),
-                };
-            }
-        };
-        let failed = taken.failed;
-        let commit_made = Made {
-            made: moved.clone(),
+        // What cannot begin moves nothing.
+        let ended = admit(&checkout, &attempt_of(&begins))?;
+        let made = Made {
+            made: moved,
             moved: changed,
-            run: taken.run,
+            run: None,
         };
-        Ok(match taken.ended {
-            Ended::Admitted => {
-                // Never forced: a branch that moved meanwhile refuses it, and the next take
-                // starts from where it is then.
-                let to = Land {
-                    remote: options.remote.clone(),
-                    branch: options.branch.clone(),
-                };
-                let landed = match taken.may_land.filter(|may| may.commit() == moved) {
-                    Some(may) => crate::channel::land(&checkout, may, &to, Some(&turn)),
-                    None => Err(format!("nothing judged that {moved} may land")),
-                };
-                match landed {
-                    Ok(_) => (
-                        TakeEnded::Admitted { commit: commit_made },
-                        format!(
-                            "{} is at {}, admitted and pushed to {} of {}",
-                            options.input,
-                            short(&commit),
-                            options.branch,
-                            options.remote
-                        ),
-                    ),
-                    Err(why) => (
-                        TakeEnded::AdmittedNotPushed { commit: commit_made },
-                        format!("admitted, and not pushed: {why}"),
-                    ),
-                }
-            }
-            Ended::Interrupted => (
-                TakeEnded::Interrupted { commit: commit_made },
-                "interrupted before it was admitted".to_owned(),
-            ),
-            Ended::Checks => {
-                let said = format!(
-                    "with {} at {} these checks do not pass: {}",
-                    options.input,
-                    short(&commit),
-                    failed.join(", ")
-                );
-                (
-                    TakeEnded::ChecksFailed {
-                        commit: commit_made,
-                        failed,
-                    },
-                    said,
-                )
-            }
-            // A branch that moved during the take, or a channel off the branch's line: nothing
-            // was learnt of the two commits, and the next take asks again.
-            Ended::OffLine => (
-                TakeEnded::ChannelNotPublished { commit: commit_made },
-                format!(
-                    "with {} at {} the commit could not land, so nothing was run{}",
-                    options.input,
-                    short(&commit),
-                    taken.unpublished.map(|why| format!(": {why}")).unwrap_or_default()
-                ),
-            ),
-            Ended::NotPublished => (
-                TakeEnded::ChannelNotPublished { commit: commit_made },
-                format!(
-                    "with {} at {} the gate admitted the commit, and its channel was not published or the commit \
-                     not landed{}",
-                    options.input,
-                    short(&commit),
-                    taken.unpublished.map(|why| format!(": {why}")).unwrap_or_default()
-                ),
-            ),
-            Ended::Builds => (
-                TakeEnded::BuildsFailed { commit: commit_made },
-                format!(
-                    "with {} at {} a build entry was not built and read back",
-                    options.input,
-                    short(&commit)
-                ),
-            ),
-            Ended::Refused => (
-                TakeEnded::GateRefused { commit: commit_made },
-                format!(
-                    "with {} at {} the gate did not admit the commit{}",
-                    options.input,
-                    short(&commit),
-                    taken.unmet.map(|what| format!(": {what}")).unwrap_or_default()
-                ),
-            ),
-        })
+        Ok(came(options, &begins, made, &ended))
     })();
     remove();
     if not_yet.get() {
@@ -1110,28 +1059,7 @@ pub fn take(
         Ok((ended, said)) => (ended, said),
         Err(why) => (TakeEnded::Error, why),
     };
-    // What it brought is said beside how it ended: a check that no longer passes is most of
-    // the way explained by what the input's commits claim.
-    let said = match (&span, ended.made()) {
-        (Some(span), Some(_)) => format!("{said}; it brings {}", span.summary()),
-        _ => said,
-    };
-    // And the repository's checks that ended otherwise than at the commit the branch was
-    // at, beside the claims that might explain them.
-    let differed = match ended.made().and_then(|made| made.run.as_deref()) {
-        Some(run) => differed(&options.state, run, &branch_at),
-        None => vec![],
-    };
-    let said = match differed_said(&differed, span.as_ref()) {
-        Some(more) => format!("{said}; {more}"),
-        None => said,
-    };
-    let record = TakeRecord {
-        differed,
-        said,
-        ended,
-        ..begins
-    };
+    let record = begins.ends(&options.state, ended, said);
     // An error is tried again, and one that comes back word for word is not written
     // again: the record of the first says it, and none accrues for each look.
     if record.ended == TakeEnded::Error
@@ -1149,6 +1077,31 @@ pub fn take(
 }
 
 impl TakeRecord {
+    /// This take, ended.
+    fn ends(self, state: &Path, ended: TakeEnded, said: String) -> TakeRecord {
+        // What it brought is said beside how it ended: a check that no longer passes is most
+        // of the way explained by what the input's commits claim.
+        let mut said = said;
+        if let (Some(span), Some(_)) = (&self.span, ended.made()) {
+            said.push_str(&format!("; it brings {}", span.summary()));
+        }
+        // And the repository's checks that ended otherwise than at the commit the branch was
+        // at, beside the claims that might explain them.
+        let differed = match ended.made().and_then(|made| made.run.as_deref()) {
+            Some(run) => differed(state, run, &self.branch_at),
+            None => vec![],
+        };
+        if let Some(more) = differed_said(&differed, self.span.as_ref()) {
+            said.push_str(&format!("; {more}"));
+        }
+        TakeRecord {
+            differed,
+            said,
+            ended,
+            ..self
+        }
+    }
+
     /// How the take ended, as its repository says it where others read it
     /// ([`crate::channel::Took`]): the commits and the names of its checks, and none of
     /// the words said of it.

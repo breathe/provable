@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 mod attempt;
+mod take;
 
 /// What a fake keeps and changes as it is asked, readable from the threads a run's steps
 /// run on: `RefCell`'s `borrow` and `borrow_mut`, over a lock.
@@ -11325,7 +11326,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
             ))
         );
         assert_eq!((channel(), branch()), (Some(at.clone()), merged.clone()));
-        assert_eq!(report.landed.is_some_and(|landed| landed.is_err()), !by_a_take);
+        assert!(matches!(&report.landed, Some(Err(why)) if why.contains("could not follow")));
     }
 }
 
@@ -25103,8 +25104,8 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
 /// is `admit`'s part and is scripted.
 #[test]
 fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
-    use crate::admit::Ended;
     use crate::landed::{Judged, Looked, Options, look};
+    use provable_steps::attempt::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let git = |dir: &Path, args: &[&str]| {
@@ -25157,13 +25158,13 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
             .push((target.to_owned(), git(checkout, &["rev-parse", "HEAD"])));
         comes.borrow().get(target).cloned().ok_or("not scripted".to_owned())
     };
-    let judged = |ended, again| Judged { ended, again };
+    let judged = |came, again| Judged { came, again };
     let took = |asked: &RefCell<Vec<(String, String)>>| std::mem::take(&mut *asked.borrow_mut());
 
     // The first look: both are asked, at the commit the branch names. The Mac's part was
     // not made yet, which a machine of that system may still do.
-    comes.borrow_mut().insert("box", judged(Ended::Admitted, false));
-    comes.borrow_mut().insert("mac", judged(Ended::Refused, true));
+    comes.borrow_mut().insert("box", judged(Came::Admitted, false));
+    comes.borrow_mut().insert("mac", judged(Came::Refused, true));
     let Looked::Admitted { commit, targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
     };
@@ -25171,8 +25172,8 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     assert_eq!(
         targets,
         [
-            ("box".to_owned(), Ok(judged(Ended::Admitted, false))),
-            ("mac".to_owned(), Ok(judged(Ended::Refused, true)))
+            ("box".to_owned(), Ok(judged(Came::Admitted, false))),
+            ("mac".to_owned(), Ok(judged(Came::Refused, true)))
         ]
     );
     assert_eq!(
@@ -25185,7 +25186,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
 
     // A look half a minute later: what was asked is left a minute, so nothing is asked and
     // nothing evaluated; a look a second short of the minute waits that second.
-    comes.borrow_mut().insert("mac", judged(Ended::Refused, true));
+    comes.borrow_mut().insert("mac", judged(Came::Refused, true));
     let evaluated = nix.evaluated_at.borrow().len();
     for (at, left) in [(1_030, 30), (1_059, 1)] {
         clock.set(at);
@@ -25217,11 +25218,11 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     // The next look once that pause is over, the branch where it was: only what may end
     // otherwise is asked again.
     clock.set(1_060 + 120);
-    comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
+    comes.borrow_mut().insert("mac", judged(Came::Admitted, false));
     let Looked::Admitted { targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
     };
-    assert_eq!(targets, [("mac".to_owned(), Ok(judged(Ended::Admitted, false)))]);
+    assert_eq!(targets, [("mac".to_owned(), Ok(judged(Came::Admitted, false)))]);
     assert_eq!(took(&asked), [("mac".to_owned(), first.clone())]);
 
     // Every target settled: a look asks nothing and evaluates nothing.
@@ -25236,7 +25237,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     // A commit lands: both are asked at it. One refused for what only another commit
     // changes is settled as it is, and not asked again; one that could not be judged is.
     let second = lands("two");
-    comes.borrow_mut().insert("box", judged(Ended::Refused, false));
+    comes.borrow_mut().insert("box", judged(Came::Refused, false));
     comes.borrow_mut().remove("mac");
     let Looked::Admitted { commit, targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
@@ -25247,7 +25248,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
         took(&asked),
         [("box".to_owned(), second.clone()), ("mac".to_owned(), second.clone())]
     );
-    comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
+    comes.borrow_mut().insert("mac", judged(Came::Admitted, false));
     clock.set(clock.get() + 60);
     look(&nix, &options("main"), &mut admit).unwrap();
     assert_eq!(took(&asked), [("mac".to_owned(), second.clone())]);
@@ -25269,8 +25270,8 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
 /// so that none was ever admitted.
 #[test]
 fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
-    use crate::admit::Ended;
     use crate::landed::{Asks, Judged, Looked, Options, look};
+    use provable_steps::attempt::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let git = |dir: &Path, args: &[&str]| {
@@ -25304,11 +25305,11 @@ fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
         asked.borrow_mut().push((commit.clone(), asks));
         Ok(match made.borrow().contains(&commit) {
             true => Judged {
-                ended: Ended::Admitted,
+                came: Came::Admitted,
                 again: false,
             },
             false => Judged {
-                ended: Ended::Refused,
+                came: Came::Refused,
                 again: true,
             },
         })
@@ -25459,11 +25460,11 @@ fn a_push_made_in_a_turn() {
     crate::channel::land(Path::new("work"), may, &to, Some(&turn)).unwrap();
 }
 
-/// A take killed while it pushes leaves a push that goes on. The take's turn is not free
-/// until that has ended, so whoever settles the take looks at the branch once nothing can
-/// move it any more, and finds the commit there.
+/// An attempt killed while it pushes leaves a push that goes on. Its turn is not free until
+/// that has ended, so whoever settles it looks at the branch once nothing can move it any more,
+/// and finds the commit there.
 #[test]
-fn a_takes_turn_lasts_until_its_push_has_ended() {
+fn a_turn_lasts_until_its_push_has_ended() {
     use std::os::unix::fs::PermissionsExt;
     let all = tempfile::tempdir().unwrap();
     let (origin, work) = (all.path().join("origin.git"), all.path().join("work"));
@@ -25579,6 +25580,7 @@ fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
         flake: work.clone(),
         state,
         input: "dep".into(),
+        target: "main".into(),
         branch: "main".into(),
         remote: "origin".into(),
         channel: "main".into(),
@@ -25586,7 +25588,7 @@ fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
         signed_by: vec![],
     };
     let mut given = None;
-    let mut gate = |checkout: &Path, _: &crate::nix::Turn| {
+    let mut gate = |checkout: &Path, _: &str| {
         given = Some(checkout.join("flake.lock").is_file());
         Err("the gate, as far as this goes".to_owned())
     };
@@ -25686,8 +25688,8 @@ fn locks_of_crates(url: &str, crates_at: &str, input_at: &str) -> (String, Strin
 /// uses it. A take moves it when something it is built from changed, and only then.
 #[test]
 fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_changed() {
-    use crate::admit::Ended;
-    use crate::take::{TakeEnded, TakeOptions, Taken, Took, take};
+    use crate::take::{TakeEnded, TakeOptions, Took, take};
+    use provable_steps::attempt::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let publisher = all_path.join("publisher");
@@ -25735,6 +25737,7 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
             flake: work.clone(),
             state: folder.join("state"),
             input: "dep".into(),
+            target: "main".into(),
             branch: "main".into(),
             remote: "origin".into(),
             channel: "main".into(),
@@ -25753,14 +25756,7 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
                     read("crates/mine/Cargo.toml"),
                     git(checkout, &["log", "-1", "--format=%B"]),
                 ));
-                Ok(Taken {
-                    ended: Ended::Refused,
-                    may_land: None,
-                    run: None,
-                    failed: vec![],
-                    unpublished: None,
-                    unmet: None,
-                })
+                Ok(take::attempt_that(Came::Refused, ""))
             },
             &mut |_, _, _| panic!("the project declares no command"),
         )
@@ -25874,14 +25870,14 @@ fn real_nix_the_pin_check_takes_a_crate_at_another_commit_only_when_it_is_the_sa
 /// are scripted.
 #[test]
 fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
-    use crate::admit::Ended;
-    use crate::take::{TakeEnded, TakeOptions, Taken, Took, takes};
+    use crate::take::{TakeEnded, TakeOptions, Took, takes};
+    use provable_steps::attempt::{self, Came};
+    type Admits<'a> = &'a mut dyn FnMut(&Path, &str) -> Result<attempt::Ended, String>;
     // What the repository says moves with the input is run in the take's checkout: here it
     // writes another lock that names the input's commit.
     let also_ran = RefCell::new(vec![]);
-    let take = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path) -> Result<Taken, String>| {
-        let mut admit = |checkout: &Path, _: &crate::nix::Turn| admit(checkout);
-        crate::take::take(nix, options, &mut admit, &mut |checkout, words, commit| {
+    let take = |nix: &FakeNix, options: &TakeOptions, admit: Admits| {
+        crate::take::take(nix, options, admit, &mut |checkout, words, commit| {
             also_ran.borrow_mut().push((words.to_vec(), commit.to_owned()));
             fs::write(checkout.join("other.lock"), commit).map_err(|e| e.to_string())
         })
@@ -25963,6 +25959,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         flake: work.clone(),
         state: state.path().into(),
         input: "dep".into(),
+        target: "main".into(),
         branch: "main".into(),
         remote: "origin".into(),
         channel: "main".into(),
@@ -25971,25 +25968,24 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     };
     let remote_main = || git(&origin, &["rev-parse", "refs/heads/main"]);
     let asked = std::cell::Cell::new(0);
-    let ends = |ended: Ended, failed: &[&str]| {
+    let ends = |came: Came, failed: &[&str]| {
         let failed: Vec<String> = failed.iter().map(|name| (*name).to_owned()).collect();
         let second = second.clone();
-        let asked = &asked;
-        move |checkout: &Path| -> Result<Taken, String> {
+        let (asked, state) = (&asked, state.path());
+        move |checkout: &Path, _: &str| -> Result<attempt::Ended, String> {
             asked.set(asked.get() + 1);
             // What is admitted is a commit of the checkout made for it, whose lock names
             // the admitted commit.
             let lock = fs::read_to_string(checkout.join("flake.lock")).unwrap();
             assert!(lock.contains(&second), "{lock}");
             assert_eq!(run_in(checkout, "git", &["status", "--porcelain"]), "");
-            let made = run_in(checkout, "git", &["rev-parse", "HEAD"]).trim().to_owned();
-            Ok(Taken {
-                ended,
-                may_land: provable_judgement::judge_landing(&made, &[]).filter(|_| matches!(ended, Ended::Admitted)),
-                run: Some("run-1".into()),
-                failed: failed.clone(),
-                unpublished: None,
-                unmet: matches!(ended, Ended::Refused).then(|| "check a/unit: its reason".to_owned()),
+            if came == Came::Admitted {
+                run_in(checkout, "git", &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            }
+            take::ran(state, "run-1", &failed);
+            Ok(attempt::Ended {
+                runs: vec!["run-1".into()],
+                ..take::attempt_that(came, "the gate did not admit the commit: check a/unit: its reason")
             })
         }
     };
@@ -26001,7 +25997,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     *nix.updates_to.borrow_mut() = Some(first.clone());
     for _ in 0..2 {
         assert_eq!(
-            take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+            take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap(),
             Took::NotYet {
                 commit: second.clone(),
                 fetches: first.clone()
@@ -26018,7 +26014,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     *nix.updates_to.borrow_mut() = Some(claimed.clone());
     assert!(
         matches!(
-            take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+            take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap(),
             Took::NotYet { .. }
         ),
         "a source that lags the channel is not yet, not a hold"
@@ -26027,7 +26023,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
 
     // The input's source names something the channel did not admit: nothing is committed.
     *nix.updates_to.borrow_mut() = Some("f".repeat(40));
-    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
     assert_eq!((&record.ended, asked.get()), (&TakeEnded::LockNotMoved, 0));
@@ -26049,20 +26045,20 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let pushed = git(&work, &["rev-parse", "HEAD"]);
     // A take killed before its commit was pushed (a panic here: nothing after it is run)
     // has begun and not ended.
-    let killed = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path)| {
-        let mut dies = |checkout: &Path| -> Result<Taken, String> {
-            admit(checkout);
+    let killed = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path, &str)| {
+        let mut dies = |checkout: &Path, attempt: &str| -> Result<attempt::Ended, String> {
+            admit(checkout, attempt);
             panic!("killed")
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take(nix, options, &mut dies))).unwrap_err();
     };
     let begun = state.path().join("take/dep.begun.json");
-    killed(&nix, &options, &mut |_| ());
+    killed(&nix, &options, &mut |_, _| ());
     assert_eq!((takes(state.path(), "dep").len(), begun.is_file()), (1, true));
     // A take stopped from outside while its checks ran learnt nothing of the commit: it
     // is written down as that, holds nothing, and the next take tries the same commit.
     // Before it, this one settles the one that was killed: the branch has not its commit.
-    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Interrupted, &[])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Came::Interrupted, &[])).unwrap() else {
         panic!("not tried");
     };
     assert!(
@@ -26083,7 +26079,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         state: elsewhere.path().into(),
         ..options.clone()
     };
-    let Took::Tried(record) = take(&nix, &there, &mut ends(Ended::Refused, &[])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &there, &mut ends(Came::Refused, &[])).unwrap() else {
         panic!("not tried");
     };
     assert!(matches!(record.ended, TakeEnded::GateRefused { .. }), "{record:?}");
@@ -26094,7 +26090,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         "{}",
         record.said
     );
-    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Checks, &["unit"])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Came::ChecksFailed, &["unit"])).unwrap() else {
         panic!("not tried");
     };
     assert_eq!(
@@ -26198,7 +26194,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
 
     // Nothing moved: it is held, and nothing runs.
     let before = asked.get();
-    let Took::Held(held) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+    let Took::Held(held) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not held");
     };
     assert_eq!((held.ended.name(), asked.get()), ("checks_failed", before));
@@ -26212,7 +26208,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // that runs in the same checkout, and what it changes is in the same commit.
     assert!(also_ran.borrow().is_empty());
     *nix.also.borrow_mut() = vec!["move-other-lock".into()];
-    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
     let TakeEnded::Admitted { commit } = &record.ended else {
@@ -26241,7 +26237,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
 
     // And then the lock names what the channel admitted.
     assert_eq!(
-        take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+        take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap(),
         Took::Current { commit: second.clone() }
     );
     // Every take was written down, in the order they were made.
@@ -26387,12 +26383,13 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let third = publish("three");
     *nix.updates_to.borrow_mut() = Some(third.clone());
     let mut beginning = vec![];
-    killed(&nix, &options, &mut |checkout| {
+    killed(&nix, &options, &mut |checkout, attempt| {
+        take::began(state.path(), attempt, &git(checkout, &["rev-parse", "HEAD"]));
         beginning = fs::read(&begun).unwrap();
         git(checkout, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     });
     let count = takes(state.path(), "dep").len();
-    let mut nothing = |_: &Path| -> Result<Taken, String> { panic!("it admits nothing") };
+    let mut nothing = |_: &Path, _: &str| -> Result<attempt::Ended, String> { panic!("it admits nothing") };
     let Took::Tried(record) = take(&nix, &options, &mut nothing).unwrap() else {
         panic!("not settled");
     };
@@ -26415,7 +26412,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         project: "app".into(),
         ..options
     };
-    let refused = take(&nix, &another, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    let refused = take(&nix, &another, &mut ends(Came::Admitted, &[])).unwrap_err();
     assert!(
         refused.contains("is of the project \"dep\" and not of \"app\""),
         "{refused}"
@@ -26430,7 +26427,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         signed_by: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7d0u0xq0s9l9W1l3yqg1mJ8p0m0l3c9v6Yk5Xw2s4a".into()],
         ..options
     };
-    let refused = take(&nix, &pinned, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    let refused = take(&nix, &pinned, &mut ends(Came::Admitted, &[])).unwrap_err();
     assert!(refused.contains("not signed by a key named for it"), "{refused}");
     // Nor one whose keys name a post-quantum co-signer, when the channel is not co-signed:
     // a take requires what a deployment of the channel requires, both signatures.
@@ -26438,7 +26435,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         signed_by: vec!["mldsa65 AAAA".into()],
         ..pinned
     };
-    let refused = take(&nix, &cosigned, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    let refused = take(&nix, &cosigned, &mut ends(Came::Admitted, &[])).unwrap_err();
     assert!(
         refused.contains("not co-signed by a co-signing key named for it"),
         "{refused}"
