@@ -696,6 +696,16 @@ pub fn at_commit(reference: &str, commit: &str) -> String {
     format!("{reference}{separator}rev={commit}")
 }
 
+/// What a flake says moves with an input when it is taken (`provable.takes.<input>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct TakesWith {
+    /// The command that moves what else names the input's commit: empty when there is none.
+    pub also: Vec<String>,
+    /// Whether crates come from the input's repository, and move with it when they changed
+    /// (`crate::crates`).
+    pub crates: bool,
+}
+
 /// What provable asks of Nix. Shared by the steps of a run, which may run at once.
 pub trait Nix: Sync {
     /// The store directory, for example `/nix/store`.
@@ -794,10 +804,9 @@ pub trait Nix: Sync {
     /// names now, fetched now and not from what Nix remembers of it. The one place provable
     /// writes a lock file: for `provable take`, in a checkout of its own.
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String>;
-    /// The command the flake in the folder `flake` says moves what else names `input`'s
-    /// commit when the input is taken (`provable.takes.<input>.also`); empty when it says
-    /// none.
-    fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String>;
+    /// What the flake in the folder `flake` says moves with `input` when the input is taken
+    /// (`provable.takes.<input>`).
+    fn takes_with(&self, flake: &Path, input: &str) -> Result<TakesWith, String>;
     /// The newest registration in the store, and every path registered after `after`
     /// (none when `after` is none), as the store itself numbers them.
     fn registered(&self, _after: Option<u64>) -> Result<Registrations, String> {
@@ -1234,7 +1243,7 @@ impl Nix for NixCli {
         registered_in(&state, after)
     }
 
-    fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String> {
+    fn takes_with(&self, flake: &Path, input: &str) -> Result<TakesWith, String> {
         let reference = self.resolve(flake)?.reference;
         let expression = format!(
             "(((builtins.getFlake {}).provable or {{ }}).takes or {{ }}).{} or {{ }}",
@@ -1250,13 +1259,15 @@ impl Nix for NixCli {
                 "flake-registry",
                 "",
                 "--expr",
-                &format!("({expression}).also or [ ]"),
+                &format!(
+                    "let takes = {expression}; in {{ also = takes.also or [ ]; crates = takes.crates or false; }}"
+                ),
             ]),
             &flake.display().to_string(),
         )?;
         serde_json::from_str(&json).map_err(|e| {
             format!(
-                "provable.takes.{input}.also of {} is not a list of words: {e}",
+                "provable.takes.{input} of {} is not `also`, a list of words, and `crates`, true or false: {e}",
                 flake.display()
             )
         })

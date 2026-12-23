@@ -56,7 +56,7 @@ answer it.
 
 | Section | What is not built |
 |---|---|
-| A change says what it is | A `declaration` claim is read and not judged. A fix's test inside a nested test module, or beside its code in a language other than Rust, is not run on the parent alone. A refused take is told to an input on the same machine only. Releases as points, with notes from claims. |
+| A change says what it is | A `declaration` claim is read and not judged. A fix's test inside a nested test module, or beside its code in a language other than Rust, is not run on the parent alone. A fix whose test runs only on another system than the one that admits is not seen to fail first. A refused take is told to an input on the same machine only. Releases as points, with notes from claims. |
 | Builds | The stamp for each deployment, and a lock for each: there is one lock for a commit and system. |
 | The gate | `provable admit --only-judge` moves the channel of a commit its branch does not have yet, where the two are to move together. A commit that another overtook while it was being proved is told that the channel stays, and not what to merge. A pass key cannot be let go while a pass it signed is in use: a gate refuses the pass, and the machine that made it does not sign it again. **When** a pass key has to be withdrawn. |
 | A target's channel | A gate whose channel offers only what is on its own machine is told to declare a key for the binary cache, which would hold nothing of it. A check's outputs are not pushed to a binary cache, so an offer of them installs only where the check ran. |
