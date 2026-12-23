@@ -2019,7 +2019,7 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
             // Without the repository here Git cannot say which commit came first; the channel
             // the deployment reads says which was admitted first.
             (Some(c), Some(w)) => match &w.repository {
-                Some(repository) => is_ancestor(repository, c, &w.commit)?,
+                Some(repository) => *c == w.commit || crate::git::is_after(Path::new(repository), c, &w.commit),
                 None => *c == w.commit || crate::offered::came_to(&folder(root, name)?, c, &w.commit)?,
             },
         };
@@ -2165,19 +2165,4 @@ pub fn confirm(root: &Path, name: &str, id: &str, by: &str) -> Result<(String, c
 pub fn revoke(root: &Path, name: &str, by: &str) -> Result<usize, String> {
     let (dir, wanted) = holding(root, name)?;
     crate::hold::revoke(&dir, &wanted, by)
-}
-
-/// Whether `commit` is `of` or an ancestor of it, in `repository`. A commit Git doesn't know
-/// (not yet fetched, or never) is not.
-fn is_ancestor(repository: &str, commit: &str, of: &str) -> Result<bool, String> {
-    if commit == of {
-        return Ok(true);
-    }
-    let status = crate::git::command()
-        .args(["-C", repository, "merge-base", "--is-ancestor", commit, of])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("git: {e}"))?;
-    Ok(status.success())
 }

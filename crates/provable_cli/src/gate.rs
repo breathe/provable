@@ -1250,22 +1250,20 @@ fn gate_of(
     if target.authorities {
         let lock_at = |revision: &str| -> Result<crate::authorities::Lock, String> {
             let path = crate::authorities::LOCK;
-            let listed = crate::red::git(&options.flake, &[], &["ls-tree", revision, "--", path])?;
+            let listed = crate::git::git(&options.flake, &["ls-tree", revision, "--", path])?;
             match listed.trim().is_empty() {
                 true => Ok(crate::authorities::Lock::default()),
                 false => crate::authorities::Lock::parse(
-                    crate::red::git(&options.flake, &[], &["show", &format!("{revision}:{path}")])?.as_bytes(),
+                    crate::git::given(&options.flake, &[], &["show", &format!("{revision}:{path}")])?.as_bytes(),
                 )
                 .map_err(|e| format!("{path} at {revision}: {e}")),
             }
         };
-        let parent = crate::red::git(
+        let parent = crate::git::git(
             &options.flake,
-            &[],
             &["rev-parse", "--verify", "--quiet", &format!("{commit}^")],
         )
-        .ok()
-        .map(|parent| parent.trim().to_owned());
+        .ok();
         let judged = lock_at(&commit).and_then(|at_commit| {
             let at_parent = match &parent {
                 Some(parent) => lock_at(parent)?,

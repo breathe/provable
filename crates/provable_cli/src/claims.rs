@@ -10,6 +10,7 @@
 //! `provable_judgement`. A span of commits (what a take brings) is read with the claims of
 //! each.
 
+use crate::git::git;
 use provable_judgement::{AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test};
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
@@ -646,25 +647,6 @@ fn only_pins_moved(diff: &str) -> bool {
     removed.sort();
     added.sort();
     !removed.is_empty() && removed == added
-}
-
-fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(format!(
-            "git {} ended with {}: {}",
-            arguments.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-    }
 }
 
 #[cfg(test)]

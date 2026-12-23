@@ -233,7 +233,7 @@ pub fn admit_onto(
     // without publishing (red reads that admission), red runs, and the gate then judges
     // again, with red, and publishes.
     let red_first = target.claims.is_some() && {
-        let message = crate::red::git(&options.flake, &[], &["log", "-1", "--format=%B", &head]).unwrap_or_default();
+        let message = crate::git::git(&options.flake, &["log", "-1", "--format=%B", &head]).unwrap_or_default();
         let claims = crate::claims::claims(&message);
         claims.changes.iter().any(|kind| kind == "fix") && !claims.tests.is_empty()
     };

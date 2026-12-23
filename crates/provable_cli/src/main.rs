@@ -688,13 +688,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
             continue;
         };
         if provable_cli::channel::signed_by(flake, &at, &[public]).unwrap_or(false) {
-            let when = provable_cli::git::command()
-                .arg("-C")
-                .arg(flake)
-                .args(["log", "-1", "--format=%cI", &at])
-                .output()
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .unwrap_or_default();
+            let when = provable_cli::git::git(flake, &["log", "-1", "--format=%cI", &at]).unwrap_or_default();
             uses.insert(
                 authority.clone(),
                 (when, format!("{} at {at}", provable_cli::channel::reference(&name))),
@@ -4160,14 +4154,9 @@ fn main() -> ExitCode {
                 eprintln!("provable show change: {what}");
                 ExitCode::from(2)
             };
-            let resolved = provable_cli::git::command()
-                .arg("-C")
-                .arg(&flake)
-                .args(["rev-parse", "--verify", "--quiet", &format!("{commit}^{{commit}}")])
-                .output();
-            let whole = match resolved {
-                Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                _ => return fail(format!("{commit:?} names no commit of {}", flake.display())),
+            let named = format!("{commit}^{{commit}}");
+            let Ok(whole) = provable_cli::git::git(&flake, &["rev-parse", "--verify", "--quiet", &named]) else {
+                return fail(format!("{commit:?} names no commit of {}", flake.display()));
             };
             let state = state.unwrap_or_else(|| flake.join(".provable"));
             let mut channels = provable_cli::change::published(&flake);
@@ -4201,18 +4190,12 @@ fn main() -> ExitCode {
             let deploy = provable_cli::deploy::default_root();
             // Who takes this repository, and by which keys, as the machine's file says: a
             // file that cannot be read is said and names none.
-            let remotes: Vec<String> = provable_cli::git::command()
-                .arg("-C")
-                .arg(&flake)
-                .args(["config", "--get-regexp", r"^remote\..*\.url$"])
-                .output()
-                .map(|output| {
-                    String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let remotes: Vec<String> =
+                provable_cli::git::git(&flake, &["config", "--get-regexp", r"^remote\..*\.url$"])
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+                    .collect();
             let declared = provable_cli::machine::file()
                 .and_then(|file| {
                     provable_cli::machine::read(&file)

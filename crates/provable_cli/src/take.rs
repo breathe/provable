@@ -26,6 +26,7 @@
 //! this command's, made for the run and removed after it.
 
 use crate::admit::Ended;
+use crate::git::{branch_has, git, is_after};
 use crate::nix::{Land, Nix, Turn};
 use provable_judgement::{Fetched, MayLand, NotTaken, Offer};
 use provable_records::{DirectoryStore, Name, Schema, Store};
@@ -484,26 +485,6 @@ pub enum Took {
     Tried(TakeRecord),
 }
 
-pub(crate) fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} in {} ended with {}: {}",
-            arguments.join(" "),
-            dir.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
 /// The Git source the lock file names for `input`, and the commit it is locked to.
 fn locked(lock: &str, input: &str) -> Result<(String, String), String> {
     let lock: serde_json::Value = serde_json::from_str(lock).map_err(|e| format!("flake.lock: {e}"))?;
@@ -662,7 +643,7 @@ pub fn stands_said(folder: &Path, stands: &Stands) -> String {
 /// The source commit `commit` stands for: itself, or, for a commit of a channel, the commit
 /// its record says was admitted. Fetched from `url` into `holding` when it is not there.
 fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, String> {
-    if git(holding, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
+    if !crate::git::has(holding, commit) {
         git(holding, &["fetch", "--quiet", url, commit])?;
     }
     match git(holding, &["show", &format!("{commit}:channel.json")]) {
@@ -724,17 +705,6 @@ fn end(state: &Path, input: &str) -> Result<(), String> {
     }
 }
 
-/// Whether `branch` of `remote` has `commit`, asked of the remote.
-fn on_branch(flake: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
-    git(flake, &["fetch", "--quiet", remote, branch])?;
-    let tip = git(flake, &["rev-parse", "FETCH_HEAD"])?;
-    // One the branch had would have come with it.
-    if git(flake, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
-        return Ok(false);
-    }
-    Ok(git(flake, &["merge-base", "--is-ancestor", commit, &tip]).is_ok())
-}
-
 /// Settle the take of the input that was cut short, if one was: record how it ended, by
 /// what the branch has now. The caller has the input's turn, so nobody is carrying it out.
 /// Settling is itself safe to cut short: what is recorded is not recorded again.
@@ -753,7 +723,7 @@ fn settle(options: &TakeOptions) -> Result<Option<TakeRecord>, String> {
             .made()
             .cloned()
             .ok_or(format!("{name} names no commit made"))?;
-        if on_branch(&options.flake, &options.remote, &record.branch, &made.made)? {
+        if branch_has(&options.flake, &options.remote, &record.branch, &made.made)? {
             record.said = format!(
                 "{} is at {}: the take was cut short before it said how it ended, and {} of {} has its commit, which \
                  only an admitted one is pushed to",
@@ -924,9 +894,7 @@ pub fn take(
         // (a cache of what a ref names, a remote that has not caught up). That is the same
         // look made too early, whatever the lock had, and holding the repository for it
         // would hold it until the publisher's channel next moved.
-        let before = |earlier: &str, later: &str| {
-            earlier != later && git(&holding, &["merge-base", "--is-ancestor", earlier, later]).is_ok()
-        };
+        let before = |earlier: &str, later: &str| earlier != later && is_after(&holding, earlier, later);
         match offer.judge_fetched(&got, before(&got, &commit) || before(&got, &channel_commit)) {
             Fetched::Admitted => {}
             Fetched::NotYet => {
@@ -1019,7 +987,7 @@ pub fn take(
             Ok(taken) => taken,
             // It may have failed after the branch moved.
             Err(why) => {
-                return match on_branch(flake, &options.remote, &options.branch, &moved) {
+                return match branch_has(flake, &options.remote, &options.branch, &moved) {
                     Ok(true) => Ok((
                         TakeEnded::Admitted {
                             commit: Made {

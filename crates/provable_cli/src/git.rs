@@ -1,6 +1,9 @@
 //! Git, as provable runs it.
 
-use std::process::Command;
+use std::ffi::OsStr;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 /// `git`, to be given a repository and what to do there. Every call of provable's starts
 /// here. It runs no program the repository names for itself: not its hooks, one of which may
@@ -10,4 +13,85 @@ pub fn command() -> Command {
     let mut command = Command::new("git");
     command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
     command
+}
+
+/// What Git prints when it does `arguments` in `repository`, without the space around it; the
+/// error is what it said.
+pub fn git(repository: &Path, arguments: &[&str]) -> Result<String, String> {
+    given(repository, &[], arguments).map(|said| said.trim().to_owned())
+}
+
+/// The same with `environment`, and every byte of what it prints.
+pub fn given(repository: &Path, environment: &[(&str, &OsStr)], arguments: &[&str]) -> Result<String, String> {
+    bytes(repository, environment, arguments).map(|said| String::from_utf8_lossy(&said).into_owned())
+}
+
+/// The same, where it need not be text.
+pub fn bytes(repository: &Path, environment: &[(&str, &OsStr)], arguments: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = command();
+    command
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .envs(environment.iter().copied())
+        .stdin(Stdio::null());
+    finish(&mut command, &arguments.join(" "), None)
+}
+
+/// What `command` prints, given `input` where its standard input is a pipe. `what` names it in
+/// the error.
+pub fn finish(command: &mut Command, what: &str, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let failed = |error: std::io::Error| format!("git {what}: {error}");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(failed)?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(input).map_err(failed)?;
+    }
+    let output = child.wait_with_output().map_err(failed)?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(format!(
+            "git {what} ended with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// Whether `new` is `old` or comes after it; none when Git cannot say, as of a commit that is
+/// not in `repository`.
+pub fn comes_after(repository: &Path, old: &str, new: &str) -> Option<bool> {
+    let mut command = command();
+    command.arg("-C").arg(repository);
+    command.args(["merge-base", "--is-ancestor", old, new]);
+    match command.stdin(Stdio::null()).output().ok()?.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `new` is known to be `old` or to come after it.
+pub fn is_after(repository: &Path, old: &str, new: &str) -> bool {
+    comes_after(repository, old, new) == Some(true)
+}
+
+/// Whether `repository` has the commit.
+pub fn has(repository: &Path, commit: &str) -> bool {
+    git(repository, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
+}
+
+/// Whether `branch` of `remote` has `commit`, asked of the remote. One with no such branch has
+/// not.
+pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
+    let reference = format!("refs/heads/{branch}");
+    let listed = git(repository, &["ls-remote", remote, &reference])?;
+    let Some(tip) = listed.split_whitespace().next() else {
+        return Ok(false);
+    };
+    if !has(repository, tip) {
+        git(repository, &["fetch", "--quiet", remote, &reference])?;
+    }
+    // One the branch had would have come with it.
+    Ok(is_after(repository, commit, tip))
 }

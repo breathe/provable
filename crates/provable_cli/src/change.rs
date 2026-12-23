@@ -13,6 +13,7 @@
 //! caller names it, and what it says is read as that machine's word.
 
 use crate::brought::{Brought, Fetched};
+use crate::git::{git, is_after};
 use provable_records::{DirectoryStore, Name};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -177,7 +178,7 @@ fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
         .flatten()
         .filter(|(of, _)| of == target)
     {
-        if git(repository, &["merge-base", "--is-ancestor", theirs, &furthest]).is_err() {
+        if !is_after(repository, theirs, &furthest) {
             furthest = theirs.clone();
         }
     }
@@ -200,26 +201,13 @@ fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> 
         .iter()
         .filter(|published| {
             published.channels.as_ref().is_ok_and(|channels| {
-                channels.iter().any(|(of, theirs)| {
-                    of == target && git(repository, &["merge-base", "--is-ancestor", &own, theirs]).is_err()
-                })
+                channels
+                    .iter()
+                    .any(|(of, theirs)| of == target && !is_after(repository, &own, theirs))
             })
         })
         .map(|published| published.remote.as_str())
         .collect()
-}
-
-fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .output()
-        .map_err(|error| format!("git: {error}"))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-    }
 }
 
 fn short(commit: &str) -> &str {
@@ -379,11 +367,7 @@ pub fn change(asked: &Asked) -> Change {
         .unwrap_or_default();
     // Whether Git says `one` is `other` or comes before it; none when it has not both, which
     // is no answer.
-    let before = |one: &str, other: &str| match git(asked.repository, &["merge-base", "--is-ancestor", one, other]) {
-        Ok(_) => Some(true),
-        Err(why) if why.is_empty() => Some(false),
-        Err(_) => None,
-    };
+    let before = |one: &str, other: &str| crate::git::comes_after(asked.repository, one, other);
     let named = order.contains(&commit);
     let passed_over = !named && order.first().is_some_and(|names| before(commit, names) == Some(true));
     // One passed over has its place all the same: whoever runs a commit named after it has
@@ -884,7 +868,7 @@ pub fn change(asked: &Asked) -> Change {
         .iter()
         .filter(|wants| beside(&order, commit, &wants.commit) == Beside::Elsewhere)
         .map(|wants| wants.commit.clone())
-        .filter(|theirs| git(asked.repository, &["cat-file", "-e", &format!("{theirs}^{{commit}}")]).is_err())
+        .filter(|theirs| !crate::git::has(asked.repository, theirs))
         .collect();
     let folders: Vec<PathBuf> = asked
         .cache

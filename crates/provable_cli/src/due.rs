@@ -124,14 +124,13 @@ fn started_on(state: &Path, check: &str, parent: &str) -> usize {
 /// Run `check` once on `parent`'s code: a checkout of it apart (`<state>/parent/checkout`,
 /// removed after), its pass there run again if it has one, so that it reads.
 fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -> Result<Report, String> {
-    use crate::red::git;
+    use crate::git::git;
     let repository = &options.flake;
     let checkout = options.state.join("parent").join("checkout");
     let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &[], &["worktree", "prune"]);
+    let _ = git(repository, &["worktree", "prune"]);
     git(
         repository,
-        &[],
         &[
             "worktree",
             "add",
@@ -157,7 +156,7 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
         },
     );
     let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &[], &["worktree", "prune"]);
+    let _ = git(repository, &["worktree", "prune"]);
     ran
 }
 

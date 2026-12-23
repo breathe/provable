@@ -13,6 +13,7 @@
 //! that holds just what `HEAD` does was asked for as the index and is that commit, and a
 //! snapshot named by its commit's id was asked for as a commit and is still a snapshot.
 
+use crate::git::given;
 use provable_steps::runs::{Asked, Kind, Subject};
 use std::path::{Path, PathBuf};
 
@@ -72,25 +73,10 @@ impl Drop for Copy {
     }
 }
 
-/// `git` in `dir`, with `index` as its index when given: what it printed, trimmed.
+/// Git in `dir`, with `index` as its index when given: what it printed, trimmed.
 fn git(dir: &Path, index: Option<&Path>, arguments: &[&str]) -> Result<String, String> {
-    let mut command = crate::git::command();
-    command.arg("-C").arg(dir).args(arguments);
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
-    let output = command
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} ended with {}: {}",
-            arguments.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    let index = index.map(|index| ("GIT_INDEX_FILE", index.as_os_str()));
+    given(dir, index.as_slice(), arguments).map(|said| said.trim().to_owned())
 }
 
 /// The files of the working tree that `subject` leaves out, since Git neither tracks nor
@@ -193,33 +179,21 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
     {
         return committed(head.clone(), asked).map(Some);
     }
-    let mut command = crate::git::command();
-    command
-        .arg("-C")
-        .arg(&top)
-        // Never signed, whatever the user's Git signs: the same tree on the same parent is
-        // the same commit, and nothing is asked of a key.
-        .args(["-c", "commit.gpgsign=false", "commit-tree", &tree, "-m", MESSAGE])
-        .envs([
-            ("GIT_AUTHOR_NAME", "provable"),
-            ("GIT_AUTHOR_EMAIL", EMAIL),
-            ("GIT_AUTHOR_DATE", "@0 +0000"),
-            ("GIT_COMMITTER_NAME", "provable"),
-            ("GIT_COMMITTER_EMAIL", EMAIL),
-            ("GIT_COMMITTER_DATE", "@0 +0000"),
-        ]);
+    let made_by: [(&str, &std::ffi::OsStr); 6] = [
+        ("GIT_AUTHOR_NAME", "provable".as_ref()),
+        ("GIT_AUTHOR_EMAIL", EMAIL.as_ref()),
+        ("GIT_AUTHOR_DATE", "@0 +0000".as_ref()),
+        ("GIT_COMMITTER_NAME", "provable".as_ref()),
+        ("GIT_COMMITTER_EMAIL", EMAIL.as_ref()),
+        ("GIT_COMMITTER_DATE", "@0 +0000".as_ref()),
+    ];
+    // Never signed, whatever the user's Git signs: the same tree on the same parent is the
+    // same commit, and nothing is asked of a key.
+    let mut words = vec!["-c", "commit.gpgsign=false", "commit-tree", &tree, "-m", MESSAGE];
     if let Some(head) = &head {
-        command.args(["-p", head]);
+        words.extend(["-p", head]);
     }
-    let output = command.output().map_err(|e| format!("git commit-tree: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git commit-tree ended with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let commit = given(&top, &made_by, &words)?.trim().to_owned();
     Ok(Some(Subject {
         asked,
         kind: Kind::Snapshot,

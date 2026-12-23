@@ -10,6 +10,7 @@
 //! written. That a commit is nowhere, and that a checkout could not be asked, are two
 //! answers.
 
+use crate::git::{git, has};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,25 +32,6 @@ pub enum Brought {
 /// changes asks each once.
 #[derive(Debug, Default)]
 pub struct Fetched(RefCell<BTreeMap<PathBuf, Result<(), String>>>);
-
-fn git(folder: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(folder)
-        .args(arguments)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("git: {error}"))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-    }
-}
-
-fn has(folder: &Path, commit: &str) -> bool {
-    git(folder, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
-}
 
 /// The commits a lock file names for the flake's own inputs. What an input of an input is
 /// locked to is that input's, and is not said to be brought by the flake.

@@ -24,6 +24,7 @@
 //! though each one was made.
 
 use crate::admit::Ended;
+use crate::git::{git, is_after};
 use crate::nix::Nix;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -152,26 +153,6 @@ impl Kept {
     }
 }
 
-fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} in {} ended with {}: {}",
-            arguments.join(" "),
-            dir.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
 /// The file's name for a branch: a branch may have a slash.
 fn kept_as(branch: &str) -> String {
     format!("{}.json", branch.replace('/', "%2F"))
@@ -222,14 +203,8 @@ pub fn look(
     // Every target is settled or asked at the first look of the commit that ends.
     let looked_at = kept.all || !kept.asked.is_empty();
     // The branch may have been moved to another line, where an earlier commit is not.
-    kept.before.retain(|before| {
-        !before.asked.is_empty()
-            && git(
-                &options.flake,
-                &["merge-base", "--is-ancestor", &before.commit, &commit],
-            )
-            .is_ok()
-    });
+    kept.before
+        .retain(|before| !before.asked.is_empty() && is_after(&options.flake, &before.commit, &commit));
     if kept.all && kept.before.is_empty() {
         return Ok(Looked::Settled { commit });
     }

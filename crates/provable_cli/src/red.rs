@@ -18,6 +18,7 @@
 
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
+use crate::git::given;
 use crate::nix::Nix;
 use provable_records::{DirectoryStore, Name, Schema};
 use serde::{Deserialize, Serialize};
@@ -100,12 +101,12 @@ pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
 /// nothing to observe (no fix, no test named, no parent).
 pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<RedRecord>, String> {
     let repository = &options.flake;
-    let message = git(repository, &[], &["log", "-1", "--format=%B", commit])?;
+    let message = given(repository, &[], &["log", "-1", "--format=%B", commit])?;
     let claims = crate::claims::claims(&message);
     if !claims.changes.iter().any(|kind| kind == "fix") || claims.tests.is_empty() {
         return Ok(None);
     }
-    let Ok(parent) = git(
+    let Ok(parent) = given(
         repository,
         &[],
         &["rev-parse", "--verify", "--quiet", &format!("{commit}^")],
@@ -225,7 +226,7 @@ fn observe(
         let mut pathspecs = vec!["diff", "--name-only", parent, commit, "--"];
         let globbed: Vec<String> = patterns.iter().map(|p| format!(":(glob){p}")).collect();
         pathspecs.extend(globbed.iter().map(String::as_str));
-        Ok(git(repository, &[], &pathspecs)?
+        Ok(given(repository, &[], &pathspecs)?
             .lines()
             .filter(|f| !f.is_empty())
             .map(str::to_owned)
@@ -247,15 +248,15 @@ fn observe(
         .filter(|file| !taken.contains(file))
     {
         let (Ok(before), Ok(after)) = (
-            git(repository, &[], &["show", &format!("{parent}:{file}")]),
-            git(repository, &[], &["show", &format!("{commit}:{file}")]),
+            given(repository, &[], &["show", &format!("{parent}:{file}")]),
+            given(repository, &[], &["show", &format!("{commit}:{file}")]),
         ) else {
             continue;
         };
         if let Some(text) = crate::inline_tests::splice(&before, &after) {
             let written = folder.join(format!("{run}.spliced"));
             fs::write(&written, text).map_err(|e| format!("{}: {e}", written.display()))?;
-            let blob = git(
+            let blob = given(
                 repository,
                 &[],
                 &["hash-object", "-w", "--", &written.display().to_string()],
@@ -286,32 +287,32 @@ fn observe(
     let index = folder.join(format!("{run}.index"));
     let with_index = [("GIT_INDEX_FILE", index.as_os_str())];
     let made = (|| -> Result<String, String> {
-        git(repository, &with_index, &["read-tree", parent])?;
+        given(repository, &with_index, &["read-tree", parent])?;
         for (file, blob) in &spliced {
-            let listed = git(repository, &[], &["ls-tree", parent, "--", file])?;
+            let listed = given(repository, &[], &["ls-tree", parent, "--", file])?;
             let mode = listed.split_whitespace().next().unwrap_or("100644").to_owned();
-            git(
+            given(
                 repository,
                 &with_index,
                 &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")],
             )?;
         }
         for file in &taken {
-            let listed = git(repository, &[], &["ls-tree", commit, "--", file])?;
+            let listed = given(repository, &[], &["ls-tree", commit, "--", file])?;
             match listed.split_whitespace().collect::<Vec<_>>()[..] {
                 [mode, _, blob, ..] => {
-                    git(
+                    given(
                         repository,
                         &with_index,
                         &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")],
                     )?;
                 }
                 _ => {
-                    git(repository, &with_index, &["update-index", "--force-remove", "--", file])?;
+                    given(repository, &with_index, &["update-index", "--force-remove", "--", file])?;
                 }
             }
         }
-        let tree = git(repository, &with_index, &["write-tree"])?.trim().to_owned();
+        let tree = given(repository, &with_index, &["write-tree"])?.trim().to_owned();
         let message = format!("provable red of {commit}: the parent's code with its tests");
         // provable's, whoever runs it (who may have no Git identity, as under a check's
         // confinement), at a fixed time: the same tree and parent make the same commit.
@@ -323,7 +324,7 @@ fn observe(
             ("GIT_COMMITTER_EMAIL", "red@provable.invalid".as_ref()),
             ("GIT_COMMITTER_DATE", "@0 +0000".as_ref()),
         ];
-        Ok(git(
+        Ok(given(
             repository,
             &made_by,
             &["commit-tree", &tree, "-p", parent, "-m", &message],
@@ -338,8 +339,8 @@ fn observe(
     // red run warms the next and they hold one slot between them.
     let checkout = options.state.join("red").join("checkout");
     let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &[], &["worktree", "prune"]);
-    git(
+    let _ = given(repository, &[], &["worktree", "prune"]);
+    given(
         repository,
         &[],
         &[
@@ -369,7 +370,7 @@ fn observe(
         },
     );
     let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &[], &["worktree", "prune"]);
+    let _ = given(repository, &[], &["worktree", "prune"]);
     let report = ran?;
     // How each named test ended, from the step's events.
     let events =
@@ -418,24 +419,4 @@ fn observe(
         said
     };
     Ok(record(Some(tree), taken, Some(report.run.clone()), results, said))
-}
-
-pub(crate) fn git(dir: &Path, environment: &[(&str, &std::ffi::OsStr)], arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .envs(environment.iter().copied())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(format!(
-            "git {} ended with {}: {}",
-            arguments.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-    }
 }

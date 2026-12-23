@@ -17,6 +17,7 @@
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
 use crate::channel::Channel;
+use crate::git::{git, has, is_after};
 use std::path::Path;
 
 /// The channel a deployment reads what it wants from.
@@ -54,25 +55,6 @@ pub struct Offered {
 const ACCEPTED: &str = "refs/provable/accepted";
 /// And of the one being read.
 const READING: &str = "refs/provable/reading";
-
-fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(dir)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} ended with {}: {}",
-            arguments.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
 
 /// Whether `wanted`, which the channel accepted into `dir` names, is `commit` or was admitted
 /// after it, as the channel's own commits say: they are the admitted commits in order. A
@@ -132,7 +114,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
         return Ok(None);
     };
     // A look that finds the channel where it was fetches nothing.
-    if git(&holding, &["cat-file", "-e", &format!("{at}^{{commit}}")]).is_err() {
+    if !has(&holding, &at) {
         git(&holding, &["fetch", "--quiet", url, &format!("+{reference}:{READING}")])?;
         if git(&holding, &["rev-parse", READING])? != at {
             return Err(format!("{reference} of {url} moved while it was being read"));
@@ -145,7 +127,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     // Forward only, as the gate moves it.
     let accepted = git(&holding, &["rev-parse", "--verify", "--quiet", ACCEPTED]).ok();
     if let Some(accepted) = accepted.as_deref().filter(|accepted| *accepted != at) {
-        if git(&holding, &["merge-base", "--is-ancestor", accepted, &at]).is_err() {
+        if !is_after(&holding, accepted, &at) {
             return Err(format!(
                 "{names}, which does not come after {accepted}, the commit last accepted; not deploying it (to \
                  accept it all the same, remove {})",

@@ -14,6 +14,7 @@
 //! channel names now and what it named before are held from garbage collection, and what it
 //! lets go is deleted from the store unless something else holds it.
 
+use crate::git::{has, is_after};
 use crate::nix::{Land, Nix, Turn};
 use crate::project::{self, OfProject};
 use crate::roots::{Released, digest, mark_used};
@@ -22,7 +23,6 @@ use provable_records::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -589,24 +589,9 @@ fn git_given(repository: &Path, arguments: &[&str], stdin: Stdio, input: Option<
         .env("GIT_AUTHOR_EMAIL", "provable@localhost")
         .env("GIT_COMMITTER_NAME", "provable")
         .env("GIT_COMMITTER_EMAIL", "provable@localhost")
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let said = || format!("git {}", arguments.join(" "));
-    let mut child = command.spawn().map_err(|e| format!("{}: {e}", said()))?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        stdin.write_all(input).map_err(|e| format!("{}: {e}", said()))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("{}: {e}", said()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{} ended with {}: {}",
-            said(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .stdin(stdin);
+    let said = crate::git::finish(&mut command, &arguments.join(" "), input)?;
+    Ok(String::from_utf8_lossy(&said).trim().to_owned())
 }
 
 /// The channel the ref of `target` names in the repository holding `flake`, with the ref's
@@ -718,19 +703,7 @@ fn cosigned_by(flake: &Path, target: &str, at: &str, keys: &[String]) -> Result<
 /// The file `file` of the commit `at`, byte for byte: a signature is over what the file
 /// hashes to, and [`git`] trims what it reads.
 fn bytes_at(repository: &Path, at: &str, file: &str) -> Result<Vec<u8>, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(repository)
-        .args(["show", &format!("{at}:{file}")])
-        .output()
-        .map_err(|e| format!("git show {at}:{file}: {e}"))?;
-    match output.status.success() {
-        true => Ok(output.stdout),
-        false => Err(format!(
-            "git show {at}:{file}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-    }
+    crate::git::bytes(repository, &[], &["show", &format!("{at}:{file}")])
 }
 
 /// Why the channel's commit `at` is not signed as `keys` pin it, or `None` when it is: by
@@ -797,11 +770,11 @@ fn to_land(flake: &Path, land: &crate::nix::Land, commit: &str) -> Result<bool, 
     let Some(tip) = listed.split_whitespace().next() else {
         return Ok(true);
     };
-    if git(flake, &["cat-file", "-e", &format!("{tip}^{{commit}}")], None).is_err() {
+    if !has(flake, tip) {
         git(flake, &["fetch", "--quiet", &land.remote, &reference], None)
             .map_err(|error| format!("{reference} of {} could not be read: {error}", land.remote))?;
     }
-    let after = |old: &str, new: &str| git(flake, &["merge-base", "--is-ancestor", old, new], None).is_ok();
+    let after = |old: &str, new: &str| is_after(flake, old, new);
     match (after(tip, commit), after(commit, tip)) {
         (true, already) => Ok(!already),
         // The branch has the commit and has gone on.
@@ -847,8 +820,8 @@ pub fn off_line(
     onto: Option<&crate::nix::Land>,
     commit: &str,
 ) -> Option<OffLine> {
-    let has = |commit: &str| git(flake, &["cat-file", "-e", &format!("{commit}^{{commit}}")], None).is_ok();
-    let after = |old: &str, new: &str| git(flake, &["merge-base", "--is-ancestor", old, new], None).is_ok();
+    let has = |commit: &str| has(flake, commit);
+    let after = |old: &str, new: &str| is_after(flake, old, new);
     if !has(commit) {
         return None;
     }
@@ -967,21 +940,8 @@ pub fn sign_commit(
     helper: &provable_trust::hardware::Helper,
     handle: &Path,
 ) -> Result<String, String> {
-    let output = crate::git::command()
-        .arg("-C")
-        .arg(repository)
-        .args(["cat-file", "commit", unsigned])
-        .output()
-        .map_err(|e| format!("git cat-file commit {unsigned}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git cat-file commit {unsigned} ended with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
     // What the signature is over: the commit exactly as it is without one.
-    let payload = output.stdout;
+    let payload = crate::git::bytes(repository, &[], &["cat-file", "commit", unsigned])?;
     let signature = helper.ssh_signature(handle, "git", &payload)?;
     let Some(headers) = payload.windows(2).position(|pair| pair == b"\n\n") else {
         return Err(format!(
@@ -1071,7 +1031,7 @@ fn catch_up(flake: &Path, remote: &str, reference: &str, keys: &[String]) {
     let ours = git(flake, &["rev-parse", "--verify", "--quiet", reference], None).ok();
     let ahead = match &ours {
         None => true,
-        Some(ours) => *ours != theirs && git(flake, &["merge-base", "--is-ancestor", ours, &theirs], None).is_ok(),
+        Some(ours) => *ours != theirs && is_after(flake, ours, &theirs),
     };
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
     if ahead && (pinned.is_empty() || signed_by(flake, &theirs, &pinned).unwrap_or(false)) {
@@ -1361,7 +1321,7 @@ pub fn withdraw(flake: &Path, target: &str, admitted: &str, remote: &str) -> Res
             let commit = name.split('.').next().unwrap_or_default();
             made.parse::<i64>()
                 .is_ok_and(|made| now - made > REQUEST_STANDS_SECONDS)
-                || git(flake, &["merge-base", "--is-ancestor", commit, admitted], None).is_ok()
+                || is_after(flake, commit, admitted)
         })
         .map(|(reference, _)| reference)
         .collect();
@@ -1693,12 +1653,7 @@ pub fn publish(
         Some(provable_judgement::Named {
             at,
             commit: &named.commit,
-            before: git(
-                flake,
-                &["merge-base", "--is-ancestor", &named.commit, &channel.commit],
-                None,
-            )
-            .is_ok(),
+            before: is_after(flake, &named.commit, &channel.commit),
             same: named.admits_as(channel),
             signed: signed && cosigned,
         })
@@ -2087,14 +2042,7 @@ pub fn publish_verified(repository: &Path, proved: &Proved, to: &Publication) ->
                 at: at.clone(),
             });
         }
-        if named.commit != commit
-            && git(
-                repository,
-                &["merge-base", "--is-ancestor", &named.commit, commit],
-                None,
-            )
-            .is_err()
-        {
+        if named.commit != commit && !is_after(repository, &named.commit, commit) {
             return Ok(VerifiedRef::NotAfter {
                 reference,
                 names: named.commit,

@@ -113,21 +113,7 @@ impl Proves {
     }
 
     fn git(&self, arguments: &[&str]) -> Result<String, String> {
-        let output = crate::git::command()
-            .arg("-C")
-            .arg(self.file("git"))
-            .args(arguments)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("git: {error}"))?;
-        match output.status.success() {
-            true => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
-            false => Err(format!(
-                "git {}: {}",
-                arguments.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-        }
+        crate::git::git(&self.file("git"), arguments)
     }
 
     /// The requests that stand where the channel is published.

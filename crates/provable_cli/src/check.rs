@@ -1021,7 +1021,7 @@ fn check_begun(
     let claimed: Vec<String> = match &source {
         Some(source) if !source.dirty => {
             let message =
-                crate::red::git(&flake_dir, &[], &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
+                crate::git::git(&flake_dir, &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
             let claims = crate::claims::claims(&message);
             // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.
