@@ -2225,14 +2225,6 @@ fn taken_at(repository: &Path, at: &str) -> Option<Took> {
 /// How many of a taken ref's newest commits are read.
 pub const TAKEN_READ: usize = 100;
 
-/// The takes said on `reference` in `repository`, newest first.
-pub fn taken_said(repository: &Path, reference: &str) -> Vec<Took> {
-    taken_commits(repository, reference)
-        .into_iter()
-        .map(|(_, took)| took)
-        .collect()
-}
-
 /// The takes said on `reference` in `repository`, newest first, each with the commit of
 /// the ref that says it: what a signature is checked of ([`signed_by`]).
 pub fn taken_commits(repository: &Path, reference: &str) -> Vec<(String, Took)> {

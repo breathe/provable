@@ -19,13 +19,12 @@
 //! `approvals/`, `confirmations/` and `revocations/`.
 
 use crate::deploy::Deployment;
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
 use provable_trust::algorithms::COSIGN;
 use provable_trust::hardware::{Helper, base64};
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The exit status a deploy command uses for "held": it will not act until this is approved.
@@ -257,19 +256,9 @@ fn short(public: &str) -> String {
 
 /// The records of one kind under the deployment's folder, oldest first, with their files.
 fn records<T: for<'de> Deserialize<'de> + Schema>(dir: &Path, kind: &str) -> Vec<(String, T)> {
-    let mut files: Vec<PathBuf> = match fs::read_dir(dir.join(kind)) {
-        Ok(entries) => entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect(),
-        Err(_) => vec![],
-    };
-    files.sort();
-    files
+    files::within(&dir.join(kind))
         .into_iter()
-        .filter_map(|file| {
-            let record = provable_records::decode(&fs::read(&file).ok()?).ok()?;
-            Some((file.file_name()?.to_string_lossy().into_owned(), record))
-        })
+        .filter_map(|file| Some((file.file_name()?.to_string_lossy().into_owned(), files::record(&file)?)))
         .collect()
 }
 

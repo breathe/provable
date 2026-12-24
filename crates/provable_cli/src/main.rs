@@ -1996,17 +1996,13 @@ fn prove_due(mut options: Options) -> Done {
 /// The target a change is read of when none is said: the one judged here, or published by a
 /// remote.
 fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -> Result<String, String> {
-    let judged = std::fs::read_dir(state.join("admissions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok());
+    let judged = provable_records::files::names(&state.join("admissions"));
     let published = channels
         .iter()
         .filter_map(|published| published.channels.as_ref().ok())
         .flatten()
         .map(|(target, _)| target.clone());
-    let mut targets: std::collections::BTreeSet<String> = judged.chain(published).collect();
+    let mut targets: std::collections::BTreeSet<String> = judged.into_iter().chain(published).collect();
     match targets.len() {
         0 | 1 => Ok(targets.pop_first().unwrap_or_else(|| "main".into())),
         _ => Err(format!(

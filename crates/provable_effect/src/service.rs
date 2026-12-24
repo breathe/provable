@@ -628,7 +628,7 @@ fn lock_path(label: &str) -> Result<PathBuf, String> {
 }
 
 fn read_holder(path: &Path) -> Option<Holder> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    provable_records::files::json(path)
 }
 
 /// Hold the lock of `label` until what is returned is dropped: two that restart one service

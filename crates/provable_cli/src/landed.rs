@@ -195,10 +195,7 @@ pub fn look(
     git(&options.flake, &["fetch", "--quiet", &options.remote, &options.branch])?;
     let commit = git(&options.flake, &["rev-parse", "FETCH_HEAD"])?;
     let file = folder.join(kept_as(&options.branch));
-    let mut kept = fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
-        .unwrap_or_default();
+    let mut kept: Kept = provable_records::files::json(&file).unwrap_or_default();
     kept = kept.moved_to(&commit);
     // Every target is settled or asked at the first look of the commit that ends.
     let looked_at = kept.all || !kept.asked.is_empty();

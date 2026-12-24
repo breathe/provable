@@ -934,9 +934,7 @@ pub fn key_turn(
             Err(fs::TryLockError::Error(error)) => return Err(error),
             Err(fs::TryLockError::WouldBlock) => {
                 if waited_for.is_none() {
-                    let holder = fs::read(&path)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    let holder = provable_records::files::json(&path);
                     waiting(holder.as_ref());
                     waited_for = Some(holder);
                 }

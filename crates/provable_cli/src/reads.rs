@@ -191,7 +191,7 @@ pub fn keep(state: &Path, check: &str, pass: &str, run: &str, seen: &Seen, basis
 
 /// What is kept of `check`'s reads; none when none is, or it is not this schema's.
 pub fn kept(state: &Path, check: &str) -> Option<Reads> {
-    let reads: Reads = serde_json::from_slice(&fs::read(file(state, check)).ok()?).ok()?;
+    let reads: Reads = provable_records::files::json(&file(state, check))?;
     (reads.schema == SCHEMA).then_some(reads)
 }
 

@@ -22,6 +22,7 @@
 //! running whatever its file says). They are the machine's state, not records.
 
 use crate::schedule::{Task, Wait, next};
+use provable_records::files;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -98,14 +99,11 @@ fn running(root: &Path, name: &str) -> bool {
 
 /// Every job the folder names that wants a turn or has one at `now`.
 pub fn wanted(root: &Path, now: u64) -> Vec<(Wanted, bool)> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return vec![];
-    };
-    entries
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
-        .filter_map(|entry| {
-            let wanted: Wanted = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+    files::within(root)
+        .into_iter()
+        .filter(|file| file.extension().is_some_and(|extension| extension == "json"))
+        .filter_map(|file| {
+            let wanted: Wanted = files::json(&file)?;
             let runs = running(root, &wanted.name);
             (runs || wanted.until >= now).then_some((wanted, runs))
         })
@@ -118,24 +116,15 @@ pub fn wanted(root: &Path, now: u64) -> Vec<(Wanted, bool)> {
 /// under the folder's `deciding` lock, which is also when a job takes its own lock, so
 /// none is removed between a job's being given its turn and its holding it.
 fn forget(root: &Path, now: u64) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
     // A job that only ever waited has a file and no lock; one that ended has a lock alone.
-    let names: BTreeSet<String> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".lock"))?;
-            Some(stem.to_owned())
-        })
+    let names: BTreeSet<String> = files::names(root)
+        .iter()
+        .filter_map(|name| name.strip_suffix(".json").or_else(|| name.strip_suffix(".lock")))
+        .map(str::to_owned)
         .collect();
     for name in names {
         let file = root.join(format!("{name}.json"));
-        let wants = fs::read(&file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Wanted>(&bytes).ok())
-            .is_some_and(|wanted| wanted.until >= now);
+        let wants = files::json::<Wanted>(&file).is_some_and(|wanted| wanted.until >= now);
         if wants || running(root, &name) {
             continue;
         }

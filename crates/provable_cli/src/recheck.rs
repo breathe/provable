@@ -13,7 +13,7 @@
 
 use crate::check::{Options, Report, Within, check_within};
 use crate::nix::Nix;
-use provable_judgement::{Recheck, Tally};
+use provable_judgement::Tally;
 use provable_observation::observer::Asked;
 use std::collections::BTreeMap;
 use std::fs;
@@ -118,21 +118,10 @@ pub struct Rechecked {
 /// from every recheck the state folder records.
 fn seen(state: &Path) -> BTreeMap<String, (usize, usize)> {
     let mut seen: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let Ok(keys) = fs::read_dir(state.join("rechecks")) else {
-        return seen;
-    };
-    for key in keys.flatten() {
-        let Ok(runs) = fs::read_dir(key.path()) else { continue };
-        for run in runs.flatten() {
-            let read = fs::read(run.path())
-                .ok()
-                .and_then(|bytes| provable_records::decode::<Recheck>(&bytes).ok());
-            if let Some(recheck) = read {
-                let counted = seen.entry(recheck.check).or_default();
-                counted.0 += 1;
-                counted.1 += usize::from(!recheck.agreed);
-            }
-        }
+    for recheck in provable_judgement::all_rechecks(state) {
+        let counted = seen.entry(recheck.check).or_default();
+        counted.0 += 1;
+        counted.1 += usize::from(!recheck.agreed);
     }
     seen
 }

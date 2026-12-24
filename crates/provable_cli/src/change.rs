@@ -15,10 +15,9 @@
 use crate::brought::{Brought, Fetched};
 use crate::git::{git, is_after, short};
 use crate::take::{Differed, differed_said};
-use provable_records::{DirectoryStore, Name};
+use provable_records::{DirectoryStore, Name, files};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "provable.change.v2";
@@ -234,23 +233,6 @@ fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> 
         .collect()
 }
 
-fn json(file: &Path) -> Option<serde_json::Value> {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-}
-
-fn sorted(folder: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
-    files
-}
-
 /// A move of a channel: its commit, when it was made, and the commit it names as admitted.
 type Move = (String, String, String);
 
@@ -373,9 +355,9 @@ pub fn change(asked: &Asked) -> Change {
         .map(|subject| subject.trim().to_owned())
         .filter(|subject| !subject.is_empty());
     let admissions: Vec<serde_json::Value> =
-        sorted(&asked.state.join("admissions").join(asked.target).join(asked.commit))
+        files::within(&asked.state.join("admissions").join(asked.target).join(asked.commit))
             .iter()
-            .filter_map(|file| json(file))
+            .filter_map(|file| files::json(file))
             .collect();
     let read = furthest(asked.repository, asked.target, asked.channels);
     let moves = moves(asked.repository, asked.target, &read);
@@ -637,9 +619,8 @@ impl<'a> Look<'a> {
         let mut taken = vec![];
         for folder in self.others() {
             let state = folder.join(".provable");
-            for input in sorted(&state.join("takes")) {
-                let input = input.file_name().and_then(|name| name.to_str());
-                taken.extend(input.and_then(|input| self.take_of(&folder, &state, input)));
+            for input in files::names(&state.join("takes")) {
+                taken.extend(self.take_of(&folder, &state, &input));
             }
         }
         taken

@@ -13,12 +13,12 @@
 //!
 //! Nothing is run and nothing is measured anew: this reads and adds up.
 
+use provable_records::files;
 use provable_steps::State;
 use provable_steps::output::Said;
 use provable_steps::runs::{self, Unread};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 /// How many of the newest runs are read when none is said.
@@ -102,24 +102,6 @@ impl Seen {
     }
 }
 
-fn names(folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    names
-}
-
-fn json(file: &Path) -> Option<serde_json::Value> {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-}
-
 /// What the records of `state` say of each check's key: its newest `runs` runs, and every
 /// run of a pass again it keeps.
 pub fn keys(state: &Path, runs: usize) -> Keys {
@@ -156,10 +138,9 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
             }
         }
     }
-    let rechecks = state.join("rechecks");
-    for key in names(&rechecks) {
-        for run in names(&rechecks.join(&key)) {
-            let Some(record) = json(&rechecks.join(&key).join(run)) else {
+    for key in files::within(&state.join("rechecks")) {
+        for run in files::within(&key) {
+            let Some(record) = files::json::<serde_json::Value>(&run) else {
                 continue;
             };
             let Some(check) = record["check"].as_str() else {

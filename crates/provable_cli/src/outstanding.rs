@@ -11,8 +11,8 @@ use crate::channel::{self, Standing};
 use crate::gate::{GateOptions, Judging, names, place_of, target_at};
 use crate::nix::{Nix, Target};
 use crate::shared::{Place, Shared};
+use provable_records::files;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
 /// How many commits back a check's last pass is looked for.
@@ -264,10 +264,8 @@ fn last_passed(
 fn here(state: &Path, target: &str, commit: &str) -> BTreeSet<(String, String)> {
     let mut met = BTreeSet::new();
     let folder = state.join("admissions").join(target).join(commit);
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let record: Option<serde_json::Value> = fs::read(entry.path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    for file in files::within(&folder) {
+        let record: Option<serde_json::Value> = files::json(&file);
         for requirement in record
             .iter()
             .flat_map(|record| record["requirements"].as_array())

@@ -12,6 +12,7 @@
 
 use crate::git::{git, short};
 use provable_judgement::{AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test};
+use provable_records::files;
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
@@ -394,17 +395,11 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
 
 /// The newest judgement recorded here of `commit`'s claims, of any schema version.
 pub fn newest(state: &Path, commit: &str) -> Option<Judgement> {
-    let mut files: Vec<_> = std::fs::read_dir(state.join("claims").join(commit))
-        .ok()?
-        .flatten()
-        .map(|f| f.path())
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
-    files
+    files::within(&state.join("claims").join(commit))
         .iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .rev()
-        .find_map(|file| serde_json::from_slice(&std::fs::read(file).ok()?).ok())
+        .find_map(|file| files::json(file))
 }
 
 /// Write `judgement` beside the commit's others (`claims/<commit>/<run>.json`).
@@ -448,17 +443,8 @@ pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Resu
 /// system's is still awaited.
 pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Vec<(String, String)> {
     let folder = state.join("admissions").join(target).join(commit);
-    let mut files: Vec<_> = std::fs::read_dir(&folder)
-        .map(|files| files.flatten().map(|f| f.path()).collect())
-        .unwrap_or_default();
-    files.sort();
-    let Some(record) = files
-        .iter()
-        .rev()
-        .find_map(|file| serde_json::from_slice::<serde_json::Value>(&std::fs::read(file).ok()?).ok())
-    else {
-        return vec![];
-    };
+    let newest = files::within(&folder).iter().rev().find_map(|file| files::json(file));
+    let Some(record) = newest else { return vec![] };
     let seen = seen(state, &record);
     seen.holders
         .into_iter()
@@ -470,10 +456,8 @@ pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Ve
 /// content.
 fn admission(state: &Path, target: &str, commit: &str) -> Option<(String, serde_json::Value)> {
     let folder = state.join("admissions").join(target).join(commit);
-    let mut files: Vec<_> = std::fs::read_dir(&folder).ok()?.flatten().map(|f| f.path()).collect();
-    files.sort();
-    files.iter().rev().find_map(|file| {
-        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    files::within(&folder).iter().rev().find_map(|file| {
+        let record: serde_json::Value = files::json(file)?;
         (record["admitted"] == true).then(|| {
             let name = file.strip_prefix(state).unwrap_or(file).display().to_string();
             (name, record)

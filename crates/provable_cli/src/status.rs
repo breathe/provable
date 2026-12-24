@@ -14,6 +14,7 @@
 //! - one level for each repository and one for all: `ok`, `attention` or `failing`.
 
 use crate::stderr::Wrote;
+use provable_records::files;
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
 use serde::Serialize;
@@ -878,10 +879,8 @@ fn targets(state: &Path) -> Vec<Target> {
                 .collect();
             commits.sort_by_key(|commit| std::cmp::Reverse(commit.0));
             commits.iter().take(20).find_map(|(_, folder)| {
-                let mut files: Vec<PathBuf> = fs::read_dir(folder).ok()?.flatten().map(|f| f.path()).collect();
-                files.sort();
-                files.iter().rev().find_map(|file| {
-                    let record: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+                files::within(folder).iter().rev().find_map(|file| {
+                    let record: serde_json::Value = files::json(file)?;
                     (record["admitted"] == true).then(|| Target {
                         target: name.clone(),
                         level: Level::Ok,
@@ -977,7 +976,7 @@ pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
 
 /// The last line of a deploy record's output that says anything.
 fn last_line(record: &Path) -> Option<String> {
-    let record: serde_json::Value = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+    let record: serde_json::Value = files::json(record)?;
     record["output_tail"]
         .as_array()?
         .iter()
@@ -1146,15 +1145,7 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord
 }
 
 fn takes(state: &Path) -> Vec<Take> {
-    let Ok(inputs) = fs::read_dir(state.join("takes")) else {
-        return vec![];
-    };
-    let mut inputs: Vec<String> = inputs
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    inputs.sort();
-    inputs
+    files::names(&state.join("takes"))
         .into_iter()
         .filter_map(|input| {
             let mut records = crate::take::takes(state, &input);

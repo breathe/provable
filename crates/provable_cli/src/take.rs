@@ -28,7 +28,7 @@
 use crate::git::{git, is_after, short};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer};
-use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_records::{DirectoryStore, Name, Schema, Store, files};
 use provable_steps::attempt::{self, Came, Has};
 use provable_steps::runs::RunRecord;
 use serde::{Deserialize, Serialize};
@@ -114,12 +114,9 @@ impl From<&(String, String, String)> for Differed {
 
 /// The steps recorded in a run's folder, each with its name, in the order they were declared.
 fn steps(run: &Path) -> Vec<(String, serde_json::Value)> {
-    let folder = fs::read_dir(run.join("steps")).into_iter().flatten().flatten();
-    let mut files: Vec<PathBuf> = folder.map(|file| file.path()).collect();
-    files.sort();
-    files
-        .into_iter()
-        .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file).ok()?).ok())
+    files::within(&run.join("steps"))
+        .iter()
+        .filter_map(|file| files::json::<serde_json::Value>(file))
         .filter_map(|record| Some((record["step"].as_str()?.to_owned(), record)))
         .collect()
 }
@@ -132,9 +129,7 @@ fn passed(record: &serde_json::Value) -> bool {
 /// pass in it.
 fn checked(state: &Path, runs: &[String]) -> (Option<String>, Vec<String>) {
     let of_checks = |run: &&String| {
-        fs::read(state.join("runs").join(run).join("run.json"))
-            .ok()
-            .and_then(|bytes| provable_records::decode::<RunRecord>(&bytes).ok())
+        files::record::<RunRecord>(&state.join("runs").join(run).join("run.json"))
             .is_some_and(|record| record.command != "build")
     };
     let Some(run) = runs.iter().find(of_checks) else {
@@ -153,14 +148,7 @@ fn checked(state: &Path, runs: &[String]) -> (Option<String>, Vec<String>) {
 /// reused) there and not in `run`, or the other way. A step with none there is not said.
 pub fn differed(state: &Path, run: &str, at: &str) -> Vec<Differed> {
     let runs = state.join("runs");
-    let mut others: Vec<String> = fs::read_dir(&runs)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name != run)
-        .collect();
-    others.sort();
+    let others: Vec<String> = files::names(&runs).into_iter().filter(|name| name != run).collect();
     let mut differed = vec![];
     for (check, after) in steps(&runs.join(run)) {
         if after["state"] == "NotStarted" {
@@ -464,21 +452,12 @@ pub fn tell_input(cache: &Path, consumer: &Path, target: &str, record: &TakeReco
 /// state folder is `state` was told of them.
 pub fn taken_by(state: &Path, target: &str, commit: &str) -> Vec<TakenBy> {
     let folder = state.join("taken_by").join(target).join(commit);
-    let mut files: Vec<PathBuf> = fs::read_dir(&folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
     let mut newest: std::collections::BTreeMap<String, TakenBy> = Default::default();
-    for file in files {
-        if let Some(told) = fs::read(&file)
-            .ok()
-            .and_then(|bytes| provable_records::decode::<TakenBy>(&bytes).ok())
-        {
-            newest.insert(told.consumer.clone(), told);
-        }
+    for told in files::within(&folder)
+        .iter()
+        .filter_map(|file| files::record::<TakenBy>(file))
+    {
+        newest.insert(told.consumer.clone(), told);
     }
     newest.into_values().collect()
 }

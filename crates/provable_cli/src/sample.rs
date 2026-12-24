@@ -8,7 +8,7 @@
 //! records itself (`samples/<run>/<check>/<at>.json`), so what a reader saw, and when, can
 //! be judged later from records alone.
 
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::runs::{self, Run, RunBeginning, RunRecord, RunStopped, alive};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -184,11 +184,7 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
         let Ok(located) = locate(state, check, Some(&run.id)) else {
             continue;
         };
-        let Some(record) = located
-            .step
-            .as_deref()
-            .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
-        else {
+        let Some(record) = located.step.as_deref().and_then(files::json::<Value>) else {
             continue;
         };
         // Only a run whose command ran and passed says what is normal: a reused step ran
@@ -606,7 +602,7 @@ fn nothing_yet(state: &Path, check: &str) -> String {
 
 /// The state a step record ended in.
 fn step_state(step: &Path) -> Option<String> {
-    let record: Value = serde_json::from_slice(&fs::read(step).ok()?).ok()?;
+    let record: Value = files::json(step)?;
     record.get("state")?.as_str().map(str::to_owned)
 }
 
@@ -682,7 +678,7 @@ fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
     let ended = there
         .as_ref()
         .and_then(|there| there.step.as_deref())
-        .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        .and_then(files::json::<Value>)
         .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
     let events = there.as_ref().and_then(|there| read(there).ok()).map(|read| {
         read.events
@@ -903,14 +899,11 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         true => history(&asked.state, &asked.check, &first.run),
         false => History::default(),
     };
-    let earlier = fs::read_dir(asked.state.join("samples").join(&first.run).join(&asked.check))
-        .map(|entries| {
-            entries
-                .filter_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.ok()?.path()).ok()?).ok())
-                .filter(|sample| sample["woke"] == "silence")
-                .count() as u32
-        })
-        .unwrap_or(0);
+    let earlier = files::within(&asked.state.join("samples").join(&first.run).join(&asked.check))
+        .iter()
+        .filter_map(|sample| files::json::<Value>(sample))
+        .filter(|sample| sample["woke"] == "silence")
+        .count() as u32;
     let policy = waits.then(|| thresholds(&normal, earlier).from);
     let mut wake: Option<Wake> = None;
     let (located, found, woke) = loop {
@@ -987,18 +980,14 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
     let stands = reused(&found.events);
     // When the step ended, from its record: a step that ended long before the read is an
     // earlier run's, which a reader waiting for a run of its own must not take for it.
-    let ended_at = located
-        .step
-        .as_deref()
-        .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+    let step: Option<Value> = located.step.as_deref().and_then(files::json);
+    let ended_at = step
+        .as_ref()
         .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
     // What its processes used of the machine: all of it once the step is over, from its
     // record, and so far while its command runs.
     let usage = match &found.step_state {
-        Some(_) => located
-            .step
-            .as_deref()
-            .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        Some(_) => step
             .map(|mut record| record["output"]["usage"].take())
             .filter(|usage| !usage.is_null()),
         None => crate::usage::newest(&run.folder, &asked.check).and_then(|reading| serde_json::to_value(reading).ok()),
@@ -1754,18 +1743,10 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             "samples": taken,
         }));
     }
-    let mut samples: Vec<(String, Value)> = fs::read_dir(&folder)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok())
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().ok()?;
-                    let value: Value = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
-                    Some((name, value))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut samples: Vec<(String, Value)> = files::names(&folder)
+        .into_iter()
+        .filter_map(|name| Some((name.clone(), files::json(&folder.join(name))?)))
+        .collect();
     samples.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
 
     // What any reader asked for: events of the kinds its selector names, or all.
@@ -1811,7 +1792,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     let ended = located
         .step
         .as_deref()
-        .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        .and_then(files::json::<Value>)
         .and_then(|record| record["ended"].as_str().and_then(millis));
     let wakes: Vec<Value> = samples
         .iter()

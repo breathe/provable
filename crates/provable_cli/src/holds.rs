@@ -20,6 +20,7 @@
 //! written: one entry for each path the cache holds, dropped when the path is deleted.
 
 use crate::objects::Objects;
+use provable_records::files;
 use provable_trust::Acquired;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,13 +146,7 @@ impl HoldsSaid {
 
 /// The newest record of saying what the channel of `target` holds for `commit`.
 pub fn newest(state: &Path, target: &str, commit: &str) -> Option<HoldsSaid> {
-    let mut files: Vec<PathBuf> = fs::read_dir(state.join("holds").join(target).join(commit))
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
-    provable_records::decode(&fs::read(files.last()?).ok()?).ok()
+    files::record(files::within(&state.join("holds").join(target).join(commit)).last()?)
 }
 
 /// What a collection knows of one record (`<hash>.narinfo`).
@@ -258,10 +253,7 @@ pub fn folder(cache: &Path, url: &str) -> PathBuf {
 }
 
 fn read_memo(folder: &Path) -> Memo {
-    fs::read(folder.join("narinfos.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    files::json(&folder.join("narinfos.json")).unwrap_or_default()
 }
 
 fn at(text: &str) -> Option<SystemTime> {

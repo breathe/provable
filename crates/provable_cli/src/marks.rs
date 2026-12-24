@@ -15,7 +15,7 @@
 //! another form, is not seen. Nothing here refuses or stops anything: a finding is
 //! recorded, and what is done about one is for whoever reads it.
 
-use provable_records::{DirectoryStore, Name, Schema, hash};
+use provable_records::{DirectoryStore, Name, Schema, files, hash};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read as _;
@@ -259,10 +259,9 @@ pub fn plant(root: &Path, file: &Path, planted: Option<&str>) -> Result<Marker, 
 
 /// Every marker written down in `root`, the oldest first.
 pub fn registered(root: &Path) -> Vec<Marker> {
-    let mut markers: Vec<Marker> = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| provable_records::decode(&fs::read(entry.ok()?.path()).ok()?).ok())
+    let mut markers: Vec<Marker> = files::within(root)
+        .iter()
+        .filter_map(|file| files::record(file))
         .collect();
     markers.sort_by(|a: &Marker, b: &Marker| (&a.at, &a.marker).cmp(&(&b.at, &b.marker)));
     markers
@@ -272,7 +271,7 @@ pub fn registered(root: &Path) -> Vec<Marker> {
 /// marker planted elsewhere, or by something that wrote nothing down.
 pub fn planted(root: &Path, marker: &str) -> Option<String> {
     let name = Name::new(format!("{marker}.json")).ok()?;
-    let record: Marker = provable_records::decode(&fs::read(root.join(name.to_string())).ok()?).ok()?;
+    let record: Marker = files::record(&root.join(name.to_string()))?;
     Some(record.planted)
 }
 

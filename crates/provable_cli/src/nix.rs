@@ -405,22 +405,21 @@ pub struct Substituted {
     pub from: String,
 }
 
-/// Nix's `--log-format internal-json` on standard error: the builds (activity 105, fields
-/// [drv, machine, …]) and substitutions (activity 108, fields [path, store]) it started, and
-/// the messages, which are the error when it fails.
-pub fn parse_build_log(stderr: &str) -> (BuildLog, Vec<String>) {
-    let mut log = BuildLog::default();
-    let mut messages = vec![];
-    for line in stderr.lines() {
+impl BuildLog {
+    /// Take in one line of Nix's `--log-format internal-json`: the builds (activity 105,
+    /// fields [drv, machine, …]) and substitutions (activity 108, fields [path, store]) it
+    /// started, and into `messages` what is the error when it fails. What the line says of
+    /// the build is given back.
+    pub fn take_in(&mut self, line: &str, messages: &mut Vec<String>) -> Option<Building> {
         let (said, message) = build_line(line);
-        match said {
-            Some(Building::Built(built)) => log.built.push(built),
-            Some(Building::Substituted(substituted)) => log.substituted.push(substituted),
+        match &said {
+            Some(Building::Built(built)) => self.built.push(built.clone()),
+            Some(Building::Substituted(substituted)) => self.substituted.push(substituted.clone()),
             Some(Building::Line(_)) | None => {}
         }
         messages.extend(message);
+        said
     }
-    (log, messages)
 }
 
 /// What Nix says while it builds, as it says it.
@@ -1669,16 +1668,10 @@ impl Nix for NixCli {
         let mut lines = std::io::BufReader::new(child.stderr.take().expect("standard error is piped"));
         let mut line = vec![];
         while lines.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
-            let (told, message) = build_line(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
-            match &told {
-                Some(Building::Built(built)) => log.built.push(built.clone()),
-                Some(Building::Substituted(substituted)) => log.substituted.push(substituted.clone()),
-                Some(Building::Line(_)) | None => {}
-            }
-            if let Some(told) = told {
+            let line_said = String::from_utf8_lossy(&line);
+            if let Some(told) = log.take_in(line_said.trim_end_matches(['\n', '\r']), &mut messages) {
                 said(told);
             }
-            messages.extend(message);
             line.clear();
         }
         let status = child.wait().map_err(|e| format!("{shown}: {e}"))?;

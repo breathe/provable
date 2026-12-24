@@ -5,12 +5,11 @@
 //! runs since a pass come to is `standing`'s to say ([`since`]).
 
 use crate::{Since, since};
-use provable_records::{Name, Schema, Store};
+use provable_records::{Name, Schema, Store, files};
 use provable_steps::output::Said;
 use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::fs;
 use std::path::Path;
 
 /// How many passes were run again, and how many of those runs failed under the pass's key.
@@ -178,24 +177,20 @@ pub fn rechecked(store: &dyn Store, run: &str, record: &mut StepRecord, now: &mu
     Ok(())
 }
 
+/// Every recheck recorded in the state folder.
+pub fn all_rechecks(state: &Path) -> impl Iterator<Item = Recheck> {
+    let keys = files::within(&state.join("rechecks")).into_iter();
+    keys.flat_map(|key| files::within(&key))
+        .filter_map(|run| files::record(&run))
+}
+
 /// Every recheck recorded in the state folder, counted.
 pub fn tally(state: &Path) -> Tally {
     let mut all = Tally::default();
-    let Ok(keys) = fs::read_dir(state.join("rechecks")) else {
-        return all;
-    };
-    for key in keys.flatten() {
-        let Ok(runs) = fs::read_dir(key.path()) else { continue };
-        for run in runs.flatten() {
-            let read = fs::read(run.path())
-                .ok()
-                .and_then(|bytes| provable_records::decode::<Recheck>(&bytes).ok());
-            if let Some(recheck) = read {
-                all.rechecked += 1;
-                all.contradicted += usize::from(!recheck.agreed);
-                all.outputs_differed += usize::from(recheck.outputs_agreed == Some(false));
-            }
-        }
+    for recheck in all_rechecks(state) {
+        all.rechecked += 1;
+        all.contradicted += usize::from(!recheck.agreed);
+        all.outputs_differed += usize::from(recheck.outputs_agreed == Some(false));
     }
     all
 }

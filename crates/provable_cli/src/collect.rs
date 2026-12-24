@@ -14,6 +14,7 @@
 //! that vanished can be said to have been collected, when and why.
 
 use crate::nix::Nix;
+use provable_records::files;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -102,16 +103,11 @@ fn folder(cache: &Path) -> PathBuf {
 
 /// The newest collection recorded under `cache`.
 pub fn last(cache: &Path) -> Option<Collection> {
-    let mut names: Vec<String> = fs::read_dir(folder(cache))
-        .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.ends_with(".json"))
-        .collect();
-    names.sort();
-    names
+    files::within(&folder(cache))
         .iter()
+        .filter(|file| file.extension().is_some_and(|e| e == "json"))
         .rev()
-        .find_map(|name| serde_json::from_slice(&fs::read(folder(cache).join(name)).ok()?).ok())
+        .find_map(|file| files::json(file))
 }
 
 /// Whether a collection is due under `cache`, from the newest collection and the release
@@ -343,9 +339,7 @@ pub fn outside_collectors(root: &Path) -> Vec<String> {
     .any(|file| root.join(file).exists());
     if determinate {
         let config = root.join("etc/determinate/config.json");
-        let strategy = fs::read(&config)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        let strategy = files::json::<serde_json::Value>(&config)
             .and_then(|config| config["garbageCollector"]["strategy"].as_str().map(str::to_owned));
         if strategy.as_deref() != Some("disabled") {
             found.push(format!(

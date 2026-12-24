@@ -10,6 +10,7 @@
 //! [`decode`] checks before it reads anything else.
 
 mod directory;
+pub mod files;
 mod hash;
 mod name;
 

@@ -997,7 +997,7 @@ impl Schema for AttemptStep {
 impl AttemptStep {
     /// What the step `ended`, of a deployment's own runs, recorded.
     pub(crate) fn read(ended: &runs::Step) -> Option<AttemptStep> {
-        provable_records::decode(&fs::read(&ended.path).ok()?).ok()
+        provable_records::files::record(&ended.path)
     }
 }
 
@@ -1291,12 +1291,10 @@ fn call(
         output.push_str(&format!("{command}: could not start: {e}\n"));
     }
     let (places, places_cut) = match fs::metadata(&report) {
-        Ok(m) if m.len() <= PLACES_BYTES => {
-            match fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
-                Some(value) => (Some(value), false),
-                None => (None, true),
-            }
-        }
+        Ok(m) if m.len() <= PLACES_BYTES => match provable_records::files::json(&report) {
+            Some(value) => (Some(value), false),
+            None => (None, true),
+        },
         Ok(_) => (None, true),
         Err(_) => (None, false),
     };

@@ -13,7 +13,7 @@
 //! command once, without a shell, recording how it ended. Every record is create-only. What
 //! may ask is whoever may reach its socket; asking authorizes nothing.
 
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_records::{DirectoryStore, Name, Schema, files};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -323,17 +323,10 @@ pub fn decide(config: &Config, state: &Path, request: &Request, now: u64) -> Dec
 
 /// The records of one kind in `state`, oldest first, with their names.
 fn records<T: for<'de> Deserialize<'de> + Schema>(state: &Path, kind: &str) -> Vec<(String, T)> {
-    let mut files: Vec<PathBuf> = fs::read_dir(state.join(kind))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    files.sort();
-    files
+    files::within(&state.join(kind))
         .into_iter()
         .filter_map(|file| {
-            let record = provable_records::decode::<T>(&fs::read(&file).ok()?).ok()?;
+            let record = files::record(&file)?;
             Some((format!("{kind}/{}", file.file_name()?.to_string_lossy()), record))
         })
         .collect()
@@ -412,11 +405,11 @@ impl Service {
         if !is_id(id) {
             return None;
         }
-        provable_records::decode(&fs::read(self.state.join("requests").join(format!("{id}.json"))).ok()?).ok()
+        files::record(&self.state.join("requests").join(format!("{id}.json")))
     }
 
     fn ran(&self, id: &str) -> Option<Ran> {
-        provable_records::decode(&fs::read(self.state.join("runs").join(format!("{id}.json"))).ok()?).ok()
+        files::record(&self.state.join("runs").join(format!("{id}.json")))
     }
 
     /// Decide `request` now, and when it is authorized, run it here and answer how it
@@ -765,9 +758,7 @@ fn seen_file(cache: &Path, host: &str) -> Option<PathBuf> {
 pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result<bool, String> {
     let file = seen_file(cache, host).ok_or_else(|| format!("{host:?} cannot name a file"))?;
     let io = |error: std::io::Error| format!("{}: {error}", file.display());
-    let before = fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok());
+    let before: Option<Seen> = files::json(&file);
     if before
         .as_ref()
         .map_or(requests.is_empty(), |seen| seen.requests == requests)
@@ -789,10 +780,7 @@ pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result
 /// Take the request `id` out of what was left for `host`: it was approved from here.
 /// Whether it was there.
 pub fn forget_pending(cache: &Path, host: &str, id: &str) -> bool {
-    if let Some(mut seen) = seen_file(cache, host)
-        .and_then(|file| fs::read(file).ok())
-        .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok())
-    {
+    if let Some(mut seen) = seen_file(cache, host).and_then(|file| files::json::<Seen>(&file)) {
         seen.requests.retain(|request| request.id != id);
         return publish_pending(cache, host, &seen.requests).unwrap_or(false);
     }
@@ -802,17 +790,10 @@ pub fn forget_pending(cache: &Path, host: &str, id: &str) -> bool {
 /// The requests left under `cache` that have not ended at `now` (seconds since 1970), each
 /// with the machine it waits on, by machine and then by when it was asked.
 pub fn pending_seen(cache: &Path, now: u64) -> Vec<(String, Request)> {
-    let mut files: Vec<PathBuf> = fs::read_dir(cache.join("root").join("pending"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
+    files::within(&cache.join("root").join("pending"))
+        .iter()
         .filter(|path| path.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
-    files
-        .into_iter()
-        .filter_map(|file| serde_json::from_slice::<Seen>(&fs::read(file).ok()?).ok())
+        .filter_map(|file| files::json::<Seen>(file))
         .flat_map(|seen| {
             let host = seen.host;
             let mut requests = seen.requests;

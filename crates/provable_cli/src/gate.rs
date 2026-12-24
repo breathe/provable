@@ -22,7 +22,7 @@ use provable_judgement::{
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
     judge_claims, judge_lock, judge_missing, judge_pass, pass_name,
 };
-use provable_records::Name;
+use provable_records::{Name, files};
 use provable_steps::{State, runs, timestamp};
 use provable_trust::algorithms::{Surface, migration};
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,11 +241,9 @@ fn refused_here(state: &Path, target: &str, commit: &str, answer: &crate::shared
             .any(|entry| entry["system"] == answer.system.as_str() && entry[key] == value)
     };
     !answer.unmet.is_empty()
-        && fs::read_dir(state.join("admissions").join(target).join(commit))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|record| serde_json::from_slice::<serde_json::Value>(&fs::read(record.path()).ok()?).ok())
+        && files::within(&state.join("admissions").join(target).join(commit))
+            .iter()
+            .filter_map(|record| files::json::<serde_json::Value>(record))
             .any(|admission| any(&admission, "waited", "said", &said) && any(&admission, "refusals", "at", &answer.at))
 }
 

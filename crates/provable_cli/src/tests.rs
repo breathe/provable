@@ -6261,7 +6261,10 @@ fn nix_build_logs_name_the_machine_that_built() {
         r#"@nix {"action":"msg","level":3,"msg":"chatter"}"#,
         "\nwarning: plain text\n"
     );
-    let (log, messages) = crate::nix::parse_build_log(stderr);
+    let (mut log, mut messages) = (crate::nix::BuildLog::default(), vec![]);
+    for line in stderr.lines() {
+        log.take_in(line, &mut messages);
+    }
     assert_eq!(
         log.built,
         [
@@ -14227,7 +14230,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     // channel is published: on its taken ref, one commit a take, in commits and the names
     // of its checks. Whoever can read that repository reads it from there, wherever the
     // take ran.
-    use crate::channel::{Took, publish_taken, taken_reference, taken_said};
+    use crate::channel::{Took, publish_taken, taken_commits, taken_reference};
     let elsewhere = tempfile::tempdir().unwrap();
     let taker = elsewhere.path().join("consumer");
     fs::create_dir(&taker).unwrap();
@@ -14256,8 +14259,8 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         said_once.at
     );
     assert_eq!(
-        taken_said(&taker, &taken_reference("tool")),
-        std::slice::from_ref(&held)
+        taken_commits(&taker, &taken_reference("tool")),
+        [(said_once.at.clone(), held.clone())]
     );
     // What is published is the record and nothing else of the repository's.
     assert_eq!(

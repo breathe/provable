@@ -35,7 +35,7 @@ use provable_judgement::{
     Consumed, Item, KeyInputs, Pass, Source, Tally, find_pass, read_manifest, rechecked, record_manifest, seen_since,
     tally,
 };
-use provable_records::{Name, Store};
+use provable_records::{Name, Store, files};
 use provable_steps::output::Phase;
 use provable_steps::{Cause, State, StepRecord, runs, timestamp};
 use serde::Serialize;
@@ -315,9 +315,7 @@ fn observed_reads(
     let Some(key) = record.key.clone() else { return };
     let pass = format!("passes/{key}.json");
     // The inputs' files, from the manifest the pass names: only a pass is compared with.
-    let files: Option<BTreeSet<String>> = fs::read(store.root().join(&pass))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let files: Option<BTreeSet<String>> = files::json::<serde_json::Value>(&store.root().join(&pass))
         .and_then(|pass| pass["inputs_manifest"].as_str().map(str::to_owned))
         .and_then(|manifest| read_manifest(store, &manifest).ok())
         .map(|manifest| {

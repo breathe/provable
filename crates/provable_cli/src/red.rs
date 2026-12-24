@@ -20,7 +20,7 @@ use crate::cache::CacheConfig;
 use crate::check::{Options, check};
 use crate::git::given;
 use crate::nix::Nix;
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_records::{DirectoryStore, Name, Schema, files};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -81,16 +81,12 @@ pub struct RedOptions {
 
 /// The newest red record of `commit` in `state`.
 pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
-    let folder = state.join("red").join(commit);
-    let mut files: Vec<PathBuf> = fs::read_dir(&folder)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
     let store = DirectoryStore::new(state);
-    files.iter().rev().find_map(|file| {
+    let files = files::within(&state.join("red").join(commit));
+    let records = files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "json"));
+    records.rev().find_map(|file| {
         let name = Name::new(file.strip_prefix(state).ok()?.to_string_lossy().into_owned()).ok()?;
         provable_records::read::<RedRecord>(&store, &name).ok()?
     })
