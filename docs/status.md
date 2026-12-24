@@ -31,7 +31,7 @@ answer it.
 | Section | What is not built |
 |---|---|
 | Steps and resources | Putting a check on an interval makes it an observation even if it reads only fixed inputs. A step's record names no resource. A check that observes the world leaves a pass like a computation and cannot say how long the reading counts. Nothing makes a service's earlier health check stale when a switch starts. |
-| One task model for CI and production | An input cannot be given when a check is asked for: each is named by the commit. No record joins a request to all its attempts. |
+| One task model for CI and production | An input cannot be given when a check is asked for: each is named by the commit. A trial of 2026-12-24 gave one, with nothing new declared: a check that scores a recording was given the recording as a folder, on a machine that could not have made it. Its key was that of the same bytes made by the check it consumes, its report was the same to the byte as the one made where the recording was, and the same bytes from another folder were reused. To build: the option. A run given something is no run of what the commit names, and each reader that asks how a check last ended (the status, the order of a run, what a take differed in) has to know it from one. Its record names a folder, and not who made what is in it. A check that consumes another is declared only where that one can be, though it is given what it would have made. No record joins a request to all its attempts. |
 | Transactions | A configuration's restart of an agent outside the declared services leaves no transaction. If interrupted it waits until the next time the configuration is put in place. |
 | Observable tasks | A task cannot declare what must hold throughout a run. There is no judgement of progress over an interval that accounts for gaps in what was seen. |
 | The rules | A check that needs a run made since a given time can say only how often it runs of itself. Nothing enforces rule 5. A shared result does not say how long its evidence will remain available if its machine goes away (rule 6). |
@@ -107,7 +107,6 @@ that removes it saying why.
 
 | Question | What would answer it |
 |---|---|
-| Is a check that can be given an input when it is asked for all that a task is? If so nothing new is declared. | One admitted scorer, run on a transcript made elsewhere and in no commit, on a machine without the model that made it. Whether its records say which scorer and which bytes made the report, and whether the same bytes given again are reused |
 | When does a service need its own rule for choosing what runs next? | Run short requests beside a long check on one graphics processor. Compare the waits with and without grouping requests, under the same limit. |
 | How much evidence can a busy service keep for each request? | Measure the bytes kept per request and the time spent recording them. After the inputs have gone, try to explain one failed request from the records alone. |
 | How is a channel started again, by a recorded, signed step? Now it is by removing the state of whoever took it. | The next channel that has to be, done by hand and written down |
