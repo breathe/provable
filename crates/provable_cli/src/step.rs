@@ -15,9 +15,9 @@ use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, exp
 use crate::said::{self, cut};
 use provable_effect::service::{self, Borrowed, Holder};
 use provable_judgement::{
-    CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotTried, Outputs, Pass, Remade, Reuse, Source,
-    Stopped, compare, explain, find_pass, judge_ending, judge_trying, pass_name, read_manifest, record_manifest,
-    record_pass, record_remade, seen_since,
+    CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotCommitted, NotTried, Outputs, Pass, Remade, Reuse,
+    Source, Stopped, compare, explain, find_pass, judge_ending, judge_generated, judge_trying, pass_name,
+    read_manifest, record_manifest, record_pass, record_remade, seen_since,
 };
 use provable_records::{Name, Store};
 use provable_steps::output::RanOn;
@@ -1226,49 +1226,42 @@ fn differing_lines(committed: &Path, made: &Path) -> Option<Vec<String>> {
 
 /// The files the command of `name` left in `folder`, its generated files, by path relative
 /// to it, when each equals the committed file at the same path in `inputs` (whose manifest
-/// is `committed`). Otherwise why not: it generated nothing, or something that is not a
-/// file, or files that differ, each named with its differing lines.
+/// is `committed`). Otherwise why not, with the lines that differ.
 fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> Result<Vec<String>, Refused> {
-    use provable_judgement::Entry;
+    let shown_at = || json!({ "generated": folder.display().to_string() });
     let made = Manifest::of(folder).map_err(|error| Refused {
         code: "generated_unreadable",
         summary: format!("{name} passed but what it generated could not be read: {error}"),
-        details: json!({ "generated": folder.display().to_string() }),
+        details: shown_at(),
     })?;
-    let mut files = vec![];
-    let mut differs = vec![];
-    for (path, entry) in &made.entries {
-        let sha256 = match entry {
-            Entry::Directory => continue,
-            Entry::File { sha256, .. } => sha256,
-            Entry::Link { .. } => {
-                return Err(Refused {
-                    code: "generated_refused",
-                    summary: format!("{name} generated {path}, a symbolic link; it generates files"),
-                    details: json!({ "path": path }),
-                });
-            }
-        };
-        files.push(path.clone());
-        let same = matches!(committed.entries.get(path), Some(Entry::File { sha256: held, .. }) if held == sha256);
-        if !same {
+    let paths = match judge_generated(&made, committed) {
+        Ok(files) => return Ok(files),
+        Err(NotCommitted::Link(path)) => {
+            return Err(Refused {
+                code: "generated_refused",
+                summary: format!("{name} generated {path}, a symbolic link; it generates files"),
+                details: json!({ "path": path }),
+            });
+        }
+        Err(NotCommitted::Nothing) => {
+            return Err(Refused {
+                code: "generated_nothing",
+                summary: format!("{name} passed but generated no file, so it showed nothing to be up to date"),
+                details: shown_at(),
+            });
+        }
+        Err(NotCommitted::Differs(paths)) => paths,
+    };
+    let differs: Vec<Value> = paths
+        .iter()
+        .map(|path| {
             let mut file = json!({ "path": path, "committed": committed.entries.contains_key(path) });
             if let Some(lines) = differing_lines(&inputs.join(path), &folder.join(path)) {
                 file["lines"] = json!(lines);
             }
-            differs.push(file);
-        }
-    }
-    if files.is_empty() {
-        return Err(Refused {
-            code: "generated_nothing",
-            summary: format!("{name} passed but generated no file, so it showed nothing to be up to date"),
-            details: json!({ "generated": folder.display().to_string() }),
-        });
-    }
-    if differs.is_empty() {
-        return Ok(files);
-    }
+            file
+        })
+        .collect();
     // For a person: each file, and the first lines that differ.
     let shown: Vec<String> = differs
         .iter()

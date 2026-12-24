@@ -15,7 +15,7 @@ pub fn command() -> Command {
     command
 }
 
-/// The start of a commit's id, as it is shown.
+/// The start of a commit's id or of a check's key, as it is shown.
 pub fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }

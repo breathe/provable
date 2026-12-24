@@ -1122,3 +1122,37 @@ fn claims_are_met_by_their_bearings_as_the_target_requires() {
     );
     assert_eq!(unjudged.name, "uncontradicted");
 }
+
+/// What a command generated is up to date only when it generated files, and each is
+/// committed at its path with the same content. A link cannot be compared so, and is refused.
+#[test]
+fn what_is_generated_is_up_to_date_only_when_every_file_is_committed_as_it_is() {
+    let file = |content: &str| Entry::File {
+        sha256: provable_records::hash(content),
+        executable: false,
+    };
+    let of = |entries: &[(&str, Entry)]| Manifest {
+        entries: entries
+            .iter()
+            .map(|(path, entry)| (path.to_string(), entry.clone()))
+            .collect(),
+    };
+    let committed = of(&[("a", file("one")), ("b", file("two")), ("unrelated", file("three"))]);
+    let judged = |made: &[(&str, Entry)]| judge_generated(&of(made), &committed);
+    let folder = (".", Entry::Directory);
+
+    assert_eq!(
+        judged(&[folder.clone(), ("a", file("one")), ("b", file("two"))]),
+        Ok(vec!["a".to_owned(), "b".to_owned()])
+    );
+    assert_eq!(judged(std::slice::from_ref(&folder)), Err(NotCommitted::Nothing));
+    assert_eq!(
+        judged(&[("a", file("other")), ("b", file("two")), ("new", file("one"))]),
+        Err(NotCommitted::Differs(vec!["a".to_owned(), "new".to_owned()]))
+    );
+    let link = Entry::Link { target: "b".into() };
+    assert_eq!(
+        judged(&[("a", file("one")), ("b", link)]),
+        Err(NotCommitted::Link("b".to_owned()))
+    );
+}

@@ -20,6 +20,7 @@
 
 use crate::deploy::Deployment;
 use crate::said::cut;
+use provable_judgement::short;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
 use provable_trust::algorithms::COSIGN;
@@ -234,11 +235,6 @@ fn unix(time: SystemTime) -> u64 {
 
 fn at(seconds: u64) -> String {
     timestamp(UNIX_EPOCH + Duration::from_secs(seconds))
-}
-
-/// A key as it is shown: its first characters.
-fn short(public: &str) -> String {
-    format!("{}…", public.chars().take(16).collect::<String>())
 }
 
 /// The records of one kind under the deployment's folder, oldest first, with their files.

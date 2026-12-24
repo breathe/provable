@@ -502,18 +502,10 @@ fn locked(lock: &str, input: &str) -> Result<(String, String), String> {
 }
 
 /// The records of takes of `commit` for `input`, oldest first.
-fn tried(store: &dyn Store, input: &str, commit: &str) -> Vec<TakeRecord> {
-    let Ok(prefix) = Name::new(format!("takes/{input}")) else {
-        return vec![];
-    };
-    // A record's name begins with when it was made.
-    let mut names = store.list(&prefix).unwrap_or_default();
-    names.sort();
-    names
-        .into_iter()
-        .filter_map(|name| provable_records::read::<TakeRecord>(store, &name).ok()?)
-        .filter(|record| record.commit == commit)
-        .collect()
+fn tried(state: &Path, input: &str, commit: &str) -> Vec<TakeRecord> {
+    let mut records = takes(state, input);
+    records.retain(|record| record.commit == commit);
+    records
 }
 
 /// Every take recorded for `input`, oldest first by when it was made.
@@ -858,7 +850,7 @@ pub fn take(
         .ok_or(format!("channel.json of {channel_commit} names no commit"))?
         .to_owned();
     let store = DirectoryStore::new(&options.state);
-    let refused = tried(&store, &options.input, &commit)
+    let refused = tried(&options.state, &options.input, &commit)
         .into_iter()
         .rfind(|before| before.branch == options.branch)
         .filter(|before| before.ended.holds());
@@ -1034,9 +1026,11 @@ pub fn take(
     // An error is tried again, and one that comes back word for word is not written
     // again: the record of the first says it, and none accrues for each look.
     if record.ended == TakeEnded::Error
-        && tried(&store, &options.input, &commit).last().is_some_and(|before| {
-            before.ended == TakeEnded::Error && before.said == record.said && before.branch_at == record.branch_at
-        })
+        && tried(&options.state, &options.input, &commit)
+            .last()
+            .is_some_and(|before| {
+                before.ended == TakeEnded::Error && before.said == record.said && before.branch_at == record.branch_at
+            })
     {
         end(&options.state, &options.input)?;
         return Ok(Took::Tried(record));

@@ -18,6 +18,7 @@
 //! ([`lean`]).
 
 use crate::channel;
+use crate::git::short;
 use crate::shared::Runs;
 use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
@@ -240,11 +241,6 @@ pub fn gaps(chain: &Chain) -> Vec<String> {
         }
     }
     gaps
-}
-
-/// The start of a key, to say which one.
-fn short(key: &str) -> String {
-    key.chars().take(12).collect()
 }
 
 /// An admission, as it is read back.
