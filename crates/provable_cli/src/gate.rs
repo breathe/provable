@@ -622,6 +622,119 @@ fn declared_at(nix: &dyn Nix, options: &GateOptions, commit: &str, at: &str) -> 
     })
 }
 
+/// How long the gate waits for another system's part: as told, else as the target declares.
+/// A gate that publishes nothing makes its own system's part for a gate elsewhere, which is
+/// the one that waits: were both to wait, each for the other's passes before sharing its own,
+/// neither would have them until one gave up. So it never waits, and never asks.
+fn waits(options: &GateOptions, target: &crate::nix::Target) -> Duration {
+    match (options.publish, options.wait) {
+        (false, _) => Duration::ZERO,
+        (true, Some(told)) => told,
+        (true, None) => Duration::from_secs(target.wait.unwrap_or(0)),
+    }
+}
+
+/// What the locks written for `systems` come to. A lock is a requirement like the others, so
+/// the decision is of the requirements alone: a lock that could not be written because some
+/// build is not held is said by that build.
+fn lock_requirements(locks: &[(String, LockOutcome)]) -> impl Iterator<Item = Requirement> {
+    locks.iter().filter_map(|(system, lock)| {
+        let written = match lock {
+            LockOutcome::Written(name) | LockOutcome::Confirmed(name) => Ok(name.to_string()),
+            LockOutcome::Conflict(why) => Err(why.clone()),
+            LockOutcome::Incomplete | LockOutcome::NotACommit { .. } => return None,
+        };
+        let written = written.as_ref().map(String::as_str).map_err(String::as_str);
+        Some(judge_lock(system, written))
+    })
+}
+
+type Claimed = Result<crate::claims::Judgement, String>;
+
+/// A gate deciding: everything its admission says but the requirements, and so whether it
+/// admits.
+struct Deciding<'a> {
+    options: &'a GateOptions,
+    state: &'a Path,
+    commit: &'a str,
+    run: &'a str,
+    /// The name the admission is recorded by.
+    record: &'a Name,
+    /// The admission, with no requirement in it yet.
+    before: Admission,
+}
+
+impl Deciding<'_> {
+    fn admission(&self, requirements: Vec<Requirement>) -> Admission {
+        Admission {
+            at: timestamp(SystemTime::now()),
+            admitted: admits(&requirements),
+            requirements,
+            ..self.before.clone()
+        }
+    }
+
+    /// What the commit claims, judged from the passes it and its parent stand on.
+    fn claims(&self, requirements: &[Requirement]) -> Claimed {
+        let given = serde_json::to_value(self.admission(requirements.to_vec())).map_err(|e| e.to_string())?;
+        crate::claims::judge_with(
+            self.state,
+            &self.options.flake,
+            &self.options.target,
+            self.commit,
+            Some((self.record.to_string(), given)),
+        )
+    }
+
+    /// Decide, and record the admission. Where the target requires something of the commit's
+    /// claims (`required`), the gate that publishes judges them first, from the admission as
+    /// it would be written, and they are one of its requirements; a gate that only answers
+    /// for its system leaves them to that gate. Otherwise they are judged once it is admitted.
+    fn decides(
+        &self,
+        store: &crate::passes::Records,
+        mut requirements: Vec<Requirement>,
+        required: Option<crate::nix::ClaimsRequired>,
+    ) -> Result<(Admission, Option<Claimed>), String> {
+        let mut claimed = None;
+        if let (Some(required), true, true) = (required, admits(&requirements), self.options.publish) {
+            let judgement = self.claims(&requirements);
+            let claims = judgement.as_ref().map(|judgement| {
+                let judged = judgement.judged.iter();
+                judged
+                    .map(|claim| (claim.kind.as_str(), claim.said.as_str(), claim.bearing))
+                    .collect::<Vec<_>>()
+            });
+            requirements.push(judge_claims(
+                required,
+                claims.as_ref().map(Vec::as_slice).map_err(|why| why.as_str()),
+            ));
+            claimed = Some(judgement);
+        }
+        let admission = self.admission(requirements);
+        provable_records::create(store, self.record, &admission).map_err(|e| format!("{}: {e}", self.record))?;
+        if claimed.is_none() && admission.admitted {
+            claimed = Some(self.claims(&admission.requirements));
+        }
+        let claimed = claimed.and_then(|claimed| claimed.and_then(|claims| self.kept(store, claims)).transpose());
+        Ok((admission, claimed))
+    }
+
+    /// Record what the claims came to beside the admission, when the commit claims anything.
+    fn kept(
+        &self,
+        store: &crate::passes::Records,
+        claims: crate::claims::Judgement,
+    ) -> Result<Option<crate::claims::Judgement>, String> {
+        if claims.judged.is_empty() {
+            return Ok(None);
+        }
+        let name = Name::new(format!("claims/{}/{}.json", self.commit, self.run)).map_err(|e| e.to_string())?;
+        provable_records::create(store, &name, &claims).map_err(|e| format!("{name}: {e}"))?;
+        Ok(Some(claims))
+    }
+}
+
 /// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
 /// machine that proves for a gate elsewhere, of what the request there asks for: one that
 /// names checks is answered for those, and by itself.
@@ -633,34 +746,12 @@ pub fn judge(
 ) -> Result<GateReport, String> {
     let (commit, subject, at) = asked_of(nix, options)?;
     let target = &declared_at(nix, options, &commit, &at)?;
-    let segment = |what: &str, text: &str| {
-        if text.contains('/') || Name::new(text).is_err() {
-            Err(format!("{what} {text:?} cannot name a record"))
-        } else {
-            Ok(())
+    for (what, text) in [("target", &options.target), ("commit", &commit)] {
+        if text.contains('/') || Name::new(text.as_str()).is_err() {
+            return Err(format!("{what} {text:?} cannot name a record"));
         }
-    };
-    segment("target", &options.target)?;
-    // How long to wait for another system's part: as told, else as the target declares. A
-    // gate that publishes nothing makes its own system's part for a gate elsewhere, which
-    // is the one that waits: were both to wait, each for the other's passes before sharing
-    // its own, neither would have them until one gave up. So it never waits, and never asks.
-    let wait = match (options.publish, options.wait) {
-        (false, _) => std::time::Duration::ZERO,
-        (true, Some(told)) => told,
-        (true, None) => std::time::Duration::from_secs(target.wait.unwrap_or(0)),
-    };
-    segment("commit", &commit)?;
-
-    fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
-    let state = options
-        .state
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", options.state.display()))?;
-    let ignore = state.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
     }
+    let state = crate::sample::state_folder(&options.state)?;
     crate::passes::settle(&state)?;
     let store = crate::passes::Records::new(&state, &options.cache_root);
 
@@ -677,10 +768,8 @@ pub fn judge(
         let declared = builds.of(&local_system).ok().and_then(|builds| builds.binary_cache);
         place_in(options, declared, target)
     });
-    let place = sharing
-        .as_ref()
-        .and_then(|sharing| sharing.as_ref().ok())
-        .map(|(place, _)| place);
+    let reached = sharing.as_ref().map(Result::as_ref);
+    let place = reached.and_then(Result::ok).map(|(place, _)| place);
     // The passes: this machine's own, then those shared.
     let records = Shared::new(&store, place);
     let judging = Judging {
@@ -692,10 +781,7 @@ pub fn judge(
         store: &store,
         records: &records,
         place,
-        unshared: match &sharing {
-            Some(Err(why)) => Some(why.as_str()),
-            _ => None,
-        },
+        unshared: reached.and_then(Result::err).map(String::as_str),
     };
     let checked = judging.checks()?;
     let mut gate = Gate {
@@ -709,7 +795,7 @@ pub fn judge(
         store: &store,
         place,
         builds: &builds,
-        wait,
+        wait: waits(options, target),
         began: Instant::now(),
         again: BTreeMap::new(),
         waits: vec![],
@@ -720,21 +806,8 @@ pub fn judge(
     let (offers, channel) = gate.offers(&passed, &built.entries);
     requirements.extend(offers);
     requirements.extend(built.requirements);
-
     let run = run_id(SystemTime::now());
-    // A lock is a requirement like the others, so the decision is of the requirements alone:
-    // a lock that could not be written because some build is not held is said by that build.
-    for (system, lock) in &built.locks {
-        let written = match lock {
-            LockOutcome::Written(name) | LockOutcome::Confirmed(name) => Ok(name.to_string()),
-            LockOutcome::Conflict(why) => Err(why.clone()),
-            LockOutcome::Incomplete | LockOutcome::NotACommit { .. } => continue,
-        };
-        requirements.push(judge_lock(
-            system,
-            written.as_ref().map(String::as_str).map_err(String::as_str),
-        ));
-    }
+    requirements.extend(lock_requirements(&built.locks));
     if target.authorities {
         requirements.push(gate.authorities());
     }
@@ -745,77 +818,33 @@ pub fn judge(
     // What was taken from another machine is kept, so that what those passes saw of their
     // tests can be read here now and later, without asking for them again.
     records.keep()?;
-    let admission_of = |requirements: Vec<Requirement>| Admission {
-        refusals: refusals.clone(),
-        target: options.target.clone(),
-        commit: commit.clone(),
-        evaluated: at.clone(),
-        run: run.clone(),
-        at: timestamp(SystemTime::now()),
-        admitted: admits(&requirements),
-        requirements,
-        require_confined: target.require_confined,
-        channel_keys: target.has_channel().then(|| target.channel_keys.clone()),
-        shared: place.map(|place| SharedFrom {
-            url: place.url.clone(),
-            keys: place.keys.clone(),
-            read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
-        }),
-        waited: gate.waits.iter().map(WaitedFor::from).collect(),
+    let deciding = Deciding {
+        options,
+        state: &state,
+        commit: &commit,
+        run: &run,
+        record: &record,
+        before: Admission {
+            refusals,
+            target: options.target.clone(),
+            commit: commit.clone(),
+            evaluated: at.clone(),
+            run: run.clone(),
+            at: String::new(),
+            admitted: false,
+            requirements: vec![],
+            require_confined: target.require_confined,
+            channel_keys: target.has_channel().then(|| target.channel_keys.clone()),
+            shared: place.map(|place| SharedFrom {
+                url: place.url.clone(),
+                keys: place.keys.clone(),
+                read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
+            }),
+            waited: gate.waits.iter().map(WaitedFor::from).collect(),
+        },
     };
-    // What the commit claims, judged from the passes it and its parent stand on. Where the
-    // target requires something of its claims, the gate that publishes judges them before
-    // it decides, from the admission as it would be written, and they are one of its
-    // requirements; a gate that only answers for its system leaves them to that gate.
-    let claims_of = |requirements: &[Requirement]| {
-        let given = serde_json::to_value(admission_of(requirements.to_vec())).map_err(|e| e.to_string())?;
-        crate::claims::judge_with(
-            &state,
-            &options.flake,
-            &options.target,
-            &commit,
-            Some((record.to_string(), given)),
-        )
-    };
-    let mut judged = None;
-    if let (Some(required), true, true) = (target.claims, admits(&requirements), options.publish) {
-        let judgement = claims_of(&requirements);
-        let claims = judgement.as_ref().map(|judgement| {
-            judgement
-                .judged
-                .iter()
-                .map(|claim| (claim.kind.as_str(), claim.said.as_str(), claim.bearing))
-                .collect::<Vec<_>>()
-        });
-        requirements.push(judge_claims(
-            required,
-            claims.as_ref().map(Vec::as_slice).map_err(|why| why.as_str()),
-        ));
-        judged = Some(judgement);
-    }
-    let admission = admission_of(requirements);
-    let admitted = admission.admitted;
-    provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
-    // Recorded beside the admission when the commit claims anything: judged above, or now
-    // that it is admitted.
-    let claims = match judged {
-        Some(judged) => Some(judged),
-        None if admitted => Some(claims_of(&admission.requirements)),
-        None => None,
-    }
-    .and_then(|judged| {
-        judged
-            .and_then(|judgement| {
-                if judgement.judged.is_empty() {
-                    return Ok(None);
-                }
-                let name = Name::new(format!("claims/{commit}/{run}.json")).map_err(|e| e.to_string())?;
-                provable_records::create(&store, &name, &judgement).map_err(|e| format!("{name}: {e}"))?;
-                Ok(Some(judgement))
-            })
-            .transpose()
-    });
-    let to_publish = (admitted && options.publish).then(|| ToPublish {
+    let (admission, claims) = deciding.decides(&store, requirements, target.claims)?;
+    let to_publish = (admission.admitted && options.publish).then(|| ToPublish {
         target: target.clone(),
         at: at.clone(),
         channel,

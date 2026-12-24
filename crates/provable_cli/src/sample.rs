@@ -365,9 +365,8 @@ pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
     begin_as(state, &made(), None)
 }
 
-/// [`begin`], for a run of the kind `command` inside a process that makes others: the builds
-/// of an `admit` are a `build` run. And of the `attempt` it is a part of, when it is of one.
-pub fn begin_as(state: &Path, command: &str, attempt: Option<&OfAttempt>) -> Result<(PathBuf, String), String> {
+/// The state folder `state`, there and resolved, and never anyone's source.
+pub fn state_folder(state: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
     // names the same place after the check changes directory.
@@ -376,6 +375,13 @@ pub fn begin_as(state: &Path, command: &str, attempt: Option<&OfAttempt>) -> Res
     if !ignore.exists() {
         fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
     }
+    Ok(state)
+}
+
+/// [`begin`], for a run of the kind `command` inside a process that makes others: the builds
+/// of an `admit` are a `build` run. And of the `attempt` it is a part of, when it is of one.
+pub fn begin_as(state: &Path, command: &str, attempt: Option<&OfAttempt>) -> Result<(PathBuf, String), String> {
+    let state = state_folder(state)?;
     let run = crate::check::run_id(SystemTime::now());
     let beginning = RunBeginning {
         run: run.clone(),
