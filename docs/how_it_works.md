@@ -45,7 +45,7 @@ through the same five stages in turn.
 
 `provable show change` reads all five stages for one commit and shows where it stands.
 
-Everything specific to a repository lives in two Nix files: its own `flake.nix` declares
+Everything specific to a repository lives in two places, both Nix: its own `flake.nix` declares
 its steps and what starts each, and each machine's configuration declares what that machine
 is for. provable itself stores none of it.
 
@@ -73,10 +73,10 @@ has, and what becomes due there follows automatically:
 | **Proves for** a repository gated elsewhere | That repository's checks and builds for this machine's system when its gate asks, plus its scheduled checks for this system, which only this machine can observe | The key the request must carry, and a checkout for the scheduled checks |
 | **Deploys** a target | The change and its verify whenever the target's channel moves | The keys the channel must carry, and the two commands |
 
-One machine gates a repository, so nothing races to move its lock file or its channel. If a
-repository has work that starts on its own and no machine gates it, `provable status` says
-so rather than leaving its branch unjudged in silence. How a machine notices a change
-(checking on an interval, and immediately when hinted) is shared mechanism, the same for
+One machine gates a repository, so nothing races to move its lock file or its channel. If no
+machine gates a repository, nothing in it starts on its own, and `provable status` says so
+rather than leaving its branch unjudged in silence. How a machine notices a change
+(looking on an interval, and immediately when hinted) is shared mechanism, the same for
 all three roles.
 
 ### How repositories chain
@@ -173,14 +173,14 @@ gate decides from its own records alone.
 |---|---|
 | `provable prove` | Prove locally what a change made due: its checks and builds. |
 | `provable admit TARGET` | Judge a commit and publish it, proving what is due first, or report what it is waiting on. |
-| `provable ask TARGET [CHECK ...]` | Ask other machines for evidence of a commit, and keep going. |
+| `provable ask TARGET [CHECK ...]` | Ask other machines for evidence of a commit, without waiting for it. |
 | `provable take INPUT` | Update this repository's lock file to what an input's channel admitted, through this repository's gate. |
 | `provable deploy NAME` | Bring what a deployment manages to the admitted commit and verify it (`verify` and `undo` are its two halves). |
 | `provable gate` | Run one turn of this repository's gate: take each input whose channel moved, prove what is due, and admit each target whose branch moved. What a machine that gates the repository runs. |
 | `provable status` | Show where each repository and this machine stand. |
 | `provable show change [COMMIT]` | Show where one change stands, stage by stage, and what holds it. |
 | `provable show board > board.html` | Render the same overview for the newest changes as one page: one row per change, one column per stage. |
-| `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | Read what the records say: what a commit still lacks and what is asked for, how each take ended, where time goes, how right the keys are, how long runs take to answer, and the chain behind an admission. |
+| `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | Read what the records say: what a commit still lacks and which of that has been requested, how each take ended, where time goes, how right the keys are, how long runs take to answer, and the chain behind an admission. |
 | `provable shell` | Start a shell or command in the project's environment. |
 | `provable guide docs` | Print the rules for keeping a repository's documents. |
 
@@ -207,7 +207,7 @@ small message.
 |---|---|---|
 | A Git remote | Commits, and the refs under `refs/provable/` (below). | `git push`, `git fetch` |
 | A binary cache | Built outputs, plus the passes, rechecks, and answers a machine shares beside them—all signed. | A folder or an object store |
-| A hint | "Look now." Carries no content and no authority; the receiving machine checks early. | One connection to a host and port |
+| A hint | "Look now." Carries no content and no authority; the receiving machine looks early. | One connection to a host and port |
 
 A machine doing work for another writes three signed, write-once records: that it took the
 request, whether it is running it or what it is waiting for, and the answer. Whoever asked
@@ -247,7 +247,7 @@ it read is unchecked.
 | Place | Scope | Holds |
 |---|---|---|
 | The Git repository | Shared through its remote | Source, `authorities.lock`, and the refs above. |
-| `.provable/` | One repository on one machine | Every run with its logs and events, local passes, recheck results, what runs read, admissions, claims, and takes. |
+| `.provable/` | One repository on one machine | Every run with its logs and events, the passes, recheck results, what runs read, admissions, claims, and takes. |
 | The cache folder | One machine | Kept build folders, GC roots holding store paths, the machine's status, and remote root requests waiting for approval. |
 | The binary cache | Shared between machines | Built outputs, and under `provable/` what machines share about them, signed. |
 | Key hardware | One machine | Private keys that never leave the machine, used by name. |

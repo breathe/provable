@@ -8,7 +8,7 @@ others.
 This page explains how that question relates to the published account of build systems,
 *Build Systems à la Carte* (Mokhov, Mitchell, and Peyton Jones, 2018)—which terms carry
 over, where provable adds something, and what is formally proved. Changing the world is not
-a pure computation, and [rests on other papers](#changing-the-world).
+a computation, and [rests on other papers](#changing-the-world).
 [design.md](design.md) explains what provable does and why; where this page refers to a
 design rule, it names the section rather than repeating it.
 
@@ -90,7 +90,8 @@ others:
   breaks this.
 - **Minimal.** A task runs at most once, and only if it depends on something that changed.
   Measured against what is declared (as the paper defines it), a key wider than necessary
-  still counts as minimal; measured against what the task actually reads, it wastes work.
+  still counts as minimal; measured against what the task actually reads, it does not, and the
+  extra work is wasted.
 - **Trusted.** Whoever acts on a result has evidence they accept. A key says nothing about
   trust: a pass can be correct yet produced by a machine whose word is not accepted.
 
@@ -135,7 +136,7 @@ here: *What reuse assumes* in [design.md](design.md) lists what is enforced and 
 not.
 
 The model covers tasks run sequentially, none of which fail. Concurrent runs, failures, and
-rechecks run despite existing passes lie outside it.
+checks run again even though they have a pass lie outside it.
 
 ### An example that runs
 
@@ -203,7 +204,7 @@ addressing one question (`nix build .#papers` provides all of them as text):
 | When may something that cannot be undone be done? | Gray, *The Transaction Concept*, 1981 | Only once the transaction is committed, and under a name so that a second try is recognized and dropped | A commit is admitted before it is deployed; an approval is for one id |
 | What if whoever did it is gone? | Lampson and Sturgis, *Crash Recovery*, 1979 | It usually cannot be determined whether an action completed, so it must be safe to do again | The beginning is recorded first; settling twice does no more than settling once |
 | Who recovers? | Candea and Fox, *Crash-Only Software*, 2003 | Starting is recovering, so recovery code is not reserved for rare failures | A run that happens anyway settles; a process waiting beside the effect only makes it happen sooner |
-| What if the one who is gone is still acting? | Burrows, *The Chubby Lock Service*, 2006 | Holding a lock does not stop work its previous holder already sent; what is changed must know whose turn it is, or wait for in-flight work to finish | A turn is held for as long as what was started continues running |
+| What if the one who is gone is still acting? | Burrows, *The Chubby Lock Service*, 2006 | Holding a lock does not stop work its previous holder already sent; what is changed must be told whose turn it is, or enough time must be left for that work to arrive | A turn is held for as long as what was started continues running |
 | How is it known to have worked? | Saltzer, Reed, and Clark, *End-to-End Arguments*, 1984 | Only the ends can tell; intermediate checks can only improve the odds | A deployment is confirmed by its verify, never by its command's exit status |
 | What about a change in several steps? | Garcia-Molina and Salem, *Sagas*, 1987 | Each step stands once done. Then either the rest are completed, or each completed step is compensated by another, which does not restore the earlier state | A change taken by several repositories moves forward: a channel does not move backward, and a bad change is fixed by the next commit |
 | What may be said without hearing from everyone? | Hellerstein and Alvaro, *Keeping CALM*, 2019 | Facts that additional information cannot make untrue | Records are append-only and can be read in any order; a judgement of current state records when it was made and what it could not see |
@@ -219,8 +220,10 @@ by then, however—while something already started may still act, it is not fina
 deployment was kept; the machine has drifted since; nobody can reach it to look. All three
 can hold at once, so no single word describes how a deployment stands.
 
-None of what this section describes is proved, except who may change a running service
-([proofs/service.lean](../proofs/service.lean)).
+Only three of the rules this section describes are proved: who may change a running service
+([proofs/service.lean](../proofs/service.lean)), that a channel never goes back
+([proofs/channel.lean](../proofs/channel.lean)), and that a held act is released only for
+exactly what was approved ([proofs/hold.lean](../proofs/hold.lean)).
 
 ## What another build system does well
 

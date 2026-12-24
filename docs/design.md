@@ -483,8 +483,9 @@ The four kinds of record (The model) impose these rules:
 Every record states its schema and kind, what it is about, which provable made it, where
 and when, and which records it rests on, so a chain can be walked without knowing every
 kind. Records are JSON files written once and never edited. Any database or index only
-mirrors them and can be deleted and rebuilt. Readers always learn to accept a new record
-version before writers emit it—a gate before the machines whose passes it reads.
+mirrors them and can be deleted and rebuilt. A record in a newer version than a reader knows
+is refused whole, never half understood. So when a version changes, every project that reads
+such records is updated.
 
 **A measurement stands without what it was made from.** What an observer produces is a
 **recording**: large, kept for a time, then deleted. A **projection** is a versioned
