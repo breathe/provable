@@ -1,15 +1,15 @@
 # provable: design
 
-provable builds, tests, lands and deploys with Nix so that every result can be shown: each
-step leaves a record, each reused result names the pass it stands on, and each use of a
-credential is recorded.
+provable builds, tests, lands, and deploys software with Nix so that every result can be
+verified from evidence: each step leaves a record, each reused result names the pass it
+relies on, and each use of a credential is recorded.
 
-This page is the target: what provable is meant to do, and why where the reason is not
-plain. [status.md](status.md) lists where the code falls short of it, and nothing here says
-so again. How a part works is in its code, which is written to be read; what a command,
-option or attribute is called is in [reference.md](reference.md).
-[how_it_works.md](how_it_works.md) follows a change from commit to machine and is the
-easier place to start.
+This page is the target design: what provable is meant to do, along with the reasoning
+behind non-obvious choices. [status.md](status.md) lists where the code falls short of this
+design, and nothing here repeats that. How each part works is in its code, which is written
+to be read; what each command, option, or attribute is called is in
+[reference.md](reference.md). [how_it_works.md](how_it_works.md) follows a change from
+commit to machine and is the easier place to start.
 
 ## The model
 
@@ -17,29 +17,30 @@ easier place to start.
 It can judge whether a change may land, whether a service needs a restart, or whether a
 result already in hand answers a new request.
 
-A **change** is a commit. An update of a dependency to a newer admitted version is a
-commit too, and is treated exactly as one a person wrote.
+A **change** is a commit. Updating a dependency to a newer admitted version is a commit
+too, and it is treated the exact same way as a commit a person wrote.
 
 ### Steps and resources
 
-A **step** is one unit of work. Steps are of three kinds, by their relation to the world
-outside what they declare:
+A **step** is one unit of work. Steps fall into three kinds, depending on how they interact
+with the world outside what they declare:
 
 | Kind | Relation to the world | What it leaves | Stale when |
 |---|---|---|---|
 | **Computation** (a check, a build) | None: it reads only its declared inputs. Its **key** is the digest of them. | A **pass** under its key | Never, while the key's prediction holds |
-| **Observation** (a verify, a read of a channel) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | It reaches its declared age limit, or an effect starts on its resource |
-| **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | An **act**: what it did, from, to, when, by whom, on which judgement | It is never reused |
+| **Observation** (a verify, a read of a channel) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, and the value | It reaches its declared age limit, or an effect starts on its resource |
+| **Effect** (moving a channel, committing a lock, switching a machine) | It changes one resource | An **act**: what it did, from, to, when, by whom, and on which judgement | It is never reused |
 
-A **check** is work a target can require. A **build** makes outputs others use. What a
-step can read and change decides its kind. A schedule says only when to ask: counting the
-rows of a fixed input is a computation however often it runs, and asking how many rows have
-arrived is an observation. A check that reads the host or the network reads what is in no
-key, so its pass stands in for running it again only as far as the check declares.
+A **check** is work that a target can require. A **build** produces outputs that others
+use. What a step can read and change determines its kind. A schedule only says when to ask:
+counting the rows of a fixed input is a computation no matter how often it runs, whereas
+asking how many rows have arrived is an observation. A check that reads the host or the
+network reads state outside any key, so its pass stands in for running it again only as far
+as the check declares.
 
 A **resource** is a named thing in the world that has state: a machine, a service, a
-channel, a repository's branch, a cache. An effect is one action on one resource:
-switching five machines is five effects, each with its own outcome and act.
+channel, a repository's branch, or a cache. An effect is one action on one resource:
+switching five machines is five separate effects, each with its own outcome and act.
 
 ### Evidence and decisions
 
@@ -47,587 +48,624 @@ Every record is one of four kinds:
 
 | Record | What it says | Example |
 |---|---|---|
-| **Prediction** | What decides an outcome, said before anything runs | A key: that its fields decide whether the check passes |
-| **Measurement** | What a step saw: of what, when, by whom | A pass; a verify's result; where a channel stood |
+| **Prediction** | What determines an outcome, stated before anything runs | A key: that its fields determine whether the check passes |
+| **Measurement** | What a step observed: of what, when, and by whom | A pass; a verify's result; where a channel stood |
 | **Judgement** | A decision read from records, running nothing | An admission |
-| **Act** | What an effect did, and the judgement that allowed it | A channel's move; a machine switched |
+| **Act** | What an effect did, and the judgement that allowed it | A channel's move; a switched machine |
 
-A pass is a measurement that is predicted to repeat. Its key says which inputs must agree.
-The prediction itself is tested by running checks again in the background. A failed
+A pass is a measurement that is predicted to repeat. Its key states which inputs must
+match. The prediction itself is tested by running checks again in the background. A failed
 recheck ends reuse of that pass.
 
-A step is **due** when the evidence falls short of what was asked. A check may be due
-because an input changed, a measurement is too old or the caller needs a fresh reading.
-Only what is due is waited for.
+A step is **due** when existing evidence falls short of what was asked for. A check may be
+due because an input changed, a measurement is too old, or the caller needs a fresh
+reading. Only what is due is waited for.
 
-A **target** names what a change must have: which steps, on which systems, and whose
+A **target** specifies what a change must have: which steps, on which systems, and whose
 evidence counts. **Admitting** a commit to a target is a judgement: it reads the evidence
-and admits the commit, or says what is missing. A target may have a **channel**, a signed
-pointer that only moves forward, where admitted commits are published; moving it is an
-effect.
+and either admits the commit or says what is missing. A target may have a **channel**, a
+signed pointer that moves forward only, where admitted commits are published; moving it is
+an effect.
 
 Whatever depends on a channel **takes** it: it observes the channel and commits the move
-of its lock, which is a change there and goes through the same model. A **deploy** brings a
-resource to an admitted commit: an effect, then the observation that verifies it. What the
-effect is belongs to the deployment and not to provable: a machine switched, a plan of
-infrastructure applied, a service restarted.
+of its lock, which is a change in that repository and goes through the same model. A
+**deploy** brings a resource to an admitted commit: an effect, followed by the observation
+that verifies it. What that effect actually does belongs to the deployment and not to
+provable—switching a machine, applying an infrastructure plan, or restarting a service.
 
 ### One task model for CI and production
 
-A **task** is what a check is, whoever asks for it and whatever it is given: a command, its
-environment, named inputs and outputs, and the authority it needs. Most inputs are named by
-the commit. One can also be given when the task is asked for. So the program that a commit
-was admitted with runs on a fixture in CI and on a day's data in production, and new data
-needs no new commit. The key is made as ever, from the program and the content of every
-input, so a result answers whoever asks the same again. A run that was given something is
-recorded apart: it says nothing of how the commit's own checks stand.
+A **task** is the same thing as a check, whoever asks for it and whatever it is given: a
+command, its environment, named inputs and outputs, and the authority it needs. Most inputs
+are named by the commit, but an input can also be supplied when the task is requested. That
+way, the same program a commit was admitted with can run on a fixture in CI and on a day's
+data in production, without needing a new commit for new data. The key is computed as
+always, from the program and the content of every input, so a result answers anyone who
+asks for the same thing again. A run that was given external inputs is recorded separately:
+it says nothing about the status of the commit's own checks.
 
-A **request** asks for that work once. It has a name of its own, though two may ask for
-exactly the same, and what it asks for does not change: another program or another input is
-another request. An **attempt** is one try at answering it. Its start is recorded before the
-work and its end says what ran, what was reused and what came of it, so asking how a request
-stands starts nothing. A second try leaves its own attempt beside the first. Where the first
-left an effect open, that is settled before there is a second (Transactions).
+A **request** asks for that work once. It has its own name, even though two requests may
+ask for the exact same thing, and what it asks for does not change: a different program or a
+different input is a new request. An **attempt** is one try at answering it. Its start is
+recorded before work begins, and its end records what ran, what was reused, and what came
+of it—so asking how a request stands starts nothing. A second try leaves its own attempt
+record beside the first. If the first attempt left an effect open, that effect is settled
+before a second attempt begins (Transactions).
 
-A try at admitting one commit is an attempt. A take is a request of its own: this commit of
-the input, on this commit of the branch. It makes the commit that moves the lock, then
-requests that commit's admission.
+Trying to admit a commit is an attempt. A take is a request of its own: moving to a given
+commit of an input on a given commit of the branch. It makes the commit that moves the
+lock, then requests admission of that commit.
 
 For example, one task records answers to a set of questions and another scores them. A new
-scorer reads the answers already recorded. Its key holds their content, so the same answers
-recorded twice are scored once, and its record names the attempt that made them.
+scorer reads the answers already recorded. Because its key holds their content, the same
+answers recorded twice are scored once, and the score's record names the attempt that
+produced them.
 
 ### Transactions
 
-A take and a deploy are each a **transaction**: an effect, the observation that confirms
-it, and how it ended, which is one of kept, undone, or uncertain. An effect alone promises
-nothing of the kind, since it can end half done. Borrowing a service is one too: it is
-stopped, and the transaction ends when it is seen to run again.
+Both a take and a deploy are **transactions**: an effect, the observation that confirms it,
+and its outcome—kept, undone, or uncertain. An effect on its own makes no such guarantee,
+because it can stop halfway through. Borrowing a service is a transaction too: the service
+is stopped, and the transaction ends once it is observed running again.
 
-A transaction is **open** from its beginning, recorded before the effect, until its end is
-recorded. What carries it out may be killed anywhere between, or the machine may lose
-power, so an end is never left to that process alone. An open transaction whose turn nobody
-holds was cut short, and to **settle** it is due:
+A transaction is **open** from the moment its start is recorded (before the effect runs)
+until its end is recorded. The process carrying it out can be killed at any point in
+between, or the machine can lose power, so closing a transaction is never left to that
+process alone. An open transaction with no one holding its turn was cut short, and it is
+due to be **settled**:
 
-- **Before anything else.** Whoever next has the turn on that resource settles the open
-  transaction first, even when asked to retry the same effect.
-- **By a run that comes anyway.** The machine's regular jobs, and its start, look for what
-  is open. A process that waits beside the effect, and settles it at once when the other is
-  gone, makes this sooner; nothing depends on it.
-- **By looking first.** What was done is observed, never assumed. Then the deployment's own
-  way to settle is followed: a service is started; an infrastructure change is planned
-  again, and neither repeated nor undone without a decision. What cannot be told stays
-  uncertain, and is held for a person.
-- **Once it can no longer act.** What was started may go on after whoever started it is
-  gone, so the turn is held for as long as it runs. Where something already asked for may
-  still arrive, looking tells what is so now and not how it ended.
-- **Again, if need be.** Settling can be cut short as well. The transaction is then still
+- **Before anything else.** Whoever next gets the turn on that resource settles the open
+  transaction first, even if asked to retry the same effect.
+- **By a run that happens anyway.** The machine's regular jobs and machine startup both
+  check for open transactions. A separate process waiting alongside the effect can settle
+  it immediately if the first process exits, making recovery faster, though nothing depends
+  on it.
+- **By observing first.** What happened is observed, never assumed. Provable then follows
+  the deployment's own rule for settling: a service is started; an infrastructure change is
+  planned again, and is neither reapplied nor undone without a decision. Anything that
+  cannot be determined stays uncertain and is held for a person.
+- **Only once the old work can no longer act.** Work that was already started may keep
+  running after the process that started it dies, so the turn stays held until that work
+  finishes. While an already-sent request can still take effect, observing the resource
+  only shows its state right now, not how the transaction ended.
+- **Again, if needed.** Settling can be cut short too. If it is, the transaction remains
   open, so settling twice must do no more than settling once.
 
 ### Observable tasks
 
-A task says what must hold before it starts, while it runs and when it ends. For example,
-a deployment requires an admitted build, a progress report at least every 30 seconds
-while copying, and a healthy service running that build afterwards. A successful exit
-alone leaves the last question open.
+A task states what must hold before it starts, while it runs, and when it ends. For
+example, a deployment requires an admitted build, a progress report at least every 30
+seconds while copying, and a healthy service running that build afterwards. A zero exit
+code alone leaves the last question open.
 
-A task says what can be observed and how fast each quantity may change. That sets how
-often to look and is itself checked. A judgement about the whole run needs evidence over
-the whole interval. A gap in the recording can leave it unknown whether progress stopped.
-The cost of looking is recorded too.
+A task also states what can be observed and how fast each quantity may change. That
+determines how often to look, and is checked itself. A judgement about the whole run needs
+evidence covering the whole interval; a gap in the recording can leave it unknown whether
+progress stopped. The cost of looking is recorded too.
 
-**What the shape is for.** Feedback that is fast, since only what is due is waited for, and a
-failure that explains itself, since each record answers one question. Why did a check run
-again? Its key names the field that moved and the files behind it. Why was a change
-refused? The judgement lists every requirement and what met it. What changed this machine? An act names the judgement that
-allowed it. How long it takes to go from "it failed" to "I can say why", from records
-alone, is what the design is held to ([time_to_explain.md](time_to_explain.md)).
+**What this design is for.** Fast feedback, because only what is due is waited for, and
+failures that explain themselves, because each record answers one question. Why did a check
+run again? Its key names the field that changed and the files behind it. Why was a change
+refused? The judgement lists every requirement and what met it. What changed this machine?
+An act names the judgement that allowed it. How long it takes to go from "it failed" to "I
+can say why" from records alone is what the design is held to
+([time_to_explain.md](time_to_explain.md)).
 
 ### The rules
 
-1. A pass stands in for a run only when every input is the same. That is needed and not
-   always enough: whoever asks may require a run made since a given time.
-2. Trust is by signature only. Nothing is believed for where it came from.
+1. A pass stands in for a run only when every input is the same. That is necessary, though
+   not always enough: whoever asks may also require a run made since a given time.
+2. Trust comes from signatures only. Nothing is trusted because of where it came from.
 3. Deciding runs nothing. A judgement is a function of records.
 4. Every state has a reason. A change is done, waiting on something named, or held with
    the cause recorded.
 5. The world enters only through observations and leaves only through effects. Everything
    between is computation.
-6. A result offered to others says how long its evidence will be kept. For that time
-   its records explain it even if the caller, checkout and machine are gone.
+6. A result offered to others states how long its evidence will be kept. For that period,
+   its records explain it even if the caller, checkout, and machine are gone.
 
-**One example,** used below. A library X, an application Y that uses it, a machine M.
-Someone commits to X: two of its nine checks are due, and `provable prove` runs those two.
-`provable admit main` finds nine passes and moves X's channel. Y takes X: its lock moves,
-its own due checks run, and its channel moves. M deploys Y: it switches to Y's
-configuration, and its verify reads M and passes. `provable show change` says where that
-one commit of X stands at each point, and what holds it where it stops.
+**One example,** used below: a library X, an application Y that uses it, and a machine M.
+Someone commits to X; two of its nine checks are due, and `provable prove` runs those two.
+`provable admit main` finds all nine passes and moves X's channel. Y takes X: its lock
+moves, its own due checks run, and its channel moves. M deploys Y: it switches to Y's
+configuration, and its verify reads M and passes. `provable show change` shows where that
+single commit of X stands at each point, and what holds it wherever it stops.
 
 ## Checks and reuse
 
-A check is declared in the flake: a command, the store path of everything it reads, and
-the development shell whose tools it uses. Declaring it in Nix pins it with everything
-else, and a word of the command that is a path or a derivation is already content.
+A check is declared in the flake: a command, the store path of everything it reads, and the
+development shell whose tools it uses. Declaring it in Nix pins it alongside everything
+else, and any word in the command that is a path or derivation is already content-addressed.
 
 ### A run's subject
 
 A run takes its source once, when it starts, and nothing that happens to the checkout
-afterwards reaches it: not an edit, a `git add`, a commit, or a branch that moves. So a
-proof never holds up the next change, and the next change never spoils a proof.
+afterwards affects it—not an edit, a `git add`, a commit, or a branch moving. That way a
+proof never holds up the next change, and the next change never spoils a proof in progress.
 
-- **The source a run evaluates is a Git commit.** `provable prove` makes one of the tracked
-  working tree, `--staged` of the index, and `admit` takes the commit `HEAD` names. Everything
-  the run does evaluates that commit. Nothing reads the checkout again.
-- **A snapshot is not a commit anyone made.** One made of uncommitted work is on no branch
-  and is never pushed. Its author and dates are fixed, so the same tree on the same parent
-  is the same commit. It makes passes as any run does, and never a lock, an admission or a
-  channel's move.
+- **The source a run evaluates is a Git commit.** `provable prove` makes a commit from the
+  tracked working tree, `--staged` from the index, and `admit` uses the commit `HEAD`
+  names. Everything the run does evaluates that commit; nothing reads the checkout again.
+- **A snapshot is not a commit anyone made.** A snapshot made from uncommitted work sits on
+  no branch and is never pushed. Its author and dates are fixed, so the same tree on the
+  same parent produces the same commit. It produces passes like any other run, but never a
+  lock file, an admission, or a channel move.
 - **The subject says what a run was of; the key says what may be reused.** A key holds no
-  commit, branch, checkout or time of its own. So a commit of what was proven, or one
-  reworded or squashed to the same tree, reuses each pass whose key still matches. That is
-  all of them, but for a check whose flake gives it the revision: there the revision is an
-  input like any other. A pass names the commit it was first made at as evidence, and never
-  says "this tree was proven".
-- **What a run reads is held from garbage collection until it ends**, and the hold goes with
-  the process. A recheck that starts after a snapshot is gone says so and does nothing. It
-  never takes `HEAD` instead.
-- **A pass made in one checkout is found from every other on the machine.** The key says all
-  that was run, so where that was does not matter. What is found is copied with the manifests
-  it names, says where its run is recorded, and stands when that checkout is gone. One whose
-  newest run there failed is not taken.
-- **Two runs that can share a pass run the check once**, even in different checkouts on
-  the same machine.
-  The second waits, says for whom, and reuses the pass. A failure is not reused: the next run
-  makes its own.
+  commit, branch, checkout, or timestamp of its own. So committing proven work, or
+  rewording or squashing commits that produce the same tree, reuses every pass whose key
+  still matches. That covers all of them, except a check whose flake passes it the
+  revision, where the revision is an input like any other. A pass records the commit it was
+  first made at as evidence, and never claims "this tree was proven".
+- **What a run reads is held from garbage collection until it ends**, and that hold goes
+  away with the process. A recheck that starts after a snapshot is gone says so and does
+  nothing; it never falls back to `HEAD`.
+- **A pass made in one checkout can be found from every other checkout on the machine.**
+  The key describes everything that was run, so where it ran does not matter. A pass found
+  this way is copied along with the manifests it names, records where its run lives, and
+  remains valid even if the original checkout is deleted. A pass whose newest run in that
+  checkout failed is not taken.
+- **Two runs that can share a pass run the check once**, even across different checkouts on
+  the same machine. The second run waits, says who it is waiting for, and reuses the pass.
+  A failure is never reused: the next run tries again.
 
 ### Checks keyed by what they consume
 
 One rule decides when a check runs again: **its key is the content of what it consumes, and
 what it consumes is source or another check's outputs.** There is no hand-written list of
-files per test and no selection of tests from a diff. Each of those can reuse a pass whose
-inputs changed.
+files per test and no test selection from a diff, because either of those can reuse a pass
+whose inputs changed.
 
-Say X has three crates that do not use one another, with one test program each. One check
-compiles the programs, which are its **outputs**. Another runs them, as a **family**: a
-member for each program, keyed by that program's bytes. The third program also reads a
-fixture, which its member declares. All use one shell:
+Suppose X has three independent crates, each with one test program. One check compiles the
+programs as its **outputs**. Another runs them as a **family**: one member per program,
+keyed by that program's bytes. The third program also reads a fixture, which its member
+declares. All of them share one shell:
 
-| What changed | Compile | First crate's tests | Second crate's tests | Third's, with the fixture |
+| What changed | Compile | First crate's tests | Second crate's tests | Third crate's tests (with fixture) |
 |---|---|---|---|---|
 | Nothing | reused | reused | reused | reused |
 | A document | reused | reused | reused | reused |
 | The first crate's code | runs | runs | reused | reused |
-| An edit that leaves the programs' bytes alike | runs | reused | reused | reused |
+| An edit that leaves the programs' bytes unchanged | runs | reused | reused | reused |
 | The fixture | reused | reused | reused | runs |
 | The compiler, in the shell | runs | runs | runs | runs |
 
-Had the second crate used the first, its program would hold the first's code, and an edit to
-the first would run its tests too. [examples/reuse](../examples/reuse) is a small flake to
-watch this on, and a test holds what it says to the code.
+If the second crate depended on the first, its program would contain the first crate's
+code, so editing the first would run the second's tests too.
+[examples/reuse](../examples/reuse) is a small flake demonstrating this, and a test verifies
+that its description matches the code.
 
-The fourth row is **early cutoff**: a step above ran again and made the same bytes, so
-nothing below it runs. It is why a check is keyed by its producer's outputs and not by its
-producer's sources.
+The fourth row is **early cutoff**: an upstream step ran again and produced the exact same
+bytes, so nothing downstream runs. That is why a check is keyed by its producer's outputs
+rather than its producer's sources.
 
-- **A key holds what can change the result, and all of it**: the command, the shell, the
-  inputs, what is consumed, the variables given, the system, whether the check declares a
-  network, a graphics processor or the host, and the version of the rules provable runs
-  checks by. It holds nothing else. A timeout, a lock, a cache folder and provable's own
-  build are not in it: a new provable reruns checks only when something a check can observe
-  has changed.
+- **A key holds everything that can change the result, and nothing else:** the command, the
+  shell, the inputs, what is consumed, the given variables, the system, whether the check
+  declares a network, a graphics processor, or the host, and the version of the rules
+  provable runs checks by. Nothing else enters the key. A timeout, a lock, a cache folder,
+  and provable's own build are excluded, so a new provable reruns checks only when
+  something a check can observe has changed.
 - **A miss says why.** From records alone, provable names the field that differs from the
   nearest earlier pass and the files behind it. It keeps a list of each pass's inputs for
-  this, so explaining never needs the inputs themselves to be still in the store.
-- **A family is never empty in silence.** Its members are what its producer made. A producer
-  that makes none, or a declaration for a member that is not there, fails.
-- **A pass outlives its outputs.** It says that they were made and passed, which stays true
-  after they are deleted. They are made again only when the bytes are needed: a check that
-  may run reads them, a channel offers them here, or someone names their producer. That a
-  target requires the pass is not a need for the bytes. If they come out different, that is
-  recorded and what consumes them is keyed by the new ones.
-- **A test program is of its source alone.** It must not depend on what was built before it
-  or where, or each checkout and each edit undone gives new bytes and reruns every test. So
-  provable's Cargo checks build whole unless a flake asks for incremental builds, and map
-  paths to fixed ones. A person's own builds stay incremental.
+  this, so explaining a miss never requires the inputs themselves to still be in the store.
+- **A family is never silently empty.** Its members are whatever its producer made. A
+  producer that makes no items, or a member declaration naming an item that does not exist,
+  fails.
+- **A pass outlives its outputs.** It records that those outputs were made and passed,
+  which stays true even after the outputs are deleted. They are built again only when their
+  bytes are actually needed: a check that may run reads them, a channel offers them here,
+  or someone names their producer. A target requiring the pass does not require the bytes.
+  If rebuilt outputs come out different, that difference is recorded and downstream checks
+  are keyed by the new bytes.
+- **A test program must depend on its source alone.** It must not depend on what was built
+  before it or where it was built, or switching checkouts and undoing edits would produce
+  different bytes and rerun every test. provable's Cargo checks therefore build from clean
+  unless a flake asks for incremental builds, and remap paths to fixed ones. A developer's
+  own builds stay incremental.
 
 ### What reuse assumes
 
 A check asks questions of the world it runs in: what a file holds, whether a path exists,
-what time it is. If its key fixes the answer to each question it asked, then under the same
-key it asks the same questions and ends the same way.
-[proofs/reuse.lean](../proofs/reuse.lean) proves that, and proves that one question outside
-the key is enough to break it. What the proof is for is the list it forces:
+what time it is. If its key fixes the answer to every question it asked, then under the
+same key it asks the same questions and ends the same way.
+[proofs/reuse.lean](../proofs/reuse.lean) proves this, and proves that a single question
+outside the key is enough to break it. The value of the proof is the explicit list of
+assumptions it forces:
 
 | Assumption | Held by |
 |---|---|
-| (A) The command's result follows from the answers it gets. | Nothing. A test that races passes sometimes, and its pass means "passed once". |
-| (B) The key fixes the answers to what it covers. | Nix, for a path named by content. For a built tool, two machines agree only as far as its build repeats. |
-| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check), and by running a check again when the machine's system is updated. Not covered: the system's programs and libraries, on macOS the few settings of the machine a check is shown, the clock, random numbers and the hardware. |
+| (A) The command's result follows from the answers it gets. | Nothing. A racy test passes sometimes, and its pass only means "passed once". |
+| (B) The key fixes the answers for everything it covers. | Nix, for paths named by content. For a built tool, two machines agree only as far as its build is repeatable. |
+| (C) The command asked nothing that the key does not cover. | Partly by confinement (What confines a check), and by running a check again when the machine's OS is updated. Not covered: the system's programs and libraries, on macOS the few machine settings shown to a check, the clock, random numbers, and the hardware. |
 
-So a pass can be wrong, and provable looks for it rather than assuming not:
+Because a pass can still be wrong, provable actively tests passes instead of assuming they
+are right:
 
-- **Passes are tried again.** A recheck runs a check that has a pass and records whether it
-  ended the same. It runs behind other work, in a small share of the time, and stops when
-  someone starts a run: nobody waits for it. It is the one test of the conclusion itself,
-  so it finds what no confinement would.
-- **An updated system is tried once.** A confined check asks the kernel, and on macOS the
-  system's own libraries, whose version no path names. So a pass says which version it was
-  made on, and a run on a version the check has not passed on runs it once more. A host
-  check asks far more of the machine than that, and is not run again for it. The version is
-  not in the key, because a gate works out the keys of every system it judges: with it, a
-  gate would have to ask each machine what it runs, and one update there would leave every
-  pass unfound. A gate that runs nothing takes a pass made on an earlier version, until a
-  run on the new one fails.
-- **The newest run under a key decides.** Why the newest and not any: one failure that did
-  not repeat would otherwise hold up whoever commits next, over a check that has nothing to
-  do with their change.
-- **A pass made elsewhere is tried elsewhere.** Reruns are shared, signed, as passes are.
-- `provable show keys` adds up how often each check's key has been wrong.
+- **Passes are tried again.** A recheck runs a check that already has a pass and records
+  whether it ended the same way. It runs behind other work using a small share of time, and
+  stops whenever someone starts a run, so nobody waits for it. It is the one test of the
+  conclusion itself, catching flaws that no confinement could prevent.
+- **An updated system is tried once.** A confined check still calls the kernel, and on
+  macOS the system's own libraries, whose version no store path names. Each pass therefore
+  records the system version it was made on, and a run on a version the check has not
+  passed on yet runs it once more. A host check already depends on much more of the machine
+  than that, so it is not re-run for this. The version is kept out of the key because a
+  gate computes keys for every system it judges: including it would force the gate to query
+  each machine for its OS version, and a single OS update would make every existing pass
+  unusable. A gate that runs nothing accepts a pass from an earlier version until a run on
+  the new version fails.
+- **The newest run under a key decides.** Using the newest run rather than any past failure
+  prevents a single non-repeating failure from permanently blocking later commits over an
+  unrelated check.
+- **A pass made elsewhere is tried elsewhere.** Reruns are signed and shared just like
+  passes.
+- `provable show keys` tallies how often each check's key has turned out wrong.
 
-| What happened, under one key | Is the pass taken? |
+| What happened under one key | Is the pass taken? |
 |---|---|
 | The check passed | Yes |
-| It is being run again, or that run was cut short, or nothing is heard of it | Yes |
-| What another machine shared of such a run cannot be read | No: it may say that the check failed |
-| It ran again and failed | No, by any run or gate from then on. What was admitted before stands |
-| It ran once more and passed | Yes, and each admission resting on it states the failure |
+| It is being run again, that run was cut short, or nothing is heard of it | Yes |
+| What another machine shared about such a run cannot be read | No: it may report that the check failed |
+| It ran again and failed | No, for any later run or gate. What was admitted before stands |
+| It ran once more and passed | Yes, and each admission resting on it notes the earlier failure |
 
-[proofs/rebuild.lean](../proofs/rebuild.lean) proves of a model of a run that it ends as if
-everything had run, and runs each check at most once and only if something it needs changed.
-[theory.md](theory.md) sets this beside the published account of build systems.
+[proofs/rebuild.lean](../proofs/rebuild.lean) proves on a model of a run that it ends as if
+everything had run, while running each check at most once and only when something it needs
+changed. [theory.md](theory.md) compares this with the published account of build systems.
 
 ### How far a key is from the narrowest that would do
 
-The other way a key can be wrong is to hold a file the command never reads. The check then
-runs again for nothing. provable measures that and does not act on it:
+The other way a key can be wrong is by including a file the command never reads, causing
+the check to run again unnecessarily. provable measures this without acting on it:
 
-- Each run records which of its inputs were read, from the file system's access times or
-  from an observer.
-- When a key moves only by files the last pass did not read, the run is *predicted* to end
-  the same, and then run. The counts of seconds spent this way, and of predictions that were
-  wrong, say where a narrower key is worth declaring.
-- "Not read" is weak evidence: asking whether a file exists does not read it, nor does a
-  copy that shares its blocks, and a build that finds its work done opens no source. So
-  nothing is predicted for a check that keeps a cache unless an observer saw what it asked about, and no pass is ever reused on a
-  prediction alone. That would need the counts to show the prediction holds, check by check.
+- Each run records which of its inputs were read, using file system access times or an
+  observer.
+- When a key changes only in files that the last pass did not read, the run is *predicted*
+  to end the same way, and then run anyway. Comparing seconds spent this way against wrong
+  predictions shows where declaring a narrower key is worth the effort.
+- "Not read" is weak evidence: asking whether a file exists does not read it, a copy that
+  shares its blocks does not read the file, and a build that finds its work already done
+  opens no source files. So nothing is predicted for a check that keeps a cache unless an
+  observer saw what it asked about, and no pass is ever reused on a prediction alone. To
+  allow that, the counts would first have to show, check by check, that the prediction
+  holds.
 
 ### What confines a check
 
-A check gets what it declares and as little else as the system can enforce. It runs in a
-scratch copy of its inputs, with the shell's variables and none of the caller's, and with a
-home folder of its own.
+A check receives what it declares and as little else as the operating system can enforce.
+It runs in a scratch copy of its inputs, with its shell's variables (and none of the
+caller's), and with a home folder of its own.
 
-| | macOS: a sandbox profile | Linux: namespaces |
+| | macOS: sandbox profile | Linux: namespaces |
 |---|---|---|
 | **Writes and signals** | Only its own folders and processes | The same |
-| **Network** | Cut, but for the machine's loopback: a service listening there can answer | Cut: its loopback is its own |
-| **Unix sockets of the machine** | Refused, but for the Nix daemon's | Not there, but for the Nix daemon's |
-| **Files of the machine** | Not there, but for what is named | The same, and its settings are replaced |
-| **Who it runs as** | Whoever runs provable | One user, on a machine of one name |
+| **Network** | Cut off, except the machine's loopback: a service listening there can still answer | Cut off: it gets its own private loopback |
+| **Unix sockets of the machine** | Refused, except the Nix daemon's | Absent, except the Nix daemon's |
+| **Files of the machine** | Absent, except what is explicitly named | The same, and its machine settings are replaced |
+| **Who it runs as** | Whoever runs provable | One fixed user, on a machine with one fixed name |
 
-- **What is hidden is absent, not refused.** A tool looks for its settings in every folder
-  above the one it works in, and finds none. That is one answer on every machine, so the
-  key covers it, where a machine's own answer would be in no key.
-- **What is named is short**: the Nix store, and the system's programs and libraries. A
-  check that declares a network or a graphics processor sees what goes with that.
-- **A file no program does without is provable's, not the machine's**: who the check runs
-  as, what the loopback is called, how Nix's command is set. The rules a check runs by are
-  in its key, so these are too. A sandbox profile cannot put one file in another's place, so
-  on macOS a check reads the machine's.
-- **Loopback stays** because tests start servers there. The Nix daemon stays because
-  provable's own tests drive real Nix.
-- **A refusal is explained.** A failed check that reached for the network, or for a file the
-  machine has and it is not shown, says so, quotes the line, and names the attribute that
-  would allow it. The tool's own message never says that provable was the cause.
-- **A pass says how it was confined.** Inside a sandbox that forbids another, such as an
-  agent's session, provable cannot apply its own. A target can require passes made under
-  provable's confinement, and a flake can refuse to run its checks without it, so that a
-  weaker pass is never left under a key where a stronger one is needed.
-- **What a check needs of the world it declares**, and the declaration is in its key:
-  `network`, `gpu`, or `host` for a check that needs the machine as it is, such as a
-  vendor's toolchain that Nix cannot hold.
+- **What is hidden appears absent, not refused.** A tool looking for config files in parent
+  folders simply finds none. That gives the same answer on every machine, so the key covers
+  it—whereas a machine's own answer would be in no key.
+- **The allowlist is short:** the Nix store, plus the system's programs and libraries. A
+  check that declares a network or a graphics processor also sees what goes with that.
+- **Files no program can do without come from provable, not the machine:** who the check
+  runs as, what loopback is called, and how Nix is configured. The rules a check runs by
+  are in its key, so these files are too. A macOS sandbox profile cannot substitute one
+  file for another, so on macOS a check reads the machine's files.
+- **Loopback stays reachable** because tests start local servers there. The Nix daemon
+  stays reachable because provable's own tests drive real Nix.
+- **A refusal is explained.** When a failed check tries to reach the network, or a file
+  that exists on the machine but is hidden from it, provable reports the block, quotes the
+  line, and names the attribute that would allow it. The tool's own error message never
+  says that provable was the cause.
+- **A pass records how it was confined.** Inside an outer sandbox that forbids another,
+  such as an agent's session, provable cannot apply its own confinement. A target can
+  require passes made under provable's confinement, and a flake can refuse to run its
+  checks without it, so that a weaker pass is never left under a key where a stronger one
+  is needed.
+- **Anything a check needs from the outside world must be declared**, and that declaration
+  is part of its key: `network`, `gpu`, or `host` for a check that needs the machine as it
+  is, such as a vendor toolchain that Nix cannot hold.
 
 #### A graphics processor's shader cache
 
-A driver compiles a program's shaders once and keeps them in the user's cache folder, which
-a confined check may not write. Without one, a test that takes 13 seconds by hand took 290.
-So a check that declares `gpu` has a shader cache of its own: nothing it writes reaches the
-user's programs and nothing of theirs reaches it. It lives as long as the check's other
-kept things do.
+A graphics driver compiles a program's shaders once and caches them in the user's cache
+folder, which a confined check may not write. Without a shader cache, a test that takes 13
+seconds by hand took 290 seconds. So a check that declares `gpu` gets its own shader cache:
+nothing it writes reaches the user's programs, and nothing from theirs reaches it. It lives
+for as long as the check's other kept files do.
 
 ### Checks of the machine and of the world
 
 - **Committed generated content.** A host check's key cannot hold the machine's toolchain.
-  So a check may write down what it derives (a toolchain's version, a snapshot, generated
-  code) and pass only when that equals the file committed beside it. The commit then states
-  what it expects, and the gate still observes no machine. The alternative, a key that
-  holds an observed fact, would have the gate probe whatever machine it runs on.
-  `provable update` writes the file.
-- **Alone on something.** A check names what only one may use at a time (a screen, a port),
-  or asks for the machine to itself, as a measurement does. provable does the waiting, not
-  the check's script, so the wait is said, and is not taken from the check's timeout. A check
-  waiting for the whole machine is sure of its turn: what gives way is a build's download,
-  which is made before the build holds the machine.
-- **Not now.** A measurement may find the machine unfit for it, with no commit at fault.
-  Calling that a failure would be false, and so would calling it a pass. A check declares
-  the exit code that means it; nothing is recorded as observed, and it is tried again.
-- **Started by the system.** macOS shows a program less of the machine (which ports are
-  open, for one) when it descends from a program that is not the system's. A check or a
-  verify that observes the machine can be started by the service manager instead, with
-  nothing of provable's between them.
-- **Borrowing a service.** A check that needs a service stopped, or left running, says so.
-  provable stops it, gives it back whatever became of the check, and confirms that it is
-  healthy again. The check cannot do that from inside its confinement, and one that tried
-  would leave the service down when it was killed. Nor does it hang on provable's own run:
-  if that is killed, the service is started by a process left to do so, before anyone else
-  has its turn. What comes back is the version the machine has then.
-- **On a device.** Installing on a phone is an effect and the test an observation, so it
-  leaves a measurement: of which build, on which device, with which system. Whether that
-  stands in for running again is declared, never an accident of a key. provable holds the
-  device for one check at a time and records; the check drives it.
-- **On a schedule, or only when named.** A check may be due by time, or be left out until
-  someone asks for its answer.
+  Instead, a check can write out what it derives (a toolchain version, a snapshot, or
+  generated code) and pass only when that matches the file committed beside it. The commit
+  then states what it expects, and the gate still observes no machine. If the key held an
+  observed fact instead, the gate would have to probe whatever machine it runs on.
+  `provable update` writes the generated file.
+- **Alone on something.** A check can name a resource that only one check may use at a time
+  (such as a screen or a port), or ask for the whole machine to itself, as a measurement
+  does. provable handles the waiting rather than the check's script, so the wait is
+  reported and does not count against the check's timeout. A check waiting for the whole
+  machine is sure of its turn: what gives way is a build's download, which happens before
+  the build holds the machine.
+- **Not now.** A measurement may find the machine temporarily unfit for it, with no commit
+  at fault. Calling that a failure would be false, and so would calling it a pass. A check
+  declares the exit code that means this; nothing is recorded as observed, and it is tried
+  again.
+- **Started by the system.** macOS shows a program less of the machine (such as which ports
+  are open) when it descends from a non-system binary. A check or verify that observes the
+  machine can be started by the service manager instead, with nothing from provable between
+  them.
+- **Borrowing a service.** A check that needs a service stopped, or held running, declares
+  so. provable stops it, returns it regardless of how the check ended, and confirms that it
+  is healthy again. The check cannot do this from inside its confinement, and a check that
+  tried would leave the service down if killed. Recovery does not depend on provable's own
+  run either: if provable is killed, a process left behind starts the service again before
+  anyone else gets its turn. What comes back is whichever version the machine has installed
+  then.
+- **On a device.** Installing onto a phone is an effect and testing on it is an
+  observation, leaving a measurement of which build ran, on which device, with which
+  system. Whether that measurement stands in for running again is declared explicitly,
+  never an accident of a key. provable holds the device for one check at a time and records
+  the result while the check drives it.
+- **On a schedule, or only when named.** A check may become due on a schedule, or be
+  skipped until someone explicitly asks for its answer.
 
 ### Assets outside the repository
 
-The question is whether the commit fixes what the asset holds.
+The key question is whether the commit fixes what the asset holds.
 
 | Shape | In the key as | Use it for |
 |---|---|---|
-| Pinned into the store | Its store path | The default: a model, a dataset, a schema that changes with the code |
-| Pinned by reference | The declared hash | What the store cannot hold; the check reads it in place through a reader that verifies it |
-| Observed | What a read saw | What is live and no commit controls: a deployment, someone else's service |
+| Pinned into the store | Its store path | The default: a model, a dataset, or a schema that changes with the code |
+| Pinned by reference | The declared hash | What the store cannot hold; the check reads it in place through a reader that verifies its hash |
+| Observed | What a read saw | What is live and controlled by no commit: a deployment or someone else's service |
 
-A read is a step of its own that runs every time. What consumes it is keyed by what was
-seen, so an unchanged resource reuses the pass. A pass that stands on an observation says
-when it was made, and a target may refuse one that is too old.
+A read is its own step that runs every time. Whatever consumes it is keyed by what was
+seen, so an unchanged resource reuses the pass. A pass resting on an observation records
+when the observation was made, and a target may refuse one that is too old.
 
 ### Kept folders
 
-A check may keep a build folder and its working tree between runs, so that a miss builds
-what changed. A kept folder makes a result faster and never different, so it is in no key.
-Each checkout and each shell has its own: two worktrees build at once, and a new toolchain
-starts empty rather than mixing builds. Only files that differ are written into the kept
-tree, since Cargo decides by file times. The crates a lock names are reached through a path
-that stays, since Cargo rebuilds everything when their folder moves.
+A check may keep a build folder and its working tree between runs so a miss only rebuilds
+what changed. A kept folder makes a result faster and never different, so it is never part
+of a key. Each checkout and each shell gets its own: two worktrees can build at once, and a
+new toolchain starts empty instead of mixing builds. Only files that differ are written
+into the kept tree, because Cargo decides what to rebuild by file modification times.
+Crates named in a lock file are reached through a path that stays fixed, because Cargo
+rebuilds everything if their folder moves.
 
-provable's checks use plain Cargo with a kept folder, not a Nix derivation for each crate.
-That was tried: any edit rebuilt every crate of the workspace, and tests that need the Nix
-daemon could not run.
+provable's own checks use plain Cargo with a kept folder rather than one Nix derivation per
+crate. Per-crate Nix derivations were tried: any edit rebuilt every crate in the workspace,
+and tests that need the Nix daemon could not run.
 
 ### Stopping a check
 
-A run ends by stopping every process its command started and showing that they are gone.
-Anything not shown to be gone makes the step uncertain, whatever the command's exit. A
-process can leave its group, so provable follows descendants too. On macOS one that forks
-and exits at once can still escape, so there "gone" means that everything seen is gone. On
-Linux a control group holds every descendant and can be shown empty.
+A run ends by stopping every process its command started and confirming that they are gone.
+Any process not confirmed gone makes the step uncertain, regardless of the command's exit
+status. Because a process can leave its process group, provable follows descendants too. On
+macOS, a process that forks and exits immediately can still escape tracking, so there
+"gone" means every observed process has exited. On Linux, a control group holds every
+descendant and can be confirmed empty.
 
 ### A session has the shell its project has now
 
-An agent's session and a person's shell get their environment by the rule a check does, so
-"works in my shell, fails as a check" has fewer causes. A flake whose shell has a hook is
-refused: a check runs no hook, so the two would differ.
+An agent's session and a person's interactive shell get their environment by the same rule
+as a check, so "works in my shell, fails as a check" has fewer causes. A flake whose shell
+has a hook is refused: checks run no hook, so the two environments would differ.
 
-The shell is loaded again before each command or prompt whenever the project's tracked files
-changed, and is held from garbage collection while a session uses it. Asking whether it
-changed costs milliseconds. A command that waits for the right shell is slower than one that
-runs at once in the wrong one, and that is the intended trade: there is no timeout and no
-stale fallback. A shell that cannot be loaded is said so on that command. `provable` itself,
-as a session names it, is held for that session, and a newer session takes nothing from it.
+The shell reloads before each command or prompt whenever the project's tracked files have
+changed, and is held from garbage collection while a session uses it. Checking whether it
+changed takes milliseconds. A command that waits for the right shell is slower than one
+that runs immediately in the wrong shell, and that is the intended tradeoff: there is no
+timeout and no stale fallback. If a shell cannot be loaded, that command says so.
+`provable` itself, as referenced by a session, is held for that session so a newer session
+never takes anything away from an older one.
 
 ## Evidence
 
 ### One evidence model
 
-The four kinds of record (The model) impose rules:
+The four kinds of record (The model) impose these rules:
 
-- A judgement reads records only, and can be made again from them.
-- A key holds no measurement but the outputs it consumes, each named, and the system.
-- A measurement states its span and its limits: what it could not see is part of it. An
-  absence is evidence only as far as the observer could have seen.
-- An act names the judgement that allowed it and the one resource it changed. From the
-  recorded start of a switch, an earlier health check cannot say the service is healthy
-  now. Even if the switch was cut short, a new observation is due. The old reading still
-  says what was true before the switch.
+- A judgement reads records only, and can be reproduced from them.
+- The only measurements a key holds are the outputs it consumes, each named, and the
+  system.
+- A measurement states its time span and its limits: what it could not see is part of the
+  record. An absence is evidence only as far as the observer could have seen.
+- An act names the judgement that allowed it and the single resource it changed. From the
+  recorded start of a switch, an earlier health check can no longer say the service is
+  healthy now. Even if the switch was cut short, a new observation is due. The old reading
+  still shows what was true before the switch.
 - A transaction's record names its act, the measurement that confirmed it, and how it ended.
 
-Every record says its schema and kind, what it is about, which provable made it, where and
-when, and which records it rests on, so a chain can be walked without knowing each kind.
-Records are JSON files written once and never edited. A database or an index only mirrors
-them and can be deleted and made again. Whoever reads a record takes a new version of its
-form before whoever writes it: a gate before the machines whose passes it reads.
+Every record states its schema and kind, what it is about, which provable made it, where
+and when, and which records it rests on, so a chain can be walked without knowing every
+kind. Records are JSON files written once and never edited. Any database or index only
+mirrors them and can be deleted and rebuilt. Readers always learn to accept a new record
+version before writers emit it—a gate before the machines whose passes it reads.
 
-**A measurement stands without what it was made from.** What an observer sent is a
+**A measurement stands without what it was made from.** What an observer produces is a
 **recording**: large, kept for a time, then deleted. A **projection** is a versioned
-computation over one ("files read outside the key", "processor time at rest") whose result
-is the measurement, small and kept. A better projection is run again while the recording is
-there. So a measurement says enough by itself:
+computation over a recording ("files read outside the key", "processor time at rest") whose
+result is the measurement—small and kept. An improved projection can be run again while
+the recording is still present. A measurement therefore says enough by itself:
 
-- what it is of (a step or a resource, and which processes), and over what span;
-- each value with its unit and spread, and whether it was counted, sampled or estimated;
-- what it could not see, which a judgement over it carries on, saying where some saw less
-  than others;
-- the conditions: the machine, the services borrowed and how, and what else ran;
+- what it is of (a step or a resource, and which processes) and over what span;
+- each value with its unit and spread, and whether it was counted, sampled, or estimated;
+- what it could not see, which any judgement over it carries forward, noting where some
+  readings saw less than others;
+- the conditions: the machine, any services borrowed and how, and what else ran alongside;
 - the projection and its version, and the recording it read.
 
-A measurement is written down when what it is made from will go, and otherwise made from
-that when it is asked for, so nothing is kept twice.
+A measurement is written down before the recording it is made from is deleted, and is
+otherwise computed from the recording on demand, so nothing is stored twice.
 
-Two measurements are compared only where their conditions agree and their unit, projection
-and way of reading are the same, and one whose conditions were not recorded says so. Some
-are compared with none: what a command cost that found part of its work done in a kept
-folder says how much was left to do, not what the work costs. One run is one reading, however
-often it read, since runs differ more than readings within one do. A judgement keeps the
-readings it compared, with the runs and projection they are of. That a number moved after a
-commit is not that the commit moved it: what is said is the commit it was first seen at, the
-last comparable one before, and what changed between their keys.
+Two measurements are compared only when their conditions agree and their unit, projection,
+and measurement method are the same; a measurement whose conditions were not recorded says
+so. Some measurements are compared with none: what a command cost when it found part of its
+work already done in a kept folder shows only how much work was left, not what the whole
+job costs. One run counts as one reading no matter how many samples it took internally,
+because runs vary more than readings within a single run. A judgement keeps the readings it
+compared, along with the runs and projection they came from. A number that moved after a
+commit was not necessarily moved by it, so the judgement reports only the commit where the
+shift was first seen, the last comparable commit before it, and what changed between their
+keys.
 
-None stands in for a run, as a pass does; a judgement may rest on one that is recent enough
-for what it asks.
+No such measurement stands in for a run the way a pass does; a judgement may rest on one
+that is recent enough for what it asks.
 
-**What was found is recorded; what is done about it is a target's to ask.** A marker in a
-log, a read outside a key: each is written down by whatever saw it and refuses nothing by
-itself. A failed rerun is different. It ends the reuse of that pass, for every later run and
-gate, but does not undo what was admitted on it before.
+**What was found is recorded; what is done about it is up to each target.** A marker in a
+log or a read outside a key is written down by whatever saw it and refuses nothing by
+itself. A failed rerun is different: it ends reuse of that pass for every later run and
+gate, though it does not undo what was admitted on it earlier.
 
-**Evidence must not slow the answer.** A run answers from the passes whose keys match and the
-checks whose keys moved, saying each as it ends. What a change claims to do is tried
-first, then what failed last, then what most work waits on. Assurance (rechecks, watched
-runs) goes behind, and what it finds reaches the next judgement. A contradiction found after
-a commit was admitted is recorded against it and shown wherever that commit went. It rolls
-nothing back, since a channel does not move back. `provable show signal` reports how long
-runs take to say something, and how much of that is provable's own.
+**Evidence must not slow the answer.** A run answers from matching passes and runs checks
+whose keys changed, reporting each result as it finishes. What a change claims to do is
+tried first, then what failed last, then what most other work is waiting on. Assurance
+(rechecks and watched runs) runs behind, and what it finds reaches the next judgement. A
+contradiction found after a commit was admitted is recorded against that commit and shown
+wherever it went; it rolls nothing back, because a channel does not move backward.
+`provable show signal` reports how long runs take to answer and how much of that time is
+provable's own.
 
 ### Explaining a result and running it again
 
-The result names the attempt that made it. From there a reader can find the request, the
-program and where it came from, the inputs and what was observed. For a failure, provable
+A result names the attempt that produced it. From there, a reader can find the request, the
+program and where it came from, the inputs, and what was observed. For a failure, provable
 shows what changed since the nearest comparable success, if there is one.
 
-Each input says who vouches for its content. It is **verified** if provable read every
-byte, **vouched** if the storage supplies its own checksum, or **declared** if nobody
-checked. A target says the least it accepts. A declaration alone allows no reuse by default.
+Each input records who vouches for its content. It is **verified** if provable read every
+byte, **vouched** if storage supplies its own checksum, or **declared** if nobody checked.
+A target specifies the minimum level it accepts. By default, an input that is only declared
+allows no reuse.
 
-Keeping an input's identity gives nobody the right to keep or read the data. Before
-running again, provable checks access and availability. If an input has gone, it says
-which one. Substituting a fixture makes a new request, which names the original and the
-substitution. Any effect needs its own judgement.
+Keeping an input's identity gives nobody the right to keep or read the data. Before running
+again, provable checks access and availability; if an input is gone, it names which one.
+Substituting a fixture creates a new request naming both the original and the substitution.
+Any effect still needs its own judgement.
 
 ### What is proved
 
-Each decision below is a function of what it is given, stated in Lean beside a function in
-the code that is tested on the same cases. The `proofs` check holds every file to each
-commit.
+Each decision below is a function of what it is given, stated in Lean alongside a function
+in the code that is tested on the same cases. The `proofs` check verifies every file on
+each commit.
 
 | File | What is proved |
 |---|---|
 | [reuse](../proofs/reuse.lean), [rebuild](../proofs/rebuild.lean) | When a reused pass is right; that a run is correct and minimal |
-| [admission](../proofs/admission.lean) | An admitted commit meets each requirement; a refusal names one that is not met |
-| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by whoever can write the ref, a channel never goes back and names only what was good; and one key that signs for every project leads nobody to another project's commit |
+| [admission](../proofs/admission.lean) | An admitted commit meets every requirement; a refusal names one that is not met |
+| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by anyone who can write the ref, a channel never goes backward and names only valid commits; and a single key that signs for every project leads nobody to another project's commit |
 | [hold](../proofs/hold.lean) | A held act is released only by a pinned key, for exactly what was approved, within its time |
-| [service](../proofs/service.lean) | A borrowed service comes back, whoever was killed, and at most one instance runs |
+| [service](../proofs/service.lean) | A borrowed service comes back no matter what was killed, and at most one instance runs |
 | [evidence](../proofs/evidence.lean) | What follows from a complete chain of records behind an admission |
 
-These are proofs of the statements and not of the Rust. `provable show evidence --lean`
-narrows that gap for one of them: it writes a real admission's records as a term, so Lean
-judges the same records the code did.
+These prove the abstract statements rather than the Rust code directly. `provable show
+evidence --lean` narrows that gap for one of them: it writes a real admission's records as
+a Lean term so Lean judges the exact same records the code did.
 
 ### What a step used
 
-A step says what its command used of the machine, so that a person can see which check is
-worth making cheaper, and so that a check can declare a bound and a step can start beside
-others when it fits.
+A step records what its command used of the machine so a person can see which check is
+worth making cheaper, and so a check can declare a bound and start beside other steps when
+it fits.
 
-| What | How it is known | What it can miss |
+| What | How it is measured | What it can miss |
 |---|---|---|
-| Processor time | Measured, once the command has ended | A process that left the step and was waited for by no one in it |
-| Disk | Measured | The same; and on macOS, a process that came and went between two readings |
-| Memory | Sampled: the most the processes held at one reading | A peak between two readings. What two share is counted for each |
-| Energy, macOS | The system's count for each process | A process that came and went between two readings |
-| Energy, Linux, when observed | Estimated: what the processor drew, divided by running time | That some work draws more than other work |
-| Network, when observed | Measured: what programs sent and were sent | What the protocols add. Loopback is left out |
+| Processor time | Measured once the command ends | A process that left the step and was waited on by nothing inside it |
+| Disk | Measured | The same; plus on macOS, a process that started and exited between two readings |
+| Memory | Sampled: the peak held by the processes at one reading | A peak between two readings. Memory shared by two processes is counted for each |
+| Energy, macOS | The system's per-process energy counter | A process that started and exited between two readings |
+| Energy, Linux, when observed | Estimated: total processor draw divided by running time | That some workloads draw more power than others |
+| Network, when observed | Measured: bytes programs sent and received | Protocol overhead. Loopback is excluded |
 
-- An estimate is recorded apart from what was measured, with what it was divided from.
-- What was not counted is left out. A 0 was counted. A number that may be short says so.
-- What earlier runs used is no evidence that a check passes, and is in no key.
+- Estimates are recorded separately from direct measurements, along with what they were
+  derived from.
+- Anything not counted is omitted. A 0 means zero was actually counted. A number that may
+  be incomplete says so.
+- What earlier runs used is not evidence that a check passes, and is never part of a key.
 
-It does not count what others did for the step (a build by Nix's daemon, a service it
-asked), nor the graphics processor's time and energy. And it does not say why: one run
-costing less than another does not show that a change made it so.
+Resource totals do not count work done by other processes on the step's behalf (such as a
+build by the Nix daemon or a service it called), nor GPU time and energy. And numbers alone
+do not explain causes: one run costing less than another does not prove a change caused it.
 
-What a step's phases added to the Nix store, and lost from it, is recorded too, by where each
-path came from. A step slowed by a garbage collection is then told from a slow step.
+What each phase of a step added to or removed from the Nix store is also recorded by where
+each path came from, so a step slowed by garbage collection can be told apart from a slow
+step.
 
 ### An observer of what a step's processes do
 
 Which files a step opened and which programs it started is evidence of what it depends on.
-Seeing it takes a privilege, so the work is split by who needs one:
+Observing this requires privileges, so the work is split by who needs them:
 
-- **The collector** is a small program for each system, run as its own user with the one
+- **The collector** is a small per-OS program run under its own user with the single
   privilege of reading the kernel. It writes one process tree's events as lines. It judges
-  nothing and keeps nothing, and reads nothing while no run is watched.
-- **The observer's logic** is ordinary code of provable's, the same on every system: which
-  process belongs to a step, what a path means, what was outside the key.
-- **A surface** (a menu bar, a page) shows what provable recorded and has no tracing of its
-  own, so two surfaces never disagree.
+  nothing, keeps nothing, and reads nothing when no run is being watched.
+- **The observer's logic** is ordinary provable code, identical across systems: which
+  process belongs to a step, what each path means, and what fell outside the key.
+- **A surface** (a menu bar or web page) displays what provable recorded and does no
+  tracing of its own, so two surfaces never disagree.
 
-The lines are the contract, so a program outside provable may answer as an observer too.
+Because the line format is the contract, a program outside provable can act as an observer
+too.
 
 - **Proven before it is believed.** provable first opens a file with a very long path and
-  looks for that open, whole. An observer that cuts it short or misses it observes nothing
-  for the run.
-- **What it could not see is said**: events lost, an observer that fell behind or stopped,
-  an open it could not place, a file asked for whose outcome it missed, a kind it does not
-  cover. A step in which it saw no process was not observed, since the command was one. None
-  of these ever reads as "opened nothing".
-- **It lives no longer than the run.** The run holds a pipe, and when that closes the
-  observer stops.
-- **It costs something**, so a run somebody waits for is watched only when they ask. A
-  recheck behind a run is watched wherever the machine has a collector: nobody waits for
-  it, and in time it comes to every check.
+  checks that the observer reports the whole path. An observer that truncates or misses it
+  observes nothing for that run.
+- **What it could not see is recorded:** lost events, an observer that fell behind or
+  stopped, an open it could not attribute, a file lookup whose outcome it missed, or an
+  event kind it does not cover. A step where it saw no process was not observed, because
+  the command itself is a process. None of these ever reads as "opened nothing".
+- **It lives no longer than the run.** The run holds a pipe open, and when the pipe closes
+  the observer stops.
+- **It has a cost**, so a run somebody waits for is watched only when they ask. A recheck
+  running behind a run is watched whenever the machine has a collector: nobody waits for
+  it, and over time it covers every check.
 
 What an observer sees audits a declaration and never decides reuse. The first watched runs
-here showed why it is worth having: 47 of 53 looked outside their key, mostly for files
-that were not there. No pass was wrong for it, and a configuration file put at one of those
-paths could have changed the step and left its key as it was.
+here showed why it is worth having: 47 of 53 checks looked outside their key, mostly for
+files that did not exist. No pass was wrong because of it, yet putting a configuration file
+at one of those paths could have changed a step while leaving its key unchanged.
 
 ### Marked data
 
-A marker is a random string of a known shape, planted where nothing declared should read it:
-a variable named like a credential, a file where a tool looks for one. Each step's log and
-outputs are searched for the shape. One that turns up is evidence that something no key
-holds reached what the step made. It shows what flowed, not what was read, and nothing of a
-tool that hides it.
+A marker is a random string of a known shape, planted where nothing declared should read
+it: a variable named like a credential, or a file where a tool looks for one. Each step's
+log and outputs are searched for that shape. One that turns up is evidence that something
+outside the key reached what the step produced. It shows what flowed out, not everything
+that was read, and misses any tool that hides it.
 
 ### Sampling a run
 
-Whoever waits on a step needs its evidence before the end: what has happened, and whether
-waiting longer will tell them anything. A shell loop over a log answers badly. It shows
-nothing until the end, takes a printed word for a signal, and cannot tell slow from stuck.
-`provable sample` reads a run while it goes, or after:
+Whoever waits on a step needs evidence before it ends: what has happened so far, and
+whether waiting longer will tell them anything. A shell loop over a log answers this badly:
+it shows nothing until the end, mistakes printed words for signals, and cannot tell slow
+from stuck. `provable sample` reads a run while it is going or after it finishes:
 
-- **A command's output means nothing to provable.** What changed is said on a channel of its
-  own as a typed event. When events were lines of the output, buffering delayed them,
-  wrappers swallowed them, and anything that could print could send one.
-- **The channel is a file**, not a socket: a sender never waits, needs nobody listening, and
-  does nothing at all outside provable. Only provable writes the record, with when each
-  event happened and where in the log.
-- **Silence is never the signal.** A reused step says it was reused and by which pass. A
-  wait says what it waits for and who holds it. A run that died is told from one that is
-  slow.
-- **A wait is bounded by what is ordinary.** Earlier runs say how long each part takes: a
-  run beginning, a command, one test, the gap between two events. A wait past that wakes
-  the reader with the comparison in words, and each wake doubles the bound for the next.
-  With no earlier runs there is nothing to compare with, and the wait says so.
-- **One reader for every step.** A check, a build, a deployment and a run on another machine
-  are read the same way, so nobody writes a remote loop. A program that shows runs reads
-  them through the same library, `provable-steps`, and starts no command.
-- **A record that cannot be read is said**, with why, by whatever counts records: one of a
-  later form is neither damage nor nothing. Where a record would decide something, one that
-  cannot be read is no evidence.
-- **Looking is recorded and changes nothing.** So how well a step was watched is itself
-  measurable: what was missed, what was asked for nothing, how late each event was seen.
+- **A command's output means nothing to provable.** State changes arrive on their own
+  channel as typed events. When events were lines in standard output, buffering delayed
+  them, wrappers swallowed them, and anything able to print could emit one.
+- **The channel is a file**, not a socket: a sender never blocks, needs nobody listening,
+  and does nothing at all outside provable. Only provable writes the record, noting when
+  each event happened and where it sits in the log.
+- **Silence is never the signal.** A reused step says it was reused and names the pass. A
+  wait says what it is waiting for and who holds it. A run that died is told apart from one
+  that is slow.
+- **A wait is bounded by what is ordinary.** Earlier runs show how long each part usually
+  takes: starting a run, running a command, running one test, and the gap between two
+  events. Waiting past that wakes the reader with the comparison in plain words, and each
+  wake doubles the bound for the next. With no earlier runs there is nothing to compare
+  against, and the wait says so.
+- **One reader for every step.** Checks, builds, deployments, and runs on other machines
+  are read the same way, so nobody writes a remote polling loop. Any program showing
+  runs reads them through the same library, `provable-steps`, and starts no command.
+- **Unreadable records are reported**, with the reason, by whatever counts records: a
+  record of a newer format is neither corruption nor nothing. Where a record would decide
+  something, an unreadable record is no evidence.
+- **Looking is recorded and changes nothing.** That makes the quality of watching a step
+  measurable too: what was missed, what was polled needlessly, and how late each event was
+  seen.
 
 ## A change on its way
 
