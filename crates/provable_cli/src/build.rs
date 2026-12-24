@@ -476,7 +476,7 @@ impl Making<'_> {
             Err(why) => record.observe("fetched_first", json!({ "not": why })),
         }
         let held = self.hold_machine(record, phases);
-        let watching = crate::step::Quiet::watch(&log_path);
+        let watching = crate::command::Quiet::watch(&log_path);
         let began = Instant::now();
         let built = phases.time("command", || {
             nix.build(&installables, &self.links.join(name), &mut building)

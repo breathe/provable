@@ -6,6 +6,7 @@
 use crate::cache::{CacheConfig, evict};
 use crate::check::{Given, Member, Phases, Refused, StoreWatch, Within, cause};
 use crate::check::{key_inputs, scratch_folder, system_updated};
+use crate::command::{Seen, Watched};
 use crate::confine::Confinement;
 use crate::nix::{Nix, Spec};
 use crate::passes::Records;
@@ -795,9 +796,13 @@ impl Step<'_> {
             true => crate::reads::Watch::begin(&prepared.directory, &keyed.manifest),
             false => Err(crate::reads::KEEPS_A_CACHE.to_owned()),
         });
-        let (process, supervised, quiet, wrote) = phases.time("command", || {
+        let (process, ran) = phases.time("command", || {
             launch(spec, prepared, &log_path, limits, self.interrupted)
         });
+        let (supervised, quiet, wrote) = match ran {
+            Ok(seen) => (seen.supervised, Some(seen.quiet), seen.wrote),
+            Err(error) => (Err(error), None, None),
+        };
         match watching.map(crate::reads::Watch::end) {
             Ok(seen) => {
                 let read = json!({ "files": seen.files, "read": seen.read.len() });
@@ -1394,12 +1399,7 @@ fn launch(
     log_path: &Path,
     limits: Limits,
     interrupted: &AtomicBool,
-) -> (
-    Process,
-    Result<Supervision, String>,
-    Option<f64>,
-    Option<crate::stderr::Wrote>,
-) {
+) -> (Process, std::io::Result<Seen>) {
     let mut process = Process {
         program: prepared.program.clone(),
         arguments: prepared.arguments.clone(),
@@ -1410,14 +1410,16 @@ fn launch(
         signal: None,
         logs: vec![log_path.display().to_string()],
     };
-    let mut quiet = None;
-    let mut wrote = None;
-    let result = (|| -> std::io::Result<Supervision> {
+    let ran = (|| {
         let log = log_begun(log_path, spec)?;
-        if spec.silent && spec.detached {
-            return Err(std::io::Error::other(
-                "a detached check's output is written by the machine's service manager, so it cannot be silent",
-            ));
+        // A detached command is started by the machine's service manager.
+        let refused = match (spec.detached, spec.silent, spec.host) {
+            (true, true, _) => Some("writes the output of a detached check, so it cannot be silent"),
+            (true, _, false) => Some("starts a detached check, so it is a host check: give it host = true"),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            return Err(std::io::Error::other(format!("the machine's service manager {why}")));
         }
         // The step's own events (docs/design.md, Sampling a run): its start here, its end
         // when its record is written. An event says when, so a reader knows how long the
@@ -1436,110 +1438,39 @@ fn launch(
             .current_dir(&prepared.directory)
             .env_clear()
             .envs(&prepared.environment)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?);
-        // A check predicted to write nothing to its standard error is given a pipe for it:
-        // what comes through is copied to the log and counted (`stderr`).
-        let copying = match spec.silent {
-            true => {
-                let (pipe, copying) = crate::stderr::copy(log)?;
-                command.stderr(pipe);
-                Some(copying)
-            }
-            false => {
-                command.stderr(log);
-                None
-            }
+            .stdin(Stdio::null());
+        let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
+        let scratch = prepared.scratch.join(".provable").join("detached");
+        let detached = spec.detached.then(|| crate::detached::Job {
+            label: format!("provable.check.{run}.{}", spec.name),
+            program: &prepared.program,
+            arguments: &prepared.arguments,
+            directory: &prepared.directory,
+            environment: &prepared.environment,
+            log: log_path,
+            scratch: &scratch,
+        });
+        let channel = crate::events::channel(&prepared.scratch);
+        let watched = Watched {
+            run_dir,
+            step: &spec.name,
+            log_path,
+            log,
+            silent: spec.silent,
+            following: Some(crate::events::Follow::start(&channel, run_dir, &spec.name)?),
+            detached,
+            limits,
+            interrupted,
         };
-        let watching = Quiet::watch(log_path);
-        let mut history = crate::usage::History::begin(run_dir, &spec.name);
-        // What the command sends on its channel is recorded among the step's events as it
-        // arrives, and all of it before the step says its end.
-        let following = crate::events::Follow::start(&crate::events::channel(&prepared.scratch), run_dir, &spec.name)?;
-        let supervised = if spec.detached {
-            // Started by the machine's service manager, apart from provable's processes;
-            // only a host check may be.
-            if !spec.host {
-                Err(std::io::Error::other(
-                    "a detached check is started by the machine's service manager and so is a host check: give it host = true",
-                ))
-            } else {
-                drop(command);
-                let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
-                let job = crate::detached::Job {
-                    label: format!("provable.check.{run}.{}", spec.name),
-                    program: &prepared.program,
-                    arguments: &prepared.arguments,
-                    directory: &prepared.directory,
-                    environment: &prepared.environment,
-                    log: log_path,
-                    scratch: &prepared.scratch.join(".provable").join("detached"),
-                };
-                crate::detached::run(&job, limits, interrupted, &mut |used| history.told(used))
-            }
-        } else {
-            provable_supervise::run_telling(command, limits, interrupted, &mut |used| history.told(used))
-        };
-        following.finish();
-        quiet = Some(watching.longest());
-        wrote = copying.and_then(crate::stderr::Copy::finish);
-        supervised
+        crate::command::run(command, watched)
     })();
     process.ended = Some(timestamp(SystemTime::now()));
-    match result {
-        Ok(supervision) => {
-            process.exit_code = supervision.status.and_then(|s| s.code());
-            process.signal = supervision.status.and_then(|s| s.signal());
-            (process, Ok(supervision), quiet, wrote)
-        }
-        Err(error) => (process, Err(error.to_string()), quiet, wrote),
+    if let Ok(Ok(supervision)) = ran.as_ref().map(|seen| &seen.supervised) {
+        process.exit_code = supervision.status.and_then(|s| s.code());
+        process.signal = supervision.status.and_then(|s| s.signal());
     }
+    (process, ran)
 }
-
-/// The longest a command goes without adding to its log, measured while it runs: the log's
-/// size is looked at a few times a second, by its metadata, and never read. The command is
-/// given the file itself, so this is the only place its silences can be timed.
-pub(crate) struct Quiet {
-    stop: std::sync::mpsc::Sender<()>,
-    watcher: std::thread::JoinHandle<Duration>,
-}
-
-impl Quiet {
-    /// How often the log's size is looked at.
-    const EVERY: Duration = Duration::from_millis(250);
-
-    pub(crate) fn watch(log: &Path) -> Quiet {
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        let log = log.to_path_buf();
-        let watcher = std::thread::spawn(move || {
-            let size = || fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
-            let (mut held, mut since, mut longest) = (size(), Instant::now(), Duration::ZERO);
-            loop {
-                // Told to stop, or whoever would tell is gone: the last stretch counts too.
-                let over = !matches!(
-                    stopped.recv_timeout(Self::EVERY),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                );
-                let now = size();
-                if now != held || over {
-                    longest = longest.max(since.elapsed());
-                    (held, since) = (now, Instant::now());
-                }
-                if over {
-                    return longest;
-                }
-            }
-        });
-        Quiet { stop, watcher }
-    }
-
-    /// Stop watching: the longest stretch, in seconds.
-    pub(crate) fn longest(self) -> f64 {
-        let _ = self.stop.send(());
-        self.watcher.join().map(|longest| longest.as_secs_f64()).unwrap_or(0.0)
-    }
-}
-
 /// The step's log, open to add to: made with its header line when it does not exist yet.
 fn log_begun(log_path: &Path, spec: &Spec) -> std::io::Result<File> {
     fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;

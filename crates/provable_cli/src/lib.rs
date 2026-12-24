@@ -2,7 +2,7 @@
 //! run the same code as the binary.
 
 // What running a step needs is a crate of its own, and is named here as the rest is.
-pub use provable_computation::{cache, confine, detached, events, said, scratch, stderr, usage};
+pub use provable_computation::{cache, command, confine, detached, events, said, scratch, stderr, usage};
 
 // First, so that every module after it prints by its macros.
 #[macro_use]

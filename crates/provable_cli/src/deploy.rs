@@ -1170,26 +1170,7 @@ fn call(
                 .stdin(match turn {
                     Some(turn) => turn.0.try_clone()?.into(),
                     None => std::process::Stdio::null(),
-                })
-                .stdout(out.try_clone()?);
-            // A detached verify is a job of the service manager's, which writes its output
-            // and its standard error to the log itself.
-            let detached = attempt.step == "verify" && wanted.verify_detached;
-            // A verify command is predicted to write nothing to its standard error: it is
-            // given a pipe for it, and what comes through is copied to the log and counted
-            // (`stderr`). A deploy command's goes to the log as its output does.
-            let copying = match (attempt.step == "verify", detached) {
-                (_, true) => None,
-                (true, false) => {
-                    let (pipe, copying) = crate::stderr::copy(out)?;
-                    program.stderr(pipe);
-                    Some(copying)
-                }
-                (false, false) => {
-                    program.stderr(out);
-                    None
-                }
-            };
+                });
             if let Some(id) = approved {
                 program.env(crate::hold::APPROVED_VARIABLE, id);
             }
@@ -1201,59 +1182,49 @@ fn call(
                 timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
                 ..Default::default()
             };
-            let watching = crate::step::Quiet::watch(&log_path);
-            let mut history = crate::usage::History::begin(&run_dir, attempt.step);
             let following = channel
                 .as_deref()
                 .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
-            let supervised = match detached {
-                false => provable_supervise::run_telling(
-                    program,
-                    limits,
-                    &std::sync::atomic::AtomicBool::new(false),
-                    &mut |used| history.told(used),
-                ),
-                true => {
-                    // The job's environment is the verify's own variables and what launchd
-                    // gives every job of the user's, never the caller's: it does not differ
-                    // with who asked.
-                    let environment: std::collections::BTreeMap<String, String> = program
-                        .get_envs()
-                        .filter_map(|(name, value)| {
-                            Some((
-                                name.to_string_lossy().into_owned(),
-                                value?.to_string_lossy().into_owned(),
-                            ))
-                        })
-                        .collect();
-                    let directory = dir.clone();
-                    let job = crate::detached::Job {
-                        label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
-                        program: command,
-                        arguments: std::slice::from_ref(&wanted.path),
-                        directory: &directory,
-                        environment: &environment,
-                        log: &log_path,
-                        scratch: &run_dir.join("detached"),
-                    };
-                    crate::detached::run(&job, limits, &std::sync::atomic::AtomicBool::new(false), &mut |used| {
-                        history.told(used)
-                    })
-                }
+            // A verify may be a job of the service manager's. The job's environment is then
+            // the verify's own variables and what launchd gives every job of the user's,
+            // never the caller's: it does not differ with who asked.
+            let verify = attempt.step == "verify";
+            let said = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+            let environment = program
+                .get_envs()
+                .filter_map(|(name, value)| Some((said(name), said(value?))))
+                .collect();
+            let scratch = run_dir.join("detached");
+            let detached = (verify && wanted.verify_detached).then(|| crate::detached::Job {
+                label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
+                program: command,
+                arguments: std::slice::from_ref(&wanted.path),
+                directory: dir,
+                environment: &environment,
+                log: &log_path,
+                scratch: &scratch,
+            });
+            let watched = crate::command::Watched {
+                run_dir: &run_dir,
+                step: attempt.step,
+                log_path: &log_path,
+                log: out,
+                // A verify command is predicted to write nothing to its standard error. A
+                // deploy command's goes to the log as its output does.
+                silent: verify,
+                following,
+                detached,
+                limits,
+                interrupted: &std::sync::atomic::AtomicBool::new(false),
             };
-            if let Some(following) = following {
-                following.finish();
-            }
-            let quiet = watching.longest();
-            let wrote = copying.and_then(crate::stderr::Copy::finish);
+            let seen = crate::command::run(program, watched)?;
             if first {
-                attempt.quiet.set(Some(quiet));
-                attempt
-                    .usage
-                    .replace(supervised.as_ref().ok().and_then(|ended| ended.usage.clone()));
-                *attempt.wrote.borrow_mut() = wrote;
+                attempt.quiet.set(Some(seen.quiet));
+                let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.clone());
+                attempt.usage.replace(used);
+                *attempt.wrote.borrow_mut() = seen.wrote;
             }
-            supervised
+            seen.supervised
         });
     let finished = SystemTime::now();
     let (exit, stopped) = match &supervised {

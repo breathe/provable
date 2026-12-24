@@ -5,6 +5,7 @@
 //! it declares.
 
 pub mod cache;
+pub mod command;
 pub mod confine;
 pub mod detached;
 pub mod events;
