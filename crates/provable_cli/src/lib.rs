@@ -7,6 +7,7 @@ pub use provable_computation::{cache, confine, detached, events, said, scratch, 
 pub mod admit;
 pub mod answer;
 pub mod ask;
+pub mod asked;
 pub mod attempt;
 pub mod audit;
 pub mod authorities;
@@ -26,6 +27,7 @@ pub mod earlier;
 pub mod evidence;
 pub mod gate;
 pub mod git;
+pub mod given;
 pub mod help;
 pub mod hint;
 pub mod hold;

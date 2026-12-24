@@ -142,12 +142,7 @@ pub struct Deployment {
 }
 
 /// This machine's routes: the file named, or what `PROVABLE_AUTHORITIES` holds or names.
-/// [`machine_routes`], for the `provable` command.
-pub fn machine_routes_of(file: Option<&str>) -> Result<provable_trust::Routes, String> {
-    machine_routes(file)
-}
-
-pub(crate) fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
+pub fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
     let named = match file {
         Some(file) => file.to_owned(),
         None => crate::machine::told("PROVABLE_AUTHORITIES").unwrap_or_default(),

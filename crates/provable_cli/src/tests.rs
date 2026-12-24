@@ -1,3 +1,4 @@
+use crate::asked::USAGE;
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
 use crate::nix::{Nix, NixCli, ShellRef, Spec};
@@ -2749,8 +2750,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!(
-        admit answer ask attempt audit authorities brought build change channel check claims collect
-        converge costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
+        admit answer ask asked attempt audit authorities brought build change channel check claims collect
+        converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs order outstanding passes project publish reach reads recheck red root roots run
         sample schedule shared shell signal status subject take tree turn
     );
@@ -2947,11 +2948,74 @@ fn a_steps_record_describes_every_output_it_holds() {
     assert!(unwritten.is_empty(), "described and never written: {unwritten:?}");
 }
 
-/// The usage text of the command, as it is written.
-fn usage() -> &'static str {
-    let main = include_str!("main.rs");
-    let usage = &main[main.find("const USAGE").unwrap()..];
-    &usage[..usage.find("\";").unwrap()]
+/// Every line of the usage text is read as it is written, with all its options; and with one
+/// more that it does not have, the command is refused for that one. No option is taken that
+/// the text does not name.
+#[test]
+fn a_command_takes_the_options_of_its_usage_and_no_other() {
+    let (_, every) = USAGE.split_once("every command and its options").unwrap();
+    let mut read = 0;
+    // Of two options that say one thing, each is typed in a turn of its own.
+    for second in [false, true] {
+        // The forms of `root` that share a line are typed one by one.
+        let root = [
+            "root show ID [--socket PATH]",
+            "root grant HOST SCOPE [--for SECONDS] [--holder WHO] [--authority NAME] [--routes FILE]",
+        ];
+        let lines = every.lines().skip(1).filter(|line| {
+            !["--help [all", "root pending|", "root approve"]
+                .iter()
+                .any(|odd| line.contains(odd))
+        });
+        for line in lines.chain(root) {
+            let line = line.split(" [the ").next().unwrap();
+            let mut said: Vec<&str> = vec![];
+            let mut parts = line.trim().trim_start_matches("provable ").split(" | ");
+            let mut before = parts.next().unwrap().to_owned();
+            for after in parts {
+                let (first, last) = before.rsplit_once('[').unwrap();
+                let (other, rest) = after.split_once(']').unwrap();
+                before = format!("{first} {} {rest}", if second { other } else { last });
+            }
+            let line = before.replace(['[', ']'], " ").replace("...", " ");
+            for word in line.split_whitespace() {
+                said.push(match word {
+                    "SECONDS" | "N" | "COUNT" | "SIZE" => "1",
+                    "NAME=FILE" => "cache=/file",
+                    "FORMAT" => "fish",
+                    _ if word.contains('|') => word.split('|').next().unwrap(),
+                    _ => word,
+                });
+            }
+            // Who watches a run on another system is a program: the collector is Linux's.
+            // And one line for a harness takes neither of the options for a prompt.
+            let odd = |word: &&str| match word {
+                &"--observe" => !cfg!(target_os = "linux"),
+                word => *word == "--deferred",
+            };
+            said.retain(|word| !odd(word));
+            let typed = |more: Option<&str>| {
+                let at = said.iter().position(|word| *word == "--").unwrap_or(said.len());
+                let words = said[..at].iter().copied().chain(more).chain(said[at..].iter().copied());
+                crate::asked::read(words.map(str::to_owned).collect()).map(|_| ())
+            };
+            assert_eq!(typed(None), Ok(()), "{said:?}");
+            let refused = typed(Some("--nothing")).unwrap_err();
+            assert!(refused.contains("unexpected \"--nothing\""), "{said:?}: {refused}");
+            read += 1;
+        }
+    }
+    assert!(read > 100, "{read} lines were read");
+    let code = include_str!("asked.rs")
+        .split_once("provable authority endorse NAME")
+        .unwrap()
+        .1;
+    let option = |c: char| c.is_ascii_lowercase() || c == '-';
+    let (taken, named) = (
+        words(code, "\"--", option),
+        words(&USAGE.replace([' ', '['], "\""), "\"--", option),
+    );
+    assert_eq!(taken.difference(&named).collect::<Vec<_>>(), Vec::<&String>::new());
 }
 
 /// Each command's `--help` describes the options its usage has and no others, each on a line
@@ -2959,7 +3023,7 @@ fn usage() -> &'static str {
 /// lists the commands there are.
 #[test]
 fn a_commands_help_describes_every_option_of_its_usage() {
-    let usage = usage();
+    let usage = USAGE;
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
     let reference = include_str!("../../../docs/reference.md");
     let mut listed = std::collections::BTreeSet::new();
@@ -3029,7 +3093,7 @@ fn typed(words: &str) -> Vec<String> {
 #[test]
 fn help_is_of_the_command_that_was_typed() {
     let first = |asks: &str| {
-        let help = crate::help::asked(&typed(asks), usage()).unwrap_or_else(|| panic!("no help for {asks}"));
+        let help = crate::help::asked(&typed(asks), USAGE).unwrap_or_else(|| panic!("no help for {asks}"));
         help.lines().nth(1).unwrap().trim().to_owned()
     };
     for (asks, begins) in [
@@ -3050,7 +3114,7 @@ fn help_is_of_the_command_that_was_typed() {
         assert!(first(asks).starts_with(begins), "{asks}: {}", first(asks));
     }
     // A form's own help is named where the command's is read.
-    let prove = crate::help::asked(&typed("prove --help"), usage()).unwrap();
+    let prove = crate::help::asked(&typed("prove --help"), USAGE).unwrap();
     assert!(prove.contains("\n  provable prove --builds --help"), "{prove}");
     for not_ours in [
         "run tests -- tool --help",
@@ -3058,7 +3122,7 @@ fn help_is_of_the_command_that_was_typed() {
         "prove tests",
         "nothing --help",
     ] {
-        assert_eq!(crate::help::asked(&typed(not_ours), usage()), None, "{not_ours}");
+        assert_eq!(crate::help::asked(&typed(not_ours), USAGE), None, "{not_ours}");
     }
 }
 
@@ -3068,7 +3132,7 @@ fn help_is_of_the_command_that_was_typed() {
 fn the_reference_names_every_variable_and_attribute() {
     let reference = include_str!("../../../docs/reference.md");
     let code = [
-        include_str!("main.rs"),
+        include_str!("asked.rs"),
         // The variable a program is given its event channel in is named by the crate it
         // sends with.
         include_str!("../../provable_events/src/lib.rs"),
@@ -3232,11 +3296,8 @@ fn the_reference_names_every_variable_and_attribute() {
 #[test]
 fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
     use std::collections::BTreeSet;
-    let main = include_str!("main.rs");
-    let usage = &main[main.find("const USAGE").unwrap()..];
-    let usage = &usage[..usage.find("\";").unwrap()];
     // A machine's upkeep command is named by the word after `machine`, which is one too.
-    let commands: BTreeSet<&str> = usage
+    let commands: BTreeSet<&str> = USAGE
         .lines()
         .filter_map(|line| line.split_once("provable ").map(|(_, rest)| rest))
         .flat_map(|rest| {
