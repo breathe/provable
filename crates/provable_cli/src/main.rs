@@ -14,6 +14,7 @@ use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::run::{SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update};
+use provable_cli::{eprintln, print, println};
 use provable_observation::observer::Asked as Observer;
 use provable_steps::attempt::Came;
 use std::path::{Path, PathBuf};
@@ -47,18 +48,11 @@ fn status_of(status: std::process::ExitStatus) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-/// Print `found` as one JSON document, or as the lines `said` makes of it. A reader that has
-/// read enough (`| head`) closes the pipe: that ends the saying, and is no failure.
+/// Print `found` as one JSON document, or as the lines `said` makes of it.
 fn say(json: bool, found: &impl serde::Serialize, said: impl FnOnce() -> Vec<String>) {
-    let lines = match json {
-        true => vec![serde_json::to_string_pretty(found).expect("plain data")],
-        false => said(),
-    };
-    let mut out = std::io::stdout().lock();
-    for line in lines {
-        if std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes()).is_err() {
-            break;
-        }
+    match json {
+        true => println!("{}", serde_json::to_string_pretty(found).expect("plain data")),
+        false => said().iter().for_each(|line| println!("{line}")),
     }
 }
 

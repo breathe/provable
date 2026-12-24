@@ -188,3 +188,19 @@ fn every_commands_help_is_said_and_nothing_is_done() {
         assert_eq!(empty.path().read_dir().unwrap().count(), 0, "{command} left something");
     }
 }
+
+/// A reader that has read enough closes the pipe, and that changes nothing of what the
+/// command does or how it ends.
+#[test]
+fn a_reader_that_stops_reading_is_no_failure() {
+    let ends = |arguments: &[&str]| {
+        let (unread, to) = std::io::pipe().unwrap();
+        drop(unread);
+        let mut command = Command::new(provable());
+        command.args(arguments).stdout(to.try_clone().unwrap()).stderr(to);
+        command.status().unwrap().code()
+    };
+    // What it says on standard output, and why it refuses on standard error.
+    assert_eq!(ends(&["guide", "docs"]), Some(0));
+    assert_eq!(ends(&["show", "nothing-of-this-name"]), Some(2));
+}
