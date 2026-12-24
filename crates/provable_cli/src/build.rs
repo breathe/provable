@@ -7,14 +7,16 @@
 //! reads the flake's revision or time (its derivation differs when the same source is given
 //! another) is refused, so a commit that changes nothing rebuilds nothing.
 
-use crate::check::{Outcome, Phases, Report, cause};
+use crate::check::{Outcome, Phases, Report};
 use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
+use crate::step::Ended;
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -183,8 +185,17 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         };
         said(json!({ "kind": "step", "check": entry.name, "phase": "started" }));
         let mut phases = Phases::default();
-        let machine = options.roots.as_deref();
-        let mut record = one(nix, &cache, &links, &run_dir, position, entry, machine, &mut phases);
+        let making = Making {
+            nix,
+            cache: &cache,
+            links: &links,
+            run_dir: &run_dir,
+            run: &run,
+            machine: options.roots.as_deref(),
+            entry,
+            outputs: entry.outputs.values().cloned().collect(),
+        };
+        let mut record = making.step(position, &mut phases);
         // Where its time went, whatever became of it, and the run's own before any step.
         record.observe("phases", json!(&phases));
         record.observe("evaluation_seconds", evaluated);
@@ -281,311 +292,299 @@ pub fn write_lock(
     }
 }
 
-/// `machine` is the cache folder whose machine lock a build holds shared while Nix builds,
-/// so that an exclusive check elsewhere does not run beside it; none where no cache folder is
-/// given. `phases` is told how long each part takes, by the names a check's have where they
-/// are the same thing: `command` is Nix building, and `exclusive` the wait for the machine.
-#[allow(clippy::too_many_arguments)]
-fn one(
-    nix: &dyn Nix,
-    cache: &BinaryCache,
-    links: &Path,
-    run_dir: &Path,
-    position: u32,
-    entry: &Entry,
-    machine: Option<&Path>,
-    phases: &mut Phases,
-) -> StepRecord {
-    let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
-    // What became of each part, among the step's events as it happens.
-    let part = |phase: &str, more: serde_json::Value| {
-        let mut event = json!({ "kind": "build", "entry": entry.name, "phase": phase });
-        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
-            event.extend(more.clone());
+/// An entry to have in the binary cache: there already, or built, pushed and read back.
+struct Making<'a> {
+    nix: &'a dyn Nix,
+    cache: &'a BinaryCache,
+    links: &'a Path,
+    run_dir: &'a Path,
+    run: &'a str,
+    /// The cache folder whose machine lock a build holds shared while Nix builds, so that an
+    /// exclusive check elsewhere does not run beside it; none where no cache folder is given.
+    machine: Option<&'a Path>,
+    entry: &'a Entry,
+    outputs: Vec<String>,
+}
+
+impl Making<'_> {
+    /// The entry's step. `phases` is told how long each part takes, by the names a check's
+    /// have where they are the same thing: `command` is Nix building, and `exclusive` the
+    /// wait for the machine.
+    fn step(&self, position: u32, phases: &mut Phases) -> StepRecord {
+        let entry = self.entry;
+        let mut record = StepRecord {
+            run: self.run.into(),
+            position,
+            step: entry.name.clone(),
+            attempt: 1,
+            kind: Kind::Computation,
+            acts_as: ActsAs::Nobody,
+            state: State::Failed,
+            cause: None,
+            // A build's key is its derivation: Nix names its outputs by it.
+            key: Some(entry.drv.clone()),
+            reused_from: None,
+            output: Default::default(),
+            processes: vec![],
+            trust: vec![],
+            started: Some(timestamp(SystemTime::now())),
+            ended: None,
+        };
+        record.observe("drv", entry.drv.clone());
+        record.observe("outputs", json!(entry.outputs));
+        record.observe("binary_cache", self.cache.url.clone());
+        match self.make(&mut record, phases) {
+            Ok(state) => record.state = state,
+            Err(ended) => (record.state, record.cause) = (ended.state, ended.cause),
         }
-        let _ = crate::events::say(run_dir, &entry.name, event);
-    };
-    let mut record = StepRecord {
-        run: run.into(),
-        position,
-        step: entry.name.clone(),
-        attempt: 1,
-        kind: Kind::Computation,
-        acts_as: ActsAs::Nobody,
-        state: State::Failed,
-        cause: None,
-        // A build's key is its derivation: Nix names its outputs by it.
-        key: Some(entry.drv.clone()),
-        reused_from: None,
-        output: Default::default(),
-        processes: vec![],
-        trust: vec![],
-        started: Some(timestamp(SystemTime::now())),
-        ended: None,
-    };
-    record.observe("drv", entry.drv.clone());
-    record.observe("outputs", json!(entry.outputs));
-    record.observe("binary_cache", cache.url.clone());
-    let finish = |mut record: StepRecord, state: State, cause| {
-        record.state = state;
-        record.cause = cause;
         record.ended = Some(timestamp(SystemTime::now()));
         record
-    };
-    let name = &entry.name;
-
-    if entry.drv != entry.drv_without_revision {
-        let summary = format!(
-            "{name} reads the flake's revision or time, so every commit would rebuild it; \
-             take what needs the commit from the lock instead"
-        );
-        let details = json!({ "drv": entry.drv, "drv_with_another_revision": entry.drv_without_revision });
-        return finish(record, State::Failed, cause("reads_revision", summary, details, vec![]));
     }
-    if let Some(reads) = &cache.reads {
-        record.trust.push(reads.used());
-    }
-    let outputs: Vec<String> = entry.outputs.values().cloned().collect();
 
-    // Present and signed: the cache's answer is the evidence, and nothing is built.
-    let asked = phases.time("ask_cache", || {
-        nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref())
-    });
-    let missing = match asked {
-        Ok(missing) => missing,
-        Err(error) => {
-            let summary = format!("the binary cache {} could not be asked for {name}", cache.url);
-            return finish(
-                record,
-                State::Failed,
-                cause("cache_unreadable", summary, json!({ "error": error }), vec![]),
+    fn make(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<State, Ended> {
+        let (name, entry) = (&self.entry.name, self.entry);
+        if entry.drv != entry.drv_without_revision {
+            let summary = format!(
+                "{name} reads the flake's revision or time, so every commit would rebuild it; \
+                 take what needs the commit from the lock instead"
             );
+            let details = json!({ "drv": entry.drv, "drv_with_another_revision": entry.drv_without_revision });
+            return Err(Ended::failed("reads_revision", summary, details));
         }
-    };
-    part(
-        "cache_asked",
-        json!({ "binary_cache": cache.url, "missing": missing.len() }),
-    );
-    if missing.is_empty() {
-        let read = phases.time("read_back", || {
-            nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
-        });
-        match read {
-            Ok(()) => {
-                record.observe("read_back", "verified");
-                // What a reused build stands on is the cache that holds it, signed.
-                record.reused_from = Some(cache.url.clone());
-                // Nothing is built in this run: said at once, as a reused check says it.
-                let _ = crate::events::say(
-                    run_dir,
-                    name,
-                    json!({ "kind": "reused", "check": name, "from": cache.url }),
-                );
-                return finish(record, State::Reused, None);
-            }
-            // Present but not wholly there or not signed as declared: push it again.
-            Err(error) => record.observe("read_back_before_push", error),
+        if let Some(reads) = &self.cache.reads {
+            record.trust.push(reads.used());
         }
-    } else {
-        record.observe("missing", json!(missing));
-    }
-
-    let signs = match &cache.signs {
-        Ok(signs) => signs.as_ref(),
-        Err(refusal) => {
-            let summary = format!("{name} is not in the binary cache, and this machine may not sign it");
-            return finish(
-                record,
-                State::Failed,
-                cause("no_authority", summary, json!({ "refusal": refusal }), vec![]),
+        if self.is_there(record, phases)? {
+            return Ok(State::Reused);
+        }
+        let may_not = |what: &str, refusal: &String| {
+            let summary = format!("{name} is not in the binary cache, and this machine may not {what} it");
+            Ended::failed("no_authority", summary, json!({ "refusal": refusal }))
+        };
+        let signs = self.cache.signs.as_ref().map_err(|refusal| may_not("sign", refusal))?;
+        let signs = signs.as_ref().ok_or_else(|| {
+            let summary = format!(
+                "{name} is not in the binary cache, and nothing signs it: the flake names no provable.binaryCache.signAuthority, the authority whose key this machine would sign with"
             );
-        }
-    };
-    let Some(key) = signs.map(|signs| signs.file.as_path()) else {
-        let summary = format!(
-            "{name} is not in the binary cache, and nothing signs it: the flake names no provable.binaryCache.signAuthority, the authority whose key this machine would sign with"
-        );
-        return finish(
-            record,
-            State::Failed,
-            cause("no_signing_key", summary, json!({}), vec![]),
-        );
-    };
-    if let Some(signs) = signs {
+            Ended::failed("no_signing_key", summary, json!({}))
+        })?;
         // What it signs with is said too: which records stand on which algorithm is then
         // answered from the records.
         record.trust.push(format!("{}, signing with ed25519", signs.used()));
+        self.build(record, phases)?;
+        let writes = self.cache.writes.as_ref().map_err(|refusal| may_not("push", refusal))?;
+        if let Some(writes) = writes {
+            record.trust.push(writes.used());
+        }
+        self.push(&signs.file, writes.as_ref(), record, phases)?;
+        Ok(State::Succeeded)
     }
-    let installables = vec![format!("{}^*", entry.drv)];
-    // The step's log is what the builders print and what Nix says of the build, as it is
-    // said; which derivation is built where, and what is fetched instead, are events.
-    let log_path = crate::events::log(run_dir, name);
-    let mut log = fs::create_dir_all(log_path.parent().expect("logs/<entry>.log"))
-        .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
-        .ok();
-    let mut building = |said: crate::nix::Building| {
-        use std::io::Write as _;
-        match said {
+
+    /// Say what became of a part, among the step's events as it happens.
+    fn say(&self, phase: &str, more: Value) {
+        let mut event = json!({ "kind": "build", "entry": self.entry.name, "phase": phase });
+        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
+            event.extend(more.clone());
+        }
+        let _ = crate::events::say(self.run_dir, &self.entry.name, event);
+    }
+
+    /// Whether the cache's copy is wholly there and signed as declared.
+    fn read_back(&self, phases: &mut Phases) -> Result<(), String> {
+        let (nix, cache) = (self.nix, self.cache);
+        phases.time("read_back", || {
+            nix.read_back(&cache.url, &cache.public_keys, &self.outputs, cache.reads.as_ref())
+        })
+    }
+
+    /// Whether the cache has it, present and signed: the cache's answer is the evidence, and
+    /// nothing is built.
+    fn is_there(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<bool, Ended> {
+        let (name, cache) = (&self.entry.name, self.cache);
+        let asked = phases.time("ask_cache", || {
+            self.nix.cache_missing(&cache.url, &self.outputs, cache.reads.as_ref())
+        });
+        let missing = asked.map_err(|error| {
+            let summary = format!("the binary cache {} could not be asked for {name}", cache.url);
+            Ended::failed("cache_unreadable", summary, json!({ "error": error }))
+        })?;
+        self.say(
+            "cache_asked",
+            json!({ "binary_cache": cache.url, "missing": missing.len() }),
+        );
+        if !missing.is_empty() {
+            record.observe("missing", json!(missing));
+            return Ok(false);
+        }
+        // Present but not wholly there or not signed as declared: push it again.
+        if let Err(error) = self.read_back(phases) {
+            record.observe("read_back_before_push", error);
+            return Ok(false);
+        }
+        record.observe("read_back", "verified");
+        // What a reused build stands on is the cache that holds it, signed.
+        record.reused_from = Some(cache.url.clone());
+        // Nothing is built in this run: said at once, as a reused check says it.
+        let reused = json!({ "kind": "reused", "check": name, "from": cache.url });
+        let _ = crate::events::say(self.run_dir, name, reused);
+        Ok(true)
+    }
+
+    fn build(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<(), Ended> {
+        let (nix, name) = (self.nix, &self.entry.name);
+        let installables = vec![format!("{}^*", self.entry.drv)];
+        // The step's log is what the builders print and what Nix says of the build, as it is
+        // said; which derivation is built where, and what is fetched instead, are events.
+        let log_path = crate::events::log(self.run_dir, name);
+        let mut log = fs::create_dir_all(log_path.parent().expect("logs/<entry>.log"))
+            .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
+            .ok();
+        let mut building = |said: crate::nix::Building| match said {
             crate::nix::Building::Line(line) => {
                 if let Some(log) = &mut log {
                     let _ = writeln!(log, "{line}");
                 }
             }
             crate::nix::Building::Built(built) => {
-                part("building", json!({ "drv": built.drv, "machine": built.machine }))
+                self.say("building", json!({ "drv": built.drv, "machine": built.machine }))
             }
-            crate::nix::Building::Substituted(substituted) => part(
+            crate::nix::Building::Substituted(substituted) => self.say(
                 "fetching",
                 json!({ "path": substituted.path, "from": substituted.from }),
             ),
+        };
+        let mut process = provable_steps::Process {
+            program: "nix".into(),
+            arguments: ["build".to_owned()].into_iter().chain(installables.clone()).collect(),
+            directory: String::new(),
+            started: timestamp(SystemTime::now()),
+            ended: None,
+            exit_code: None,
+            signal: None,
+            logs: vec![log_path.display().to_string()],
+        };
+        // What the build would download is fetched before the machine is held: a fetch uses
+        // the network and none of the machine, and an exclusive check must not wait for one. A
+        // fetch that fails here is left to the build, which says why.
+        let fetching = Instant::now();
+        match phases.time("fetch", || nix.fetch_first(&installables)) {
+            Ok(fetched) if !fetched.is_empty() => {
+                let fetched = json!({ "derivations": fetched, "seconds": fetching.elapsed().as_secs_f64() });
+                record.observe("fetched_first", fetched);
+            }
+            Ok(_) => {}
+            Err(why) => record.observe("fetched_first", json!({ "not": why })),
         }
-    };
-    let mut process = provable_steps::Process {
-        program: "nix".into(),
-        arguments: ["build".to_owned()].into_iter().chain(installables.clone()).collect(),
-        directory: String::new(),
-        started: timestamp(SystemTime::now()),
-        ended: None,
-        exit_code: None,
-        signal: None,
-        logs: vec![log_path.display().to_string()],
-    };
-    // What the build would download is fetched before the machine is held: a fetch uses the
-    // network and none of the machine, and an exclusive check must not wait for one. A fetch
-    // that fails here is left to the build, which says why.
-    let fetching = Instant::now();
-    match phases.time("fetch", || nix.fetch_first(&installables)) {
-        Ok(fetched) if !fetched.is_empty() => {
-            let fetched = json!({ "derivations": fetched, "seconds": fetching.elapsed().as_secs_f64() });
-            record.observe("fetched_first", fetched);
-        }
-        Ok(_) => {}
-        Err(why) => record.observe("fetched_first", json!({ "not": why })),
-    }
-    // The machine, held shared while Nix builds: an exclusive check waits for the build, and a
-    // build waits for an exclusive check.
-    let held = machine.map(|root| {
-        let holder = format!("run {run}, build {name}");
-        phases.time("exclusive", || crate::roots::machine(root, false, &holder, None))
-    });
-    match &held {
-        Some(Ok(machine)) if machine.waited.is_some() => {
-            let waited =
-                json!({ "exclusive": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for });
-            record.observe("machine", waited);
-        }
-        Some(Err(crate::roots::ExclusiveError::Io(_, error))) => {
-            record.observe("machine", json!({ "unheld": error.to_string() }));
-        }
-        _ => {}
-    }
-    let watching = crate::step::Quiet::watch(&log_path);
-    let began = Instant::now();
-    let built = phases.time("command", || nix.build(&installables, &links.join(name), &mut building));
-    drop(held);
-    // The longest Nix went without adding to the log: what a later build's silence is
-    // compared with by a sample that waits.
-    record.observe("quiet_seconds", watching.longest());
-    process.ended = Some(timestamp(SystemTime::now()));
-    process.exit_code = Some(if built.is_ok() { 0 } else { 1 });
-    record.processes.push(process);
-    part(
-        "built",
-        json!({ "ok": built.is_ok(), "seconds": began.elapsed().as_secs_f64() }),
-    );
-    match built {
-        // Which machine built each derivation, and what was fetched instead.
-        Ok(log) => {
-            record.observe("built", json!(log.built));
-            record.observe("substituted", json!(log.substituted));
-        }
-        Err(error) => {
-            let summary = format!("{name} could not be built");
-            return finish(
-                record,
-                State::Failed,
-                cause("build_failed", summary, json!({ "error": error }), vec![]),
-            );
-        }
-    }
-    let writes = match &cache.writes {
-        Ok(writes) => writes.as_ref(),
-        Err(refusal) => {
-            let summary = format!("{name} is not in the binary cache, and this machine may not push it");
-            return finish(
-                record,
-                State::Failed,
-                cause("no_authority", summary, json!({ "refusal": refusal }), vec![]),
-            );
-        }
-    };
-    if let Some(writes) = writes {
-        record.trust.push(writes.used());
-    }
-    let began = Instant::now();
-    // An entry the flake says does not compress is written as it is: Nix compresses what
-    // it pushes on one processor, and gigabytes that will not shrink take as long as any.
-    let as_it_is = cache.uncompressed.iter().any(|entry| entry == name);
-    let to = match as_it_is {
-        true => crate::nix::uncompressed(&cache.url),
-        false => cache.url.clone(),
-    };
-    let to = crate::nix::in_parts(&to);
-    let pushed = phases.time("push", || nix.push(&to, key, &outputs, writes));
-    if let Err(error) = &pushed {
-        // What Nix said of a push that failed is the step's log too: the log is where a
-        // step's failure is read, and a push says nothing there otherwise.
-        use std::io::Write as _;
-        if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-            let _ = writeln!(log, "push to {}: {error}", cache.url);
-        }
-    }
-    part(
-        "pushed",
-        json!({
-            "ok": pushed.is_ok(),
-            "binary_cache": cache.url,
-            "compressed": !as_it_is,
-            "seconds": began.elapsed().as_secs_f64(),
-        }),
-    );
-    if let Err(error) = pushed {
-        let summary = format!("{name} could not be pushed to {}", cache.url);
-        return finish(
-            record,
-            State::Failed,
-            cause("push_failed", summary, json!({ "error": error }), vec![]),
-        );
-    }
-    record.observe("pushed", true);
-    let read = phases.time("read_back", || {
-        nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
-    });
-    if let Err(first) = read {
-        // A push writes only what the cache lacks. A path of the closure that another
-        // writer put there has that writer's signatures, not this key's: this key signs
-        // the closure where it lies, and it is read back once more.
-        let signed = phases.time("sign", || nix.sign(&cache.url, key, &outputs, writes));
-        record.observe("read_back_after_push", first.clone());
-        let again = signed.clone().and_then(|()| {
-            phases.time("read_back", || {
-                nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
-            })
+        let held = self.hold_machine(record, phases);
+        let watching = crate::step::Quiet::watch(&log_path);
+        let began = Instant::now();
+        let built = phases.time("command", || {
+            nix.build(&installables, &self.links.join(name), &mut building)
         });
-        if let Err(error) = again {
-            let summary = format!(
-                "{name} was pushed to {} but could not be read back, also after signing what the cache already held of it",
-                cache.url
-            );
-            let details = json!({ "error": error, "before_signing": first, "signing": signed.err() });
-            return finish(
-                record,
-                State::Failed,
-                cause("read_back_failed", summary, details, vec![]),
-            );
-        }
-        record.observe("signed_in_place", true);
+        drop(held);
+        // The longest Nix went without adding to the log: what a later build's silence is
+        // compared with by a sample that waits.
+        record.observe("quiet_seconds", watching.longest());
+        process.ended = Some(timestamp(SystemTime::now()));
+        process.exit_code = Some(if built.is_ok() { 0 } else { 1 });
+        record.processes.push(process);
+        self.say(
+            "built",
+            json!({ "ok": built.is_ok(), "seconds": began.elapsed().as_secs_f64() }),
+        );
+        let log = built.map_err(|error| {
+            let summary = format!("{name} could not be built");
+            Ended::failed("build_failed", summary, json!({ "error": error }))
+        })?;
+        // Which machine built each derivation, and what was fetched instead.
+        record.observe("built", json!(log.built));
+        record.observe("substituted", json!(log.substituted));
+        Ok(())
     }
-    record.observe("read_back", "verified");
-    finish(record, State::Succeeded, None)
+
+    /// The machine, held shared while Nix builds: an exclusive check waits for the build, and
+    /// a build waits for an exclusive check.
+    fn hold_machine(&self, record: &mut StepRecord, phases: &mut Phases) -> Option<crate::roots::Machine> {
+        let root = self.machine?;
+        let holder = format!("run {}, build {}", self.run, self.entry.name);
+        match phases.time("exclusive", || crate::roots::machine(root, false, &holder, None)) {
+            Ok(machine) => {
+                if machine.waited.is_some() {
+                    let waited = json!({
+                        "exclusive": false,
+                        "waited_seconds": machine.waited,
+                        "waited_for": machine.waited_for,
+                    });
+                    record.observe("machine", waited);
+                }
+                Some(machine)
+            }
+            Err(crate::roots::ExclusiveError::Io(_, error)) => {
+                record.observe("machine", json!({ "unheld": error.to_string() }));
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Push it, signed by `key`, and read it back.
+    fn push(
+        &self,
+        key: &Path,
+        writes: Option<&provable_trust::Acquired>,
+        record: &mut StepRecord,
+        phases: &mut Phases,
+    ) -> Result<(), Ended> {
+        let (nix, name, cache) = (self.nix, &self.entry.name, self.cache);
+        let began = Instant::now();
+        // An entry the flake says does not compress is written as it is: Nix compresses what
+        // it pushes on one processor, and gigabytes that will not shrink take as long as any.
+        let as_it_is = cache.uncompressed.contains(name);
+        let to = match as_it_is {
+            true => crate::nix::uncompressed(&cache.url),
+            false => cache.url.clone(),
+        };
+        let to = crate::nix::in_parts(&to);
+        let pushed = phases.time("push", || nix.push(&to, key, &self.outputs, writes));
+        if let Err(error) = &pushed {
+            // What Nix said of a push that failed is the step's log too: the log is where a
+            // step's failure is read, and a push says nothing there otherwise.
+            let log = crate::events::log(self.run_dir, name);
+            if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(log) {
+                let _ = writeln!(log, "push to {}: {error}", cache.url);
+            }
+        }
+        self.say(
+            "pushed",
+            json!({
+                "ok": pushed.is_ok(),
+                "binary_cache": cache.url,
+                "compressed": !as_it_is,
+                "seconds": began.elapsed().as_secs_f64(),
+            }),
+        );
+        pushed.map_err(|error| {
+            let summary = format!("{name} could not be pushed to {}", cache.url);
+            Ended::failed("push_failed", summary, json!({ "error": error }))
+        })?;
+        record.observe("pushed", true);
+        if let Err(first) = self.read_back(phases) {
+            // A push writes only what the cache lacks. A path of the closure that another
+            // writer put there has that writer's signatures, not this key's: this key signs
+            // the closure where it lies, and it is read back once more.
+            let signed = phases.time("sign", || nix.sign(&cache.url, key, &self.outputs, writes));
+            record.observe("read_back_after_push", first.clone());
+            signed.clone().and_then(|()| self.read_back(phases)).map_err(|error| {
+                let summary = format!(
+                    "{name} was pushed to {} but could not be read back, also after signing what the cache already held of it",
+                    cache.url
+                );
+                let details = json!({ "error": error, "before_signing": first, "signing": signed.err() });
+                Ended::failed("read_back_failed", summary, details)
+            })?;
+            record.observe("signed_in_place", true);
+        }
+        record.observe("read_back", "verified");
+        Ok(())
+    }
 }

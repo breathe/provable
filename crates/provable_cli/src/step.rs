@@ -62,9 +62,9 @@ pub(crate) struct Step<'a> {
 
 /// How a step ended: its state, and why when that is no success. A part of a step that ends
 /// it answers with this as its error, and `?` ends the step.
-struct Ended {
-    state: State,
-    cause: Option<Cause>,
+pub(crate) struct Ended {
+    pub state: State,
+    pub cause: Option<Cause>,
 }
 
 impl Ended {
@@ -72,7 +72,7 @@ impl Ended {
         Ended { state, cause: None }
     }
 
-    fn failed(code: &str, summary: impl Into<String>, details: Value) -> Ended {
+    pub fn failed(code: &str, summary: impl Into<String>, details: Value) -> Ended {
         Ended {
             state: State::Failed,
             cause: cause(code, summary, details, vec![]),
