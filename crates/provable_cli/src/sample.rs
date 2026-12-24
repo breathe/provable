@@ -1719,7 +1719,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     // and there was nothing to watch. It says where the evidence is instead.
     let stands = reused(&found.events);
     if stands.is_some() || found.step_state.as_deref() == Some("Reused") {
-        let taken = fs::read_dir(&folder).map(|entries| entries.count()).unwrap_or(0);
+        let taken = provable_records::files::names(&folder).len();
         let reused = stands.as_ref().map(|stands| evidence(state, check, stands));
         let why = match &reused {
             Some(reused) => format!(

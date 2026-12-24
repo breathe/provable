@@ -139,7 +139,7 @@ impl Place {
                 short(public)
             ));
         }
-        match verifies(public, message, signature)? {
+        match verifies(public, message, signature).map_err(|why| format!("{at}: {why}"))? {
             true => Ok(()),
             false => Err(format!(
                 "{at}: its signature by {COSIGN} {} does not verify",
@@ -147,6 +147,7 @@ impl Place {
             )),
         }
     }
+
     /// The record `name` as it is shared, checked: a pass by its signature and its key, a
     /// manifest by its name. None when nothing is shared under the name.
     pub(crate) fn take(&self, name: &Name) -> Result<Option<Taken>, String> {
@@ -414,8 +415,8 @@ impl<'a> Signing<'a> {
     /// The public key of the machine, when it is one the target pins.
     fn key(&self) -> Result<String, String> {
         let line = self.signer.helper.public(&self.signer.handle)?;
-        let (algorithm, key) = line.trim().split_once(' ').unwrap_or((&line, ""));
-        let key = key.split_whitespace().next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
         if algorithm != COSIGN || !self.place.pinned(key) {
             return Err(format!(
                 "this machine's key ({algorithm} {}) is not among the target's passKeys, which are {COSIGN} keys, so no gate would take its word",
@@ -524,16 +525,16 @@ impl Place {
             let at = self.objects.named(&name);
             let shared: SharedRecheck =
                 provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared recheck: {e}"))?;
-            let recheck: Recheck = provable_records::decode(shared.record.as_bytes())
-                .map_err(|e| format!("{at} holds no recheck: {e}"))?;
-            if shared.key != key || recheck.key != key || recheck.run != shared.run {
-                return Err(format!("{at} holds a recheck of another pass or run"));
-            }
             self.vouched(
                 &at,
                 (&shared.algorithm, &shared.public, &shared.signature),
                 &signed_recheck(&shared.key, &shared.run, shared.record.as_bytes()),
             )?;
+            let recheck: Recheck = provable_records::decode(shared.record.as_bytes())
+                .map_err(|e| format!("{at} holds no recheck: {e}"))?;
+            if shared.key != key || recheck.key != key || recheck.run != shared.run {
+                return Err(format!("{at} holds a recheck of another pass or run"));
+            }
             seen.push(recheck);
         }
         Ok(seen)

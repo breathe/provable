@@ -11018,6 +11018,24 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     assert!(nix.built.borrow().is_empty(), "the gate builds nothing");
 }
 
+/// A file is written beside its place and given its name once whole. A reader of a folder of
+/// objects may look between the two, or after a writer was killed there: it is told of the
+/// objects, and never of the file being written.
+#[test]
+fn an_object_being_written_is_not_listed() {
+    let folder = tempfile::tempdir().unwrap();
+    let objects = crate::objects::Objects::Folder(folder.path().into());
+    assert!(objects.put("holds/one.json", b"{}", None).unwrap());
+    fs::write(folder.path().join("holds/.two.json.7.0.tmp"), b"{\"ha").unwrap();
+    assert_eq!(objects.list("holds", None).unwrap(), ["holds/one.json"]);
+    let listed = objects.listed("holds", None).unwrap();
+    let names: Vec<&str> = listed.iter().map(|object| object.name.as_str()).collect();
+    assert_eq!(names, ["holds/one.json"]);
+    // No such folder holds nothing.
+    assert_eq!(objects.list("none", None).unwrap(), Vec::<String>::new());
+    assert_eq!(objects.listed("none", None).unwrap(), vec![]);
+}
+
 /// A build entry for a system this machine is not is offered on the binary cache's word
 /// alone: its output is not in this store, and nothing here holds it.
 #[test]

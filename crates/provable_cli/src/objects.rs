@@ -224,12 +224,7 @@ impl Objects {
             Objects::Folder(folder) => {
                 let mut folders = vec![folder.join(prefix)];
                 while let Some(within) = folders.pop() {
-                    let entries = match fs::read_dir(&within) {
-                        Ok(entries) => entries,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(error) => return Err(format!("{}: {error}", within.display())),
-                    };
-                    for entry in entries.flatten() {
+                    for entry in entries(&within)? {
                         let path = entry.path();
                         if path.is_dir() {
                             folders.push(path);
@@ -299,13 +294,7 @@ impl Objects {
         let mut found = vec![];
         match self {
             Objects::Folder(folder) => {
-                let within = folder.join(prefix);
-                let entries = match fs::read_dir(&within) {
-                    Ok(entries) => entries,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-                    Err(error) => return Err(format!("{}: {error}", within.display())),
-                };
-                for entry in entries.flatten() {
+                for entry in entries(&folder.join(prefix))? {
                     let path = entry.path();
                     let Ok(meta) = entry.metadata() else { continue };
                     if !meta.is_file() {
@@ -375,6 +364,19 @@ impl Objects {
                 None => return Ok(()),
             }
         }
+    }
+}
+
+/// What is in a folder of objects; nothing when there is no such folder. What starts with a
+/// dot is no object: it is one being written (`provable_records::files::replace`).
+fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>, String> {
+    match fs::read_dir(folder) {
+        Ok(entries) => Ok(entries
+            .flatten()
+            .filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."))
+            .collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(error) => Err(format!("{}: {error}", folder.display())),
     }
 }
 
