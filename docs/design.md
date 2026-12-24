@@ -1009,7 +1009,8 @@ cannot act as another, and cutting a party off is revoking its roots.
 
 **No key in a file.** What a machine keeps is useless on any other: a key its hardware holds
 and will not give up; a secret sealed to that hardware and opened for the one process that
-needs it; or the place in a vault where the secret is, had by a token the hardware signs.
+needs it; or the place in a vault where the secret is, had by a token the hardware signs. Where
+a service takes a signature, the vault holds the key and signs, and no machine that acts has it.
 Sealing protects the disk and its backups. It does not protect against a process of the same
 user while the secret is open; only a separate user does. Lost hardware means new keys, listed
 beside the old until everything has moved.

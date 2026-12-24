@@ -473,9 +473,10 @@ where each is, and is refused when others than its owner can write it.
 | `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. `vault`: a secret a vault keeps, had from the route's parent for the one use (below). |
 | `source` | What the form keeps on this machine, by absolute path. |
 
-The `vault` form: a secret a vault keeps, had from the route's `parent`, which must be a
-`hardware` route, by an exchange for the one use. Its `source` is a file that says where
-the secret is and holds none:
+The `vault` form: what a vault keeps, had from the route's `parent`, which must be a
+`hardware` route, by an exchange for the one use. Its `source` is a file that says where it is
+and holds no secret; its fields are described in
+[vault.rs](../crates/provable_trust/src/vault.rs). A secret:
 
 ```json
 {
@@ -488,15 +489,37 @@ the secret is and holds none:
 }
 ```
 
+A token of a GitHub App, whose private key was imported into Cloud KMS
+(`RSA_SIGN_PKCS1_2048_SHA256`) and is granted to the pool's subject to sign with, and only that
+(`roles/cloudkms.signer`):
+
+```json
+{
+  "schema": "provable.vault.v1",
+  "kind": "gcp-kms",
+  "issuer": "https://machines.example",
+  "subject": "machine-1",
+  "audience": "//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>",
+  "app": {
+    "client": "<the app's client ID>",
+    "installation": 42,
+    "key": "projects/<project>/locations/<place>/keyRings/<ring>/cryptoKeys/<key>/cryptoKeyVersions/1",
+    "repositories": ["example"],
+    "permissions": { "contents": "write" }
+  }
+}
+```
+
+What the use has is that token. It is good for an hour, so a longer run outlives it.
+
 The parent's key signs a JSON Web Token (ES256) with that `issuer` and `subject`, for that
 provider (`aud` is `https:` and the `audience`), good for five minutes. It is exchanged at
 Google's Security Token Service for an access token (workload identity federation; the
 provider is an OIDC one given the key by `provable authority jwk`, and the secret is
 granted to the pool's subject), which reads the secret from Secret Manager into a private
-file, removed when the run that has it ends. Each of the two requests is made once, by
+file, removed when the run that has it ends. Each request is made once, by
 `curl`, with the token on its standard input; one that fails is the refusal, with the step
-and what the service answered. `token_endpoint` and `secrets_endpoint` name other addresses
-for the two services, for a test.
+and what the service answered. The file can name other addresses for the services, for a test.
 
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
 (key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.

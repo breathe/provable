@@ -617,6 +617,28 @@ fn serve(answers: Vec<Answering>) -> (String, std::thread::JoinHandle<()>) {
     (address, served)
 }
 
+/// A hardware key's public half, as a real one is written, a helper that "signs" with it,
+/// and the key's handle.
+fn hardware_in(dir: &Path) -> (String, PathBuf, PathBuf) {
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "", "-f"])
+        .arg(dir.join("root"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = fs::read_to_string(dir.join("root.pub")).unwrap().trim().to_owned();
+    let helper = dir.join("helper");
+    fs::write(
+        &helper,
+        format!("#!/bin/sh\ncase \"$1\" in\n  public) echo '{public}' ;;\n  sign) cat > /dev/null; printf 'S%.0s' $(seq 64) ;;\n  *) exit 2 ;;\nesac\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let handle = dir.join("root.handle");
+    fs::write(&handle, "a handle").unwrap();
+    (public, helper, handle)
+}
+
 /// A secret a vault keeps is had from the route's parent, a key the hardware holds: that key
 /// signs a token good for a few minutes, the vault's token service exchanges it for an
 /// access token, and that reads the secret, into a private file that goes with the use.
@@ -625,26 +647,7 @@ fn serve(answers: Vec<Answering>) -> (String, std::thread::JoinHandle<()>) {
 #[test]
 fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
     let dir = tempfile::tempdir().unwrap();
-    // A hardware key's public half, as a real one is written, and a helper that "signs".
-    let made = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "", "-f"])
-        .arg(dir.path().join("root"))
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let public = fs::read_to_string(dir.path().join("root.pub"))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let helper = dir.path().join("helper");
-    fs::write(
-        &helper,
-        format!("#!/bin/sh\ncase \"$1\" in\n  public) echo '{public}' ;;\n  sign) cat > /dev/null; printf 'S%.0s' $(seq 64) ;;\n  *) exit 2 ;;\nesac\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
-    let handle = dir.path().join("root.handle");
-    fs::write(&handle, "a handle").unwrap();
+    let (public, helper, handle) = hardware_in(dir.path());
 
     // What the provider is given of the key: its two coordinates, and the name tokens use.
     let key = vault::jwk(&public).unwrap();
@@ -803,4 +806,122 @@ fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
         matches!(&refusal, Refusal::Chain { why, .. } if why.contains("a key the hardware holds")),
         "{refusal}"
     );
+}
+
+/// A key a vault signs with is never had, only what it signs: here a GitHub App's own token,
+/// which GitHub exchanges for one good where the app is installed, no wider than the route
+/// says. That last token is what the use has. A machine the key is not granted to is told so
+/// by the vault, and GitHub is not asked.
+#[test]
+fn an_apps_token_is_made_by_a_key_the_vault_signs_with() {
+    use sha2::Digest as _;
+    use std::sync::{Arc, Mutex};
+    const KEY: &str = "projects/p/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1";
+    let dir = tempfile::tempdir().unwrap();
+    let (_, helper, handle) = hardware_in(dir.path());
+    let kept = |address: &str, kind: &str, app: serde_json::Value| {
+        let source = dir.path().join("kept.json");
+        let said = serde_json::json!({
+            "schema": "provable.vault.v1",
+            "kind": kind,
+            "issuer": "https://machines.invalid",
+            "subject": "machine-1",
+            "audience": "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/m/providers/k",
+            "app": app,
+            "token_endpoint": format!("{address}/v1/token"),
+            "keys_endpoint": format!("{address}/v1"),
+        });
+        fs::write(&source, said.to_string()).unwrap();
+        let written = dir.path().join("routes.json");
+        let routes = serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": {
+                "root": { "domain": "home", "parent": null, "form": "hardware", "source": handle },
+                "forge": { "domain": "home", "parent": "root", "form": "vault", "source": source },
+            },
+        });
+        fs::write(&written, routes.to_string()).unwrap();
+        Routes::read(&written).unwrap()
+    };
+    let app = |address: &str| {
+        serde_json::json!({
+            "client": "Iv1.app", "installation": 42, "key": KEY,
+            "repositories": ["one"], "permissions": { "contents": "write" },
+            "endpoint": address,
+        })
+    };
+    let exchange =
+        || -> Answering { Box::new(|_: &str, _: &str, _: &str| (200, r#"{"access_token":"minted"}"#.to_owned())) };
+
+    // What the vault was asked to sign, for GitHub's side to hold against what it is shown.
+    let digest = Arc::new(Mutex::new(String::new()));
+    let asked = digest.clone();
+    let sign = move |first: &str, headers: &str, body: &str| -> Answer {
+        assert_eq!(first, format!("POST /v1/{KEY}:asymmetricSign HTTP/1.1"));
+        assert!(headers.contains("Authorization: Bearer minted"), "{headers}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        *asked.lock().unwrap() = body["digest"]["sha256"].as_str().unwrap().to_owned();
+        // "signed"
+        (200, r#"{"signature":"c2lnbmVk"}"#.to_owned())
+    };
+    let github = move |first: &str, headers: &str, body: &str| -> Answer {
+        assert_eq!(first, "POST /app/installations/42/access_tokens HTTP/1.1");
+        let own = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Authorization: Bearer "))
+            .unwrap();
+        let (said, signature) = own.rsplit_once('.').unwrap();
+        assert_eq!(vault::unbase64(signature).unwrap(), b"signed");
+        assert_eq!(
+            vault::unbase64(&digest.lock().unwrap()).unwrap(),
+            sha2::Sha256::digest(said).to_vec()
+        );
+        let (header, claims) = said.split_once('.').unwrap();
+        let json =
+            |part: &str| -> serde_json::Value { serde_json::from_slice(&vault::unbase64(part).unwrap()).unwrap() };
+        assert_eq!(json(header)["alg"], "RS256");
+        let claims = json(claims);
+        assert_eq!(claims["iss"], "Iv1.app");
+        // GitHub takes no token that says it is good for more than ten minutes.
+        assert!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap() <= 600);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({ "repositories": ["one"], "permissions": { "contents": "write" } })
+        );
+        (201, r#"{"token":"for an hour","expires_at":"later"}"#.to_owned())
+    };
+    let (address, served) = serve(vec![exchange(), Box::new(sign), Box::new(github)]);
+    let acquired = kept(&address, "gcp-kms", app(&address)).acquire("forge").unwrap();
+    served.join().unwrap();
+    assert_eq!(fs::read_to_string(&acquired.file).unwrap(), "for an hour");
+    assert_eq!(acquired.chain, ["root", "forge"]);
+    assert!(!acquired.used().contains("for an hour"));
+
+    // The key is not granted to this machine.
+    let (address, served) = serve(vec![
+        exchange(),
+        Box::new(|_: &str, _: &str, _: &str| (403, r#"{"error":"PERMISSION_DENIED"}"#.to_owned())),
+    ]);
+    let refusal = kept(&address, "gcp-kms", app(&address)).acquire("forge").unwrap_err();
+    served.join().unwrap();
+    let refusal = refusal.to_string();
+    assert!(
+        refusal.contains(&format!("signing with {KEY}: answered 403")) && refusal.contains("PERMISSION_DENIED"),
+        "{refusal}"
+    );
+
+    // What names less than one thing, or a kind that does not give it, is asked of no one.
+    let nowhere = "http://127.0.0.1:9";
+    let mut none = app(nowhere);
+    none["repositories"] = serde_json::json!([]);
+    for (kind, app, why) in [
+        ("gcp-kms", none, "names no repository"),
+        ("gcp-kms", serde_json::Value::Null, "names an app"),
+        ("gcp-secret-manager", app(nowhere), "names a secret, and no app"),
+        ("another", app(nowhere), "knows gcp-secret-manager and gcp-kms"),
+    ] {
+        let refusal = kept(nowhere, kind, app).acquire("forge").unwrap_err().to_string();
+        assert!(refusal.contains(why), "{refusal}");
+    }
 }
