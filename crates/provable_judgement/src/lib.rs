@@ -33,7 +33,9 @@ mod taking;
 mod target;
 
 pub use claims::{AgainstParent, Changed, JudgedClaim, Observed, TestSeen, TestsSeen, judge_claim, names_test};
-pub use deploying::{Because, Came, Due, MayDeploy, MayNotDeploy, NotDue, Place, judge_due, judge_putting_back};
+pub use deploying::{
+    Because, Came, Due, MayDeploy, MayNotDeploy, NotDue, Place, Proven, judge_due, judge_putting_back, judge_undo,
+};
 pub use ending::{CameTo, Ending, MayKeep, NotCommitted, Stopped, judge_ending, judge_generated};
 pub use metrics::{How, Measured, MetricSeen, Moved, READINGS, Read, Readings, Series, Unseen, series};
 pub use moving::{MayMove, Move, Named, judge_move};

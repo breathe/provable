@@ -840,7 +840,8 @@ that it runs the commit, only those commands know.
   published, signed, and another deployment can follow that instead of the channel: one
   machine goes first, and the rest take only what ran there.
 - **A failure stays where it can be inspected.** `provable deploy undo` reverts to the last
-  path that verified and stays there until the channel moves on.
+  path that verified, and the deployment stays there until the channel names another path.
+  The machine keeps its last two verified paths, so there is one to go back to.
 - **Some acts are held for a person.** A command that would change infrastructure describes
   exactly what it would do under an id, and stops. An approval covers that single id. A
   blessing covers a scope for some days, and each act within it still needs someone to
@@ -1171,6 +1172,7 @@ expensive to make again; drop what is cheap.
 | The checkout of a take, a branch's admission, or a builder | One each, removed when it ends. The next one removes any left behind by a kill. |
 | An observer's events | With the run, once each step has its part |
 | A deployment's runs | The newest few of each outcome |
+| What a deployment can go back to | The last two paths that verified |
 
 - **Each removal is recorded, along with the rule that triggered it**, so anything missing
   can be explained.

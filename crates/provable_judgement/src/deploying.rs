@@ -153,6 +153,28 @@ pub fn judge_putting_back(before: Option<&str>, failed: &str) -> Option<MayDeplo
     })
 }
 
+/// One answer of a deployment's verify command about a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proven<'a> {
+    pub path: &'a str,
+    /// Whether every place ran the path; none when the command could not tell.
+    pub verified: Option<bool>,
+}
+
+/// Which of the answers `seen`, the newest first, names the path an undo goes back to: the
+/// last path that verified, other than the one `wanted`. A path whose latest clear answer
+/// was no is passed over, though it verified before that.
+pub fn judge_undo(wanted: &str, seen: &[Proven]) -> Option<usize> {
+    let mut settled = std::collections::BTreeSet::from([wanted]);
+    seen.iter().position(|proven| {
+        let Some(verified) = proven.verified else {
+            return false;
+        };
+        // Only the latest clear answer about a path counts.
+        settled.insert(proven.path) && verified
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +247,53 @@ mod tests {
                     (Came::Not(why), _) => assert_eq!(may, Err(MayNotDeploy::NotYet(why.into()))),
                     (Came::Holds(_), Some("b")) => assert!(matches!(may, Err(MayNotDeploy::Another(_)))),
                     _ => assert!(may.is_ok(), "{came:?} {named:?}"),
+                }
+            }
+        }
+    }
+
+    /// Over every short history of three paths: an undo goes to a path that is not the one
+    /// wanted and whose latest clear answer was yes, and to the newest such answer; and it
+    /// goes nowhere only when there is none.
+    #[test]
+    fn an_undo_goes_back_to_the_last_other_path_that_verified() {
+        let mut answers = vec![];
+        for path in ["/wanted", "/one", "/two"] {
+            for verified in [None, Some(false), Some(true)] {
+                answers.push(Proven { path, verified });
+            }
+        }
+        let mut histories: Vec<Vec<Proven>> = vec![vec![]];
+        for length in 1..=4 {
+            let longer: Vec<Vec<Proven>> = histories
+                .iter()
+                .filter(|history| history.len() == length - 1)
+                .flat_map(|history| answers.iter().map(|answer| [&history[..], &[*answer]].concat()))
+                .collect();
+            histories.extend(longer);
+        }
+        for seen in &histories {
+            let latest = |path: &str| {
+                seen.iter()
+                    .find(|proven| proven.path == path && proven.verified.is_some())
+                    .and_then(|proven| proven.verified)
+            };
+            let good: Vec<&str> = ["/one", "/two"]
+                .into_iter()
+                .filter(|path| latest(path) == Some(true))
+                .collect();
+            match judge_undo("/wanted", seen) {
+                None => assert!(good.is_empty(), "{seen:?}"),
+                Some(at) => {
+                    assert!(
+                        good.contains(&seen[at].path) && seen[at].verified == Some(true),
+                        "{seen:?}"
+                    );
+                    let newer = &seen[..at];
+                    assert!(
+                        !newer.iter().any(|p| good.contains(&p.path) && p.verified.is_some()),
+                        "{seen:?}"
+                    );
                 }
             }
         }

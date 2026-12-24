@@ -442,6 +442,9 @@ A channel's ref is a flake that others take as an input
 | `records/<run id>.json` | Each time the outcome changed | `provable.deploy` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `verification.json` | What the verify command last said; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `verifications/<run id>.json` | Each time that changed | `provable.verify` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `verified`, `verified_before` | The last two paths that verified, held in the Nix store | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `undone.json` | The undo in force; removed when another path is wanted | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `undos/<run id>.json` | Each undo | `provable.deploy_undo` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `held.json` | What the command holds until it is approved; replaced | | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `approvals/`, `confirmations/`, `revocations/` | What was approved or blessed, confirmed, and revoked | `provable.deploy_approval`, `provable.deploy_confirmation`, `provable.deploy_revocation` | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `runs/<run>/`, `samples/<run>/` | Each attempt, laid out as a check's run; the newest 20 that succeeded and 10 that did not are kept | `provable.deploy_step` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |

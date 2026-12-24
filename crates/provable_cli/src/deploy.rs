@@ -24,6 +24,12 @@
 //! time it changes, as a create-only `provable.verify.v1` record under `verifications/`.
 //! Nothing is undone when it fails.
 //!
+//! `undo` puts the deployment back to the last other path that verified. `undone.json` then
+//! says so, and that path stands for the wanted one everywhere (`read_wanted`) until another
+//! path is wanted. Each undo is also kept as a create-only record under `undos/`. The last
+//! two verified paths are held in the Nix store (`verified`, `verified_before`), so that
+//! there is something to go back to.
+//!
 //! A command may instead answer that it holds (77) and name what it would do: the deployment
 //! then waits for an approval of exactly that ([`crate::hold`]), and the command is called
 //! with what was approved.
@@ -31,7 +37,8 @@
 use crate::said::cut;
 use provable_effect::service::{self, Away};
 use provable_judgement::{
-    Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, judge_due, judge_going_back, judge_putting_back,
+    Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, Proven, judge_due, judge_going_back,
+    judge_putting_back, judge_undo,
 };
 use provable_records::files::{self, replace_json};
 use provable_records::{DirectoryStore, Name, Schema};
@@ -163,8 +170,8 @@ fn first_state() -> u32 {
     1
 }
 
-/// What is wanted, or none yet; refused when a newer provable wrote the folder.
-fn read_wanted(dir: &Path) -> Result<Option<Deployment>, String> {
+/// What `want` was told, or none yet; refused when a newer provable wrote the folder.
+fn read_told(dir: &Path) -> Result<Option<Deployment>, String> {
     let wanted: Option<Deployment> = read_json(&dir.join("deployment.json"))?;
     match wanted {
         Some(w) if w.state > STATE => Err(format!(
@@ -175,6 +182,53 @@ fn read_wanted(dir: &Path) -> Result<Option<Deployment>, String> {
         )),
         other => Ok(other),
     }
+}
+
+/// What is to be in place: what `want` was told, or the path an undo went back to instead.
+pub(crate) fn read_wanted(dir: &Path) -> Result<Option<Deployment>, String> {
+    let Some(told) = read_told(dir)? else {
+        return Ok(None);
+    };
+    Ok(Some(match undone(dir, &told)? {
+        None => told,
+        Some(undone) => Deployment {
+            path: undone.path,
+            commit: undone.commit,
+            // It is on this machine, where it verified, and is never fetched again: the hash
+            // the channel names is another path's.
+            from: None,
+            nar_hash: None,
+            ..told
+        },
+    }))
+}
+
+/// An undo: the deployment went back to `path` and stays there while `instead_of` is wanted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub deployment: String,
+    /// The path that was wanted, and the commit that wanted it.
+    pub instead_of: String,
+    pub instead_of_commit: String,
+    /// The path it went back to, the commit that wanted it when it verified, and the record
+    /// that says it did, under `verifications/`.
+    pub path: String,
+    pub commit: String,
+    pub verified: String,
+    pub at: String,
+    /// Who asked for it.
+    pub by: String,
+}
+
+impl Schema for Undone {
+    const SCHEMA: &'static str = "provable.deploy_undo.v1";
+}
+
+/// The undo in force for what `want` was told: none when nothing was undone, or when another
+/// path is wanted since.
+fn undone(dir: &Path, told: &Deployment) -> Result<Option<Undone>, String> {
+    let undone: Option<Undone> = read_json(&dir.join("undone.json"))?;
+    Ok(undone.filter(|undone| undone.instead_of == told.path))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,8 +427,14 @@ fn mark_pending(dir: &Path) -> Result<(), String> {
 pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     let dir = folder(root, &wanted.name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let before = read_wanted(&dir)?;
-    let changed = before.is_none_or(|b| b.path != wanted.path || b.command != wanted.command);
+    let before = read_told(&dir)?;
+    let moved = before.as_ref().is_none_or(|b| b.path != wanted.path);
+    let changed = moved || before.is_some_and(|b| b.command != wanted.command);
+    // An undo lasts until another path is wanted. It is removed, so that it does not come
+    // back into force should the path it was of be wanted again later.
+    if moved {
+        let _ = fs::remove_file(dir.join("undone.json"));
+    }
     // Pending before the new want is written: in between, `status` must not say done.
     if changed {
         mark_pending(&dir)?;
@@ -383,6 +443,82 @@ pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     }
     replace_json(&dir.join("deployment.json"), wanted)?;
     Ok(changed)
+}
+
+/// Put `name` back to the last path that verified, other than the one wanted now. This says
+/// so and marks it pending; the next `run` does it. It lasts until another path is wanted.
+pub fn undo(root: &Path, name: &str, by: &str) -> Result<Undone, String> {
+    let dir = folder(root, name)?;
+    if !dir.is_dir() {
+        return Err(format!("nothing is wanted for {name} yet, so there is nothing to undo"));
+    }
+    let _turn = InHand::take(&dir, name)?;
+    let told = read_told(&dir)?.ok_or(format!("nothing is wanted for {name} yet, so there is nothing to undo"))?;
+    if let Some(undone) = undone(&dir, &told)? {
+        return Err(format!(
+            "{name} was undone already, by {} at {}: it stays at {} until something other than {} is wanted",
+            undone.by, undone.at, undone.path, undone.instead_of
+        ));
+    }
+    let mut seen: Vec<(String, VerifyRecord)> = files::records(&dir.join("verifications"));
+    seen.reverse();
+    let answers: Vec<Proven> = seen
+        .iter()
+        .map(|(_, record)| Proven {
+            path: &record.path,
+            verified: match record.outcome {
+                Proof::Verified => Some(true),
+                Proof::Failed => Some(false),
+                Proof::NotYet => None,
+            },
+        })
+        .collect();
+    let Some(at) = judge_undo(&told.path, &answers) else {
+        return Err(format!(
+            "{name} has no path to go back to: no path but the one wanted now ({}) verified the last time it was asked about",
+            told.path
+        ));
+    };
+    let (verified, record) = &seen[at];
+    if let Some(whole) = store_path(&record.path).filter(|whole| !Path::new(whole).exists()) {
+        return Err(format!(
+            "{name} would go back to {whole}, which verified at {}, but it is no longer in this machine's store",
+            record.finished
+        ));
+    }
+    let now = SystemTime::now();
+    let undone = Undone {
+        deployment: name.to_owned(),
+        instead_of: told.path,
+        instead_of_commit: told.commit,
+        path: record.path.clone(),
+        commit: record.commit.clone(),
+        verified: verified.clone(),
+        at: timestamp(now),
+        by: by.to_owned(),
+    };
+    let file = Name::new(format!("{}.json", crate::check::run_id(now))).map_err(|e| e.to_string())?;
+    provable_records::create(&DirectoryStore::new(dir.join("undos")), &file, &undone).map_err(|e| e.to_string())?;
+    // Pending first, as in `want`.
+    mark_pending(&dir)?;
+    let _ = fs::remove_file(dir.join("held.json"));
+    replace_json(&dir.join("undone.json"), &undone)?;
+    Ok(undone)
+}
+
+/// Hold a path that just verified in the Nix store, and the one that verified before it: what
+/// [`undo`] goes back to. Each deployment holds these two and lets earlier ones go.
+fn hold_verified(dir: &Path, path: &str) -> Result<(), String> {
+    let Some(whole) = store_path(path).filter(|whole| Path::new(whole).exists()) else {
+        return Ok(());
+    };
+    let (newest, before) = (dir.join("verified"), dir.join("verified_before"));
+    match fs::read_link(&newest) {
+        Ok(held) if held == Path::new(&whole) => return Ok(()),
+        Ok(held) if held.exists() => hold_in_store(&held.display().to_string(), &before)?,
+        _ => {}
+    }
+    hold_in_store(&whole, &newest)
 }
 
 /// As the agent, before `run`: wait until the next attempt is due. The agent is started again
@@ -524,6 +660,34 @@ fn store_path(path: &str) -> Option<String> {
     (!name.is_empty()).then(|| format!("/nix/store/{name}"))
 }
 
+/// Run one of Nix's programs; the error is the last thing it said.
+fn nix_ran(program: &str, arguments: &[&str]) -> Result<(), String> {
+    let output = std::process::Command::new(program)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("{program} could not be started: {error}"))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("it said nothing")
+            .trim()
+            .to_owned()),
+    }
+}
+
+/// Hold the store path `whole` by the link `held`, a root of the garbage collector's.
+fn hold_in_store(whole: &str, held: &Path) -> Result<(), String> {
+    nix_ran(
+        "nix-store",
+        &["--realise", whole, "--add-root", &held.display().to_string()],
+    )
+    .map_err(|why| format!("{whole} could not be held by {}: {why}", held.display()))
+}
+
 /// Fetch `path` from the Nix store `from` when it is not in this machine's, and hold it:
 /// `<folder>/fetched` is a root of the garbage collector's for it, one for the deployment,
 /// which moves with what is wanted, so what was held before is let go. Nix checks what it
@@ -540,23 +704,6 @@ pub(crate) fn held_here(
     // held: no collection runs between.
     let _store = crate::cache::CacheConfig::default_root()
         .and_then(|cache| crate::check::held_store("/nix/store", &cache, &format!("deployment fetching {whole}")));
-    let nix = |program: &str, arguments: &[&str]| -> Result<(), String> {
-        let output = std::process::Command::new(program)
-            .args(arguments)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|error| format!("{program} could not be started: {error}"))?;
-        match output.status.success() {
-            true => Ok(()),
-            false => Err(String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("it said nothing")
-                .trim()
-                .to_owned()),
-        }
-    };
     if !Path::new(&whole).exists() {
         let provable = std::env::current_exe()
             .map_err(|e| format!("provable's own executable cannot be named: {e}"))?
@@ -564,18 +711,13 @@ pub(crate) fn held_here(
             .to_string();
         let command = fetch_command(&provable, from, &whole, authority, routes);
         let arguments: Vec<&str> = command[1..].iter().map(String::as_str).collect();
-        nix(&command[0], &arguments).map_err(|why| {
+        nix_ran(&command[0], &arguments).map_err(|why| {
             let read = authority.map_or(String::new(), |authority| format!(" as the authority {authority}"));
             format!("{whole} is not in this machine's store and could not be fetched from {from}{read}: {why}")
         })?;
     }
     // Not `held`: that is what a command holds for an approval.
-    let held = folder.join("fetched");
-    nix(
-        "nix-store",
-        &["--realise", &whole, "--add-root", &held.display().to_string()],
-    )
-    .map_err(|why| format!("{whole} could not be held by {}: {why}", held.display()))?;
+    hold_in_store(&whole, &folder.join("fetched"))?;
     // What the store records the path holds, which it checked when the path came in.
     use crate::nix::Nix as _;
     crate::nix::NixCli
@@ -1700,9 +1842,18 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
             record: proven.clone(),
         },
     )?;
+    if outcome == Proof::Verified
+        && let Err(why) = hold_verified(&dir, &wanted.path)
+    {
+        eprintln!("provable deploy {name}: verified, but an undo may not find it later: {why}");
+    }
     // What is verified is published, signed, for those who follow what was proven here. Each
     // time, since an earlier push may have failed; a ref that names it already stays.
-    let published = match (&wanted.verified_authority, outcome) {
+    // A path an undo went back to was published when it first verified, and is not said to
+    // be the newest again.
+    let back = read_told(&dir)?.map_or(Ok(None), |told| undone(&dir, &told))?.is_some();
+    let authority = wanted.verified_authority.as_ref().filter(|_| !back);
+    let published = match (authority, outcome) {
         (Some(authority), Proof::Verified) => Some(match &wanted.repository {
             // The key is had by name, for this one publication.
             Some(repository) => machine_routes(wanted.routes.as_deref())
@@ -1821,6 +1972,10 @@ pub struct Status {
     /// wants from one and would not: what is wanted is then what was accepted before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The undo in force: `wanted` is then the path it went back to, and not the one the
+    /// deployment was told to want.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undone: Option<Undone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1890,6 +2045,7 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
             left.filter(|_| turn.is_none() && free && left_open(&dir).is_some())
         });
     Ok(Status {
+        undone: read_told(&dir)?.map_or(Ok(None), |told| undone(&dir, &told))?,
         turn,
         cut_short,
         refused: fs::read_to_string(dir.join("refused"))
@@ -1991,6 +2147,12 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                 name,
                 &held.held,
                 &held.authorization.not,
+            ))));
+        }
+        if !commit_reached && let Some(undone) = &now.undone {
+            return Ok(Err(NotDeployed::NotFollowing(format!(
+                "{} was undone by {} at {}: it stays at {} until something else is wanted",
+                undone.instead_of, undone.by, undone.at, undone.path
             ))));
         }
         if !commit_reached && let Some(reason) = &now.refused {

@@ -880,7 +880,7 @@ fn targets(state: &Path) -> Vec<Target> {
 /// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
 /// reads it: one a newer provable wrote, or that wants nothing, is left out.
 pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
-    use crate::deploy::{Attempts, Deployed, Deployment, read_json};
+    use crate::deploy::{Attempts, Deployed, read_json, read_wanted};
     let Ok(entries) = fs::read_dir(root) else {
         return vec![];
     };
@@ -888,10 +888,7 @@ pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
         .flatten()
         .filter_map(|entry| {
             let dir = entry.path();
-            let wanted: Deployment = read_json(&dir.join("deployment.json")).ok()??;
-            if wanted.state > crate::deploy::STATE {
-                return None;
-            }
+            let wanted = read_wanted(&dir).ok()??;
             let deployed: Option<Deployed> = read_json(&dir.join("deployed.json")).ok()?;
             let pending = dir.join("pending").exists();
             let held = crate::hold::current(&dir, &wanted).ok()?;

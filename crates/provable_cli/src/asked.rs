@@ -80,6 +80,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy confirm NAME --id ID [--by WHO]
        provable deploy revoke NAME [--by WHO]
+       provable deploy undo NAME [--by WHO]
        provable deploy verify NAME [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--verified] [--timeout SECONDS]
@@ -357,6 +358,8 @@ pub enum DeployRequest {
         by: Option<String>,
     },
     Revoke(String, Option<String>),
+    /// Back to the last path that verified, and who asks.
+    Undo(String, Option<String>),
 }
 
 /// `provable machine service …`.
@@ -1304,6 +1307,10 @@ fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
         "revoke" => {
             let by = given.text("--by")?;
             Ok(DeployRequest::Revoke(name(given)?, by))
+        }
+        "undo" => {
+            let by = given.text("--by")?;
+            Ok(DeployRequest::Undo(name(given)?, by))
         }
         "wait" => {
             let options = WaitOptions {

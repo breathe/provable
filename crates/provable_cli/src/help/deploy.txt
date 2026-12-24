@@ -6,10 +6,15 @@ deploy want`, which the machine's configuration runs.
             the service it replaces is started if whoever stopped it was killed; and after
             a run that was killed half way the command is called again, though the path
             is said to be in place
+  undo      Goes back to the last path that verified, other than the one wanted now, and
+            does what `run` does with it. The deployment stays there until something else
+            is wanted, such as when its channel moves. A path that is no longer in the Nix
+            store cannot be gone back to; the last two that verified are kept there
   verify    Calls the verify command and records what it said
   status    Prints one JSON line: `wanted`, `deployed`, `pending`, `attempts`, `held`, and
             `done` (the wanted path is in place) and `verified` (and was verified); and
-            `cut_short`, what was begun on it or its service and never ended
+            `cut_short`, what was begun on it or its service and never ended. After an
+            undo, `wanted` is the path it went back to, and `undone` says instead of what
   wait      Returns when the wanted path is in place, or when it cannot be: the command
             failed, or holds for an approval
   approve   Signs that a held deployment may do the one thing it is held for
@@ -34,10 +39,10 @@ deploy want`, which the machine's configuration runs.
   --authority NAME       approve, bless: whose key signs. Default: --approve-authority of
                          `deploy want`
   --routes FILE          approve, bless: how this machine has that authority
-  --by WHO               confirm, revoke: who did. Default: $USER
+  --by WHO               confirm, revoke, undo: who did. Default: $USER
 
 Exit status:
-  run              0 in place, or nothing is wanted; 1 not yet, held or failed. It does not
+  run, undo        0 in place, or nothing is wanted; 1 not yet, held or failed. It does not
                    say whether the verify passed: `wait --verified` does
   verify           0 when it is verified; 1 when not, or nothing was verified
   status, wait     0 in place (--verified: and verified); 1 when not

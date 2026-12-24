@@ -2765,10 +2765,26 @@ fn deploy_main(request: DeployRequest) -> Done {
                 }
             }
         }
+        // An undo says what is wanted instead, which is then put in place as any other.
+        DeployRequest::Undo(name, by) => {
+            let undone = deploy::undo(&root, &name, &or_user(by))?;
+            println!(
+                "{} provable deploy {name}: undone: back to {} ({}), the last that verified, until something other than {} is wanted",
+                now(),
+                undone.path,
+                undone.commit,
+                undone.instead_of
+            );
+            let by_hand = deploy::RunOptions {
+                agent: false,
+                force: false,
+            };
+            DeployRequest::Run(name, by_hand)
+        }
         told => told,
     };
     match request {
-        DeployRequest::WantOffered(..) => unreachable!("read above"),
+        DeployRequest::WantOffered(..) | DeployRequest::Undo(..) => unreachable!("turned into another above"),
         DeployRequest::Want(wanted) => {
             if deploy::want(&root, &wanted)? {
                 println!(
