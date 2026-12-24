@@ -1907,17 +1907,6 @@ mod reports {
     use super::*;
 
     #[test]
-    fn timestamps_read_back_as_milliseconds() {
-        assert_eq!(millis("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(millis("1970-01-02T00:00:01.250Z"), Some(86_401_250));
-        assert_eq!(
-            millis("2026-12-06T04:26:49.077Z").unwrap() - millis("2026-12-06T04:26:48.000Z").unwrap(),
-            1_077
-        );
-        assert_eq!(millis("not a time"), None);
-    }
-
-    #[test]
     fn a_report_says_what_was_seen_missed_and_how_late() {
         let state = tempfile::tempdir().unwrap();
         let run = "20261206T050000000Z-1";

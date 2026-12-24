@@ -122,3 +122,16 @@ fn timestamps_are_rfc3339_utc_with_milliseconds() {
         "2026-11-23T10:15:30.123Z"
     );
 }
+
+#[test]
+fn timestamps_read_back_as_milliseconds() {
+    assert_eq!(millis("1970-01-01T00:00:00.000Z"), Some(0));
+    assert_eq!(millis("1970-01-02T00:00:01.250Z"), Some(86_401_250));
+    assert_eq!(
+        millis("2026-12-06T04:26:49.077Z").unwrap() - millis("2026-12-06T04:26:48.000Z").unwrap(),
+        1_077
+    );
+    assert_eq!(millis("not a time"), None);
+    let time = "2026-12-06T04:26:49.077Z";
+    assert_eq!(timestamp_of(millis(time).unwrap()), time);
+}
