@@ -274,6 +274,11 @@ impl std::fmt::Display for Invalid {
 impl std::error::Error for Invalid {}
 
 impl StepRecord {
+    /// Say what was observed of the step under `name`, which `output` describes.
+    pub fn observe(&mut self, name: &str, value: impl Into<serde_json::Value>) {
+        self.output.insert(name.into(), value.into());
+    }
+
     /// What was observed of the step under `name` (see `output`); null when nothing was.
     pub fn observed(&self, name: &str) -> &serde_json::Value {
         self.output.get(name).unwrap_or(&serde_json::Value::Null)

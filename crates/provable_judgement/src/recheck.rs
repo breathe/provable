@@ -118,9 +118,7 @@ pub fn rechecked(store: &dyn Store, run: &str, record: &mut StepRecord, now: &mu
         observed: record.seen().ok().and_then(Said::seen),
         system_version: record.ran_on().ok().flatten().and_then(|on| on.version),
     };
-    record
-        .output
-        .insert("recheck".into(), json!({ "pass_run": pass_run, "agreed": !failed }));
+    record.observe("recheck", json!({ "pass_run": pass_run, "agreed": !failed }));
     let name = Name::new(format!("rechecks/{key}/{run}.json")).map_err(|e| e.to_string())?;
     provable_records::create(store, &name, &observed).map_err(|e| format!("{name}: {e}"))?;
     if failed {

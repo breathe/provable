@@ -61,6 +61,7 @@ pub mod shared;
 pub mod shell;
 pub mod signal;
 pub mod status;
+pub mod step;
 pub mod subject;
 pub mod take;
 pub mod tree;

@@ -2753,7 +2753,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs order outstanding passes project publish reach reads recheck red root roots run
-        sample schedule shared shell signal status subject take tree turn
+        sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
         .lines()
@@ -2920,6 +2920,7 @@ fn a_steps_record_describes_every_output_it_holds() {
     let code: String = [
         include_str!("check.rs"),
         include_str!("build.rs"),
+        include_str!("step.rs"),
         include_str!("collect.rs"),
         include_str!("../../provable_judgement/src/recheck.rs"),
     ]
@@ -2927,7 +2928,7 @@ fn a_steps_record_describes_every_output_it_holds() {
     .split_whitespace()
     .collect();
     let written: BTreeSet<&str> = code
-        .split("output.insert(\"")
+        .split("record.observe(\"")
         .skip(1)
         .filter_map(|rest| rest.split('"').next())
         .collect();
@@ -29056,7 +29057,7 @@ fn a_check_says_what_it_found_in_a_line() {
         (State::NotStarted, &serde_json::json!("input 51 s ago"))
     );
     let long_said = record("long").output["summary"].as_str().unwrap().to_owned();
-    assert!(long_said.len() <= crate::check::SUMMARY_BYTES, "{long_said}");
+    assert!(long_said.len() <= crate::step::SUMMARY_BYTES, "{long_said}");
     assert!(
         long_said.starts_with(&"a".repeat(150)) && !long_said.contains('\u{1b}'),
         "{long_said}"

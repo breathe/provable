@@ -1210,7 +1210,7 @@ fn call(
                 timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
                 ..Default::default()
             };
-            let watching = crate::check::Quiet::watch(&log_path);
+            let watching = crate::step::Quiet::watch(&log_path);
             let mut history = crate::usage::History::begin(&run_dir, attempt.step);
             let following = channel
                 .as_deref()

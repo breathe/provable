@@ -186,14 +186,10 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         let machine = options.roots.as_deref();
         let mut record = one(nix, &cache, &links, &run_dir, position, entry, machine, &mut phases);
         // Where its time went, whatever became of it, and the run's own before any step.
-        record
-            .output
-            .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
-        record.output.insert("evaluation_seconds".into(), evaluated.into());
+        record.observe("phases", json!(&phases));
+        record.observe("evaluation_seconds", evaluated);
         if let Some(seconds) = held.as_ref().and_then(|store| store.waited) {
-            record
-                .output
-                .insert("waited_for_collection_seconds".into(), seconds.into());
+            record.observe("waited_for_collection_seconds", seconds);
         }
         // The step's end, among its events before its record, as a check's.
         said(json!({
@@ -327,9 +323,9 @@ fn one(
         started: Some(timestamp(SystemTime::now())),
         ended: None,
     };
-    record.output.insert("drv".into(), entry.drv.clone().into());
-    record.output.insert("outputs".into(), json!(entry.outputs));
-    record.output.insert("binary_cache".into(), cache.url.clone().into());
+    record.observe("drv", entry.drv.clone());
+    record.observe("outputs", json!(entry.outputs));
+    record.observe("binary_cache", cache.url.clone());
     let finish = |mut record: StepRecord, state: State, cause| {
         record.state = state;
         record.cause = cause;
@@ -376,7 +372,7 @@ fn one(
         });
         match read {
             Ok(()) => {
-                record.output.insert("read_back".into(), "verified".into());
+                record.observe("read_back", "verified");
                 // What a reused build stands on is the cache that holds it, signed.
                 record.reused_from = Some(cache.url.clone());
                 // Nothing is built in this run: said at once, as a reused check says it.
@@ -388,12 +384,10 @@ fn one(
                 return finish(record, State::Reused, None);
             }
             // Present but not wholly there or not signed as declared: push it again.
-            Err(error) => {
-                record.output.insert("read_back_before_push".into(), error.into());
-            }
+            Err(error) => record.observe("read_back_before_push", error),
         }
     } else {
-        record.output.insert("missing".into(), json!(missing));
+        record.observe("missing", json!(missing));
     }
 
     let signs = match &cache.signs {
@@ -462,15 +456,11 @@ fn one(
     let fetching = Instant::now();
     match phases.time("fetch", || nix.fetch_first(&installables)) {
         Ok(fetched) if !fetched.is_empty() => {
-            record.output.insert(
-                "fetched_first".into(),
-                json!({ "derivations": fetched, "seconds": fetching.elapsed().as_secs_f64() }),
-            );
+            let fetched = json!({ "derivations": fetched, "seconds": fetching.elapsed().as_secs_f64() });
+            record.observe("fetched_first", fetched);
         }
         Ok(_) => {}
-        Err(why) => {
-            record.output.insert("fetched_first".into(), json!({ "not": why }));
-        }
+        Err(why) => record.observe("fetched_first", json!({ "not": why })),
     }
     // The machine, held shared while Nix builds: an exclusive check waits for the build, and a
     // build waits for an exclusive check.
@@ -480,25 +470,22 @@ fn one(
     });
     match &held {
         Some(Ok(machine)) if machine.waited.is_some() => {
-            record.output.insert(
-                "machine".into(),
-                json!({ "exclusive": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for }),
-            );
+            let waited =
+                json!({ "exclusive": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for });
+            record.observe("machine", waited);
         }
         Some(Err(crate::roots::ExclusiveError::Io(_, error))) => {
-            record
-                .output
-                .insert("machine".into(), json!({ "unheld": error.to_string() }));
+            record.observe("machine", json!({ "unheld": error.to_string() }));
         }
         _ => {}
     }
-    let watching = crate::check::Quiet::watch(&log_path);
+    let watching = crate::step::Quiet::watch(&log_path);
     let began = Instant::now();
     let built = phases.time("command", || nix.build(&installables, &links.join(name), &mut building));
     drop(held);
     // The longest Nix went without adding to the log: what a later build's silence is
     // compared with by a sample that waits.
-    record.output.insert("quiet_seconds".into(), watching.longest().into());
+    record.observe("quiet_seconds", watching.longest());
     process.ended = Some(timestamp(SystemTime::now()));
     process.exit_code = Some(if built.is_ok() { 0 } else { 1 });
     record.processes.push(process);
@@ -509,8 +496,8 @@ fn one(
     match built {
         // Which machine built each derivation, and what was fetched instead.
         Ok(log) => {
-            record.output.insert("built".into(), json!(log.built));
-            record.output.insert("substituted".into(), json!(log.substituted));
+            record.observe("built", json!(log.built));
+            record.observe("substituted", json!(log.substituted));
         }
         Err(error) => {
             let summary = format!("{name} could not be built");
@@ -570,7 +557,7 @@ fn one(
             cause("push_failed", summary, json!({ "error": error }), vec![]),
         );
     }
-    record.output.insert("pushed".into(), true.into());
+    record.observe("pushed", true);
     let read = phases.time("read_back", || {
         nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
     });
@@ -579,9 +566,7 @@ fn one(
         // writer put there has that writer's signatures, not this key's: this key signs
         // the closure where it lies, and it is read back once more.
         let signed = phases.time("sign", || nix.sign(&cache.url, key, &outputs, writes));
-        record
-            .output
-            .insert("read_back_after_push".into(), first.clone().into());
+        record.observe("read_back_after_push", first.clone());
         let again = signed.clone().and_then(|()| {
             phases.time("read_back", || {
                 nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
@@ -599,8 +584,8 @@ fn one(
                 cause("read_back_failed", summary, details, vec![]),
             );
         }
-        record.output.insert("signed_in_place".into(), true.into());
+        record.observe("signed_in_place", true);
     }
-    record.output.insert("read_back".into(), "verified".into());
+    record.observe("read_back", "verified");
     finish(record, State::Succeeded, None)
 }

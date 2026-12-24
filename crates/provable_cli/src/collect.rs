@@ -295,7 +295,7 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
                     held_by.join("; ")
                 ),
             ));
-            record.output.insert("held_by".into(), serde_json::json!(held_by));
+            record.observe("held_by", held_by.as_slice());
         }
         Looked::Collected(collection) => {
             if let Some(error) = &collection.error {
@@ -305,10 +305,7 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
                     format!("the store was not collected: {error}"),
                 ));
             }
-            record.output.insert(
-                "collection".into(),
-                serde_json::to_value(collection).expect("plain data"),
-            );
+            record.observe("collection", serde_json::json!(collection));
         }
     }
     watch.mark(nix, "collect", &mut record);
