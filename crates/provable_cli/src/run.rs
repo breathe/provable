@@ -2,8 +2,8 @@
 //! development shell's variables, for a person or an agent working by hand. None records
 //! anything; a pass counts only from `provable prove`.
 
-use crate::check::{Prepared, prepare};
 use crate::nix::{Nix, ShellRef};
+use crate::prepared::{Prepared, Preparing};
 use crate::shell::{ShellEnv, quote};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -105,20 +105,19 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         ));
     }
     let mut phases = crate::check::Phases::default();
-    crate::check::realise(nix, spec, &mut phases)
+    crate::prepared::realise(nix, spec, &mut phases)
         .and_then(|()| {
-            prepare(
+            let preparing = Preparing {
                 nix,
                 spec,
-                command,
-                &consumed,
-                member.as_ref(),
-                &scratch,
-                &options.cache,
-                &flake,
-                &root,
-                &mut phases,
-            )
+                consumed: &consumed,
+                member: member.as_ref(),
+                scratch: &scratch,
+                cache: &options.cache,
+                flake: &flake,
+                root: &root,
+            };
+            preparing.prepare(command, &mut phases)
         })
         .map_err(|refused| {
             let details = match refused.details {
@@ -406,7 +405,7 @@ pub(crate) fn session_keyed(
     // A shell of the checkout as it is: its flake as Nix resolves the folder.
     let declared = nix.homes(&nix.resolve(flake)?.reference)?;
     for variable in declared.homes {
-        if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
+        if !crate::prepared::settable(&variable) || env.variables.contains_key(&variable) {
             return Err(format!(
                 "provable.homes: {variable:?} cannot be a tool home; a home is an upper-case variable that \
                  neither provable nor the shell sets"
@@ -421,7 +420,7 @@ pub(crate) fn session_keyed(
     let mut under_home = vec![];
     for (variable, under) in declared.under_home {
         let taken = env.variables.contains_key(&variable) || homes.iter().any(|(home, _)| *home == variable);
-        if !crate::check::settable(&variable) || taken {
+        if !crate::prepared::settable(&variable) || taken {
             return Err(format!(
                 "provable.underHome: {variable:?} cannot be set; it is an upper-case variable that neither \
                  provable nor the shell sets, and no tool home"

@@ -2752,7 +2752,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests
-        keys landed machine marks measured nix objects offered old_runs order outstanding passes project publish reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs order outstanding passes prepared project publish reach reads recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -3154,6 +3154,7 @@ fn the_reference_names_every_variable_and_attribute() {
         // sends with.
         include_str!("../../provable_events/src/lib.rs"),
         include_str!("check.rs"),
+        include_str!("prepared.rs"),
         include_str!("run.rs"),
         include_str!("shell.rs"),
         include_str!("hook.rs"),
@@ -9576,7 +9577,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         "tool",
         &[
             "is $HOME $1",
-            &format!("is $PATH {}", crate::check::HOST_PATH),
+            &format!("is $PATH {}", crate::prepared::HOST_PATH),
             // The machine's own time zone, locale and OpenSSL settings: nothing is pinned.
             "empty $TZ$LC_ALL$OPENSSL_CONF",
             "take line a.txt",
@@ -9607,7 +9608,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     assert_eq!(record.kind, provable_steps::Kind::Observation);
     assert_eq!(
         record.output["host"],
-        serde_json::json!({ "home": home, "path": crate::check::HOST_PATH })
+        serde_json::json!({ "home": home, "path": crate::prepared::HOST_PATH })
     );
     let key = record.key.clone().unwrap();
     let pass: serde_json::Value =

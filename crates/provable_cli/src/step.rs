@@ -4,11 +4,12 @@
 //! is known, so a step that ends early says what it got to.
 
 use crate::cache::{CacheConfig, evict};
-use crate::check::{Given, Member, Phases, Prepared, Refused, StoreWatch, Within, cause};
-use crate::check::{key_inputs, prepare, realise, scratch_folder, system_updated};
+use crate::check::{Given, Member, Phases, Refused, StoreWatch, Within, cause};
+use crate::check::{key_inputs, scratch_folder, system_updated};
 use crate::confine::Confinement;
 use crate::nix::{Nix, Spec};
 use crate::passes::Records;
+use crate::prepared::{Kept, Prepared, Preparing, realise};
 use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, expire, hold_outputs, mark_used};
 use crate::said;
 use provable_effect::service::{self, Borrowed, Holder};
@@ -552,19 +553,19 @@ impl Step<'_> {
         // Scratch space outside any source tree, so nothing the check runs finds the user's
         // repository by walking up from it. Kept when the check fails, removed when it passes.
         let scratch = scratch_folder(self.run, &spec.name);
-        let prepared = prepare(
-            self.nix,
+        let preparing = Preparing {
+            nix: self.nix,
             spec,
-            &spec.command,
             consumed,
             member,
-            &scratch,
-            self.cache,
-            self.flake,
-            self.root,
-            phases,
-        )
-        .map_err(|refused| self.not_begun(refused))?;
+            scratch: &scratch,
+            cache: self.cache,
+            flake: self.flake,
+            root: self.root,
+        };
+        let prepared = preparing
+            .prepare(&spec.command, phases)
+            .map_err(|refused| self.not_begun(refused))?;
         // What a host check was given of the machine: evidence, since the key holds only that
         // it is a host check.
         if spec.host {
@@ -888,7 +889,7 @@ impl Step<'_> {
     }
 
     /// The slot a check kept its folders in, measured, and what others' were let go for it.
-    fn slot_used(&self, kept: &crate::check::Kept, phases: &mut Phases) -> Value {
+    fn slot_used(&self, kept: &Kept, phases: &mut Phases) -> Value {
         let mut used = json!({
             "slot": kept.slot.dir.display().to_string(),
             "synced": kept.synced,

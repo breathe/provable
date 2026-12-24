@@ -46,6 +46,7 @@ pub mod old_runs;
 pub mod order;
 pub mod outstanding;
 pub mod passes;
+pub mod prepared;
 pub mod project;
 pub mod publish;
 pub mod reach;
