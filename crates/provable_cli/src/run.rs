@@ -5,6 +5,7 @@
 use crate::nix::{Nix, ShellRef};
 use crate::prepared::{Prepared, Preparing};
 use crate::shell::{ShellEnv, quote};
+use provable_records::files;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -274,12 +275,7 @@ fn keep_sessions(root: &Path, sessions: Vec<Remembered>) -> Result<(), String> {
         schema: SESSION_SCHEMA.into(),
         sessions,
     };
-    let file = root.join(SESSION_FILE);
-    let new = root.join(format!("{SESSION_FILE}.{}", std::process::id()));
-    let text = serde_json::to_string(&kept).expect("a session is JSON");
-    fs::write(&new, text)
-        .and_then(|()| fs::rename(&new, &file))
-        .map_err(|error| format!("{}: {error}", file.display()))
+    files::replace_json(&root.join(SESSION_FILE), &kept)
 }
 
 /// Whether `name` is the file name of a generation of the root's profile.

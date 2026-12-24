@@ -397,7 +397,6 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
 pub fn newest(state: &Path, commit: &str) -> Option<Judgement> {
     files::within(&state.join("claims").join(commit))
         .iter()
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .rev()
         .find_map(|file| files::json(file))
 }

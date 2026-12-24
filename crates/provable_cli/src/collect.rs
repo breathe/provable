@@ -105,7 +105,6 @@ fn folder(cache: &Path) -> PathBuf {
 pub fn last(cache: &Path) -> Option<Collection> {
     files::within(&folder(cache))
         .iter()
-        .filter(|file| file.extension().is_some_and(|e| e == "json"))
         .rev()
         .find_map(|file| files::json(file))
 }

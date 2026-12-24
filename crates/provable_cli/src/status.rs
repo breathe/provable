@@ -614,11 +614,9 @@ fn registry(cache: &Path) -> PathBuf {
 /// The repositories a run has happened in on this machine, as the registry under `cache`
 /// names them, whose state folders are still there.
 pub fn registered(cache: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = fs::read_dir(registry(cache))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+    let mut folders: Vec<PathBuf> = files::within(&registry(cache))
+        .iter()
+        .filter_map(|entry| fs::read_to_string(entry).ok())
         .map(|folder| PathBuf::from(folder.trim()))
         .filter(|folder| folder.join(".provable").is_dir())
         .collect();
@@ -629,13 +627,10 @@ pub fn registered(cache: &Path) -> Vec<PathBuf> {
 /// Write the machine's status to [`file`], for a program that watches it, after naming the
 /// repository whose state folder is `state` among those it covers. Every repository a run
 /// happens in is named, so the list is the machine's own and nobody keeps it; one whose
-/// state folder is gone is dropped. The document is written beside the file and renamed
-/// over it, so a reader sees the old one or the new one whole. Best effort: a status not
-/// written is said by the caller, and fails nothing.
+/// state folder is gone is dropped. Best effort: a status not written is said by the
+/// caller, and fails nothing.
 pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
-    let io = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
     let registry = registry(cache);
-    fs::create_dir_all(&registry).map_err(|e| io(&registry, e))?;
     // Only a state folder at its usual place names a repository status can read.
     let state = state.canonicalize().unwrap_or_else(|_| state.to_path_buf());
     if state.file_name().is_some_and(|name| name == ".provable")
@@ -645,40 +640,22 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
         let id = provable_records::digest(&folder);
         let entry = registry.join(id);
         if fs::read_to_string(&entry).ok().as_deref() != Some(folder.as_str()) {
-            fs::write(&entry, &folder).map_err(|e| io(&entry, e))?;
+            files::replace(&entry, &folder)?;
         }
     }
-    let mut folders = vec![];
-    for entry in fs::read_dir(&registry).map_err(|e| io(&registry, e))?.flatten() {
-        let Ok(folder) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let folder = PathBuf::from(folder.trim());
-        match folder.join(".provable").is_dir() {
-            true => folders.push(folder),
-            false => drop(fs::remove_file(entry.path())),
+    for entry in files::within(&registry) {
+        if fs::read_to_string(&entry).is_ok_and(|folder| !Path::new(folder.trim()).join(".provable").is_dir()) {
+            let _ = fs::remove_file(entry);
         }
     }
-    folders.sort();
     let now = provable_observe::now_ms();
     // The machine's deployments are the machine's: read only into its own cache's status.
     let deploy = (crate::cache::CacheConfig::default_root().as_deref() == Some(cache))
         .then(crate::deploy::default_root)
         .flatten();
-    let document =
-        serde_json::to_vec_pretty(&status_with(&folders, Some(cache), deploy.as_deref(), now)).expect("plain data");
-
     let target = file(cache);
-    let beside = cache.join(format!(
-        "status.json.{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::write(&beside, document).map_err(|e| io(&beside, e))?;
-    fs::rename(&beside, &target).map_err(|e| {
-        let _ = fs::remove_file(&beside);
-        io(&target, e)
-    })?;
+    let status = status_with(&registered(cache), Some(cache), deploy.as_deref(), now);
+    files::replace_json(&target, &status)?;
     Ok(target)
 }
 

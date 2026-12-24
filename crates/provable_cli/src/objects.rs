@@ -7,6 +7,7 @@
 //! credentials of the authority the cache is read or written as. No cloud command or
 //! library. An object is written once: one that is there is left as it is.
 
+use provable_records::files;
 use provable_trust::Acquired;
 use provable_trust::curl::quoted;
 use std::fs;
@@ -269,15 +270,7 @@ impl Objects {
         }
         match self {
             Objects::Folder(folder) => {
-                let to = folder.join(name);
-                let write = |to: &Path| -> std::io::Result<()> {
-                    fs::create_dir_all(to.parent().expect("an object's name has a folder"))?;
-                    // Whole or not there: written beside its name, then given it.
-                    let beside = to.with_extension(format!("{}.part", std::process::id()));
-                    fs::write(&beside, bytes)?;
-                    fs::rename(&beside, to)
-                };
-                write(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+                files::replace(&folder.join(name), bytes)?;
             }
             Objects::Store { .. } => {
                 let (status, body) = self.request(name, with, Some(Sends::Bytes(bytes)))?;
@@ -293,16 +286,7 @@ impl Objects {
     /// what something holds now, which is replaced as that changes.
     pub fn replace(&self, name: &str, bytes: &[u8], with: Option<&Acquired>) -> Result<(), String> {
         match self {
-            Objects::Folder(folder) => {
-                let to = folder.join(name);
-                let write = |to: &Path| -> std::io::Result<()> {
-                    fs::create_dir_all(to.parent().expect("an object's name has a folder"))?;
-                    let beside = to.with_extension(format!("{}.part", std::process::id()));
-                    fs::write(&beside, bytes)?;
-                    fs::rename(&beside, to)
-                };
-                write(&to).map_err(|e| format!("{}: {e}", to.display()))
-            }
+            Objects::Folder(folder) => files::replace(&folder.join(name), bytes),
             Objects::Store { .. } => {
                 let (status, body) = self.request(name, with, Some(Sends::Bytes(bytes)))?;
                 match status.as_str() {

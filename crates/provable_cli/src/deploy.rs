@@ -32,6 +32,7 @@ use provable_effect::service::{self, Away};
 use provable_judgement::{
     Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, judge_due, judge_going_back, judge_putting_back,
 };
+use provable_records::files::{self, replace_json};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::runs::{self, RunRecord};
 use provable_steps::timestamp;
@@ -368,16 +369,6 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Opt
     }
 }
 
-/// Replace a state file whole: written next to it, then renamed over it.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    let new = path.with_extension("json.new");
-    fs::write(&new, bytes)
-        .and_then(|()| fs::rename(&new, path))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 fn mark_pending(dir: &Path) -> Result<(), String> {
     File::create(dir.join("pending"))
         .map(drop)
@@ -398,7 +389,7 @@ pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
         // A hold was for the path and command wanted then.
         let _ = fs::remove_file(dir.join("held.json"));
     }
-    write_json(&dir.join("deployment.json"), wanted)?;
+    replace_json(&dir.join("deployment.json"), wanted)?;
     Ok(changed)
 }
 
@@ -807,7 +798,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         .clone()
         .or_else(|| same_path.map(|p| p.record.clone()))
         .unwrap_or_default();
-    write_json(
+    replace_json(
         &dir.join("attempts.json"),
         &Attempts {
             path: wanted.path.clone(),
@@ -827,7 +818,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         // The hold the agent then waits on. An id named before keeps when it was first named.
         Some(hold) => {
             let before = holding.as_ref().filter(|before| before.hold.id == hold.id);
-            write_json(
+            replace_json(
                 &dir.join("held.json"),
                 &crate::hold::Held {
                     path: wanted.path.clone(),
@@ -848,7 +839,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         // Nothing to try again until someone approves, which marks it pending.
         let _ = fs::remove_file(dir.join("pending"));
     } else if outcome == Outcome::Deployed {
-        write_json(
+        replace_json(
             &dir.join("deployed.json"),
             &Deployed {
                 path: wanted.path.clone(),
@@ -997,7 +988,7 @@ impl Schema for AttemptStep {
 impl AttemptStep {
     /// What the step `ended`, of a deployment's own runs, recorded.
     pub(crate) fn read(ended: &runs::Step) -> Option<AttemptStep> {
-        provable_records::files::record(&ended.path)
+        files::record(&ended.path)
     }
 }
 
@@ -1291,7 +1282,7 @@ fn call(
         output.push_str(&format!("{command}: could not start: {e}\n"));
     }
     let (places, places_cut) = match fs::metadata(&report) {
-        Ok(m) if m.len() <= PLACES_BYTES => match provable_records::files::json(&report) {
+        Ok(m) if m.len() <= PLACES_BYTES => match files::json(&report) {
             Some(value) => (Some(value), false),
             None => (None, true),
         },
@@ -1732,7 +1723,7 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
         .clone()
         .or_else(|| same.map(|p| p.record.clone()))
         .unwrap_or_default();
-    write_json(
+    replace_json(
         &dir.join("verification.json"),
         &Verification {
             path: wanted.path.clone(),

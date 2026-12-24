@@ -22,6 +22,7 @@
 
 use crate::schedule::Wait;
 use crate::turn;
+use provable_records::files;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,11 +106,7 @@ impl Proves {
     }
 
     fn write(&self, what: &str, text: &str) -> Result<(), String> {
-        let file = self.file(what);
-        let beside = self.file(&format!("{what}.new"));
-        fs::write(&beside, text)
-            .and_then(|()| fs::rename(&beside, &file))
-            .map_err(|error| format!("{}: {error}", file.display()))
+        files::replace(&self.file(what), text)
     }
 
     fn git(&self, arguments: &[&str]) -> Result<String, String> {

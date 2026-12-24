@@ -30950,3 +30950,26 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         red.said
     );
 }
+
+/// A file that is replaced as what it says changes is whole whenever it is read, and each
+/// writer's words take, however many write at once: two runs of one check keep what each
+/// read in one file.
+#[test]
+fn a_file_replaced_by_many_at_once_is_always_whole() {
+    use crate::reads::{BASIS, Seen, keep, kept};
+    let state = tempfile::tempdir().unwrap();
+    let write = |files: usize| {
+        let read = (0..files).map(|n| format!("source/{n}.rs")).collect();
+        keep(state.path(), "unit", "pass", "run", &Seen { files, read }, BASIS)
+    };
+    write(1).unwrap();
+    let whole = || kept(state.path(), "unit").is_some_and(|reads| reads.read.len() == reads.files);
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            scope.spawn(move || (0..200).for_each(|n| write(1 + (writer * 977 + n * 131) % 3000).unwrap()));
+        }
+        (0..400).for_each(|_| assert!(whole()));
+    });
+    // Nothing is left beside it.
+    assert_eq!(fs::read_dir(state.path().join("reads")).unwrap().count(), 1);
+}

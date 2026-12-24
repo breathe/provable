@@ -165,12 +165,7 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         until: asked.now + 2 * asked.interval.max(1),
         waits: None,
     };
-    let write = |wanted: &Wanted| -> Result<(), String> {
-        let temporary = file.with_extension("json.new");
-        fs::write(&temporary, serde_json::to_vec(wanted).expect("plain data"))
-            .and_then(|()| fs::rename(&temporary, &file))
-            .map_err(|error| failed(&asked.name, error))
-    };
+    let write = |wanted: &Wanted| files::replace_json(&file, wanted);
     // It runs already (an earlier start of this job has not ended): no second one beside it.
     if before.is_some_and(|at| all[at].1) {
         return Ok(Err(Wait::Resource {

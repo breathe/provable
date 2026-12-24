@@ -430,11 +430,10 @@ pub fn collect(
         holds_since: memo.holds_since.clone(),
         errors,
     };
-    let memo_file = folder.join("narinfos.json");
-    let beside = folder.join(format!("narinfos.json.{}", std::process::id()));
-    fs::write(&beside, serde_json::to_vec(&memo).expect("plain data"))
-        .and_then(|()| fs::rename(&beside, &memo_file))
-        .map_err(|e| format!("{}: {e}", memo_file.display()))?;
+    files::replace(
+        &folder.join("narinfos.json"),
+        serde_json::to_vec(&memo).expect("plain data"),
+    )?;
     // Numbered within the process: two collections of one process can begin in one
     // millisecond, and a record is written create-only.
     static RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -25,6 +25,7 @@
 
 use crate::git::{git, is_after};
 use crate::nix::Nix;
+use provable_records::files;
 use provable_steps::attempt::Came;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -195,7 +196,7 @@ pub fn look(
     git(&options.flake, &["fetch", "--quiet", &options.remote, &options.branch])?;
     let commit = git(&options.flake, &["rev-parse", "FETCH_HEAD"])?;
     let file = folder.join(kept_as(&options.branch));
-    let mut kept: Kept = provable_records::files::json(&file).unwrap_or_default();
+    let mut kept: Kept = files::json(&file).unwrap_or_default();
     kept = kept.moved_to(&commit);
     // Every target is settled or asked at the first look of the commit that ends.
     let looked_at = kept.all || !kept.asked.is_empty();
@@ -223,10 +224,7 @@ pub fn look(
     }
 
     let checkout = folder.join("checkout");
-    let keep = |kept: &Kept| -> Result<(), String> {
-        let json = serde_json::to_vec_pretty(kept).map_err(|e| e.to_string())?;
-        fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()))
-    };
+    let keep = |kept: &Kept| files::replace_json(&file, kept);
 
     // First what was asked for before the branch moved on, the newest first: one admitted
     // there leaves nothing to look for at those before it.

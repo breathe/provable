@@ -757,7 +757,6 @@ fn seen_file(cache: &Path, host: &str) -> Option<PathBuf> {
 /// changed, and the machine's status is published again only then.
 pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result<bool, String> {
     let file = seen_file(cache, host).ok_or_else(|| format!("{host:?} cannot name a file"))?;
-    let io = |error: std::io::Error| format!("{}: {error}", file.display());
     let before: Option<Seen> = files::json(&file);
     if before
         .as_ref()
@@ -765,15 +764,12 @@ pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result
     {
         return Ok(false);
     }
-    fs::create_dir_all(file.parent().expect("in a folder")).map_err(io)?;
     let seen = Seen {
         host: host.to_owned(),
         at: provable_steps::timestamp(SystemTime::now()),
         requests: requests.to_vec(),
     };
-    let beside = file.with_extension(format!("json.{}", std::process::id()));
-    fs::write(&beside, serde_json::to_vec_pretty(&seen).expect("plain data")).map_err(io)?;
-    fs::rename(&beside, &file).map_err(io)?;
+    files::replace_json(&file, &seen)?;
     Ok(true)
 }
 
@@ -792,7 +788,6 @@ pub fn forget_pending(cache: &Path, host: &str, id: &str) -> bool {
 pub fn pending_seen(cache: &Path, now: u64) -> Vec<(String, Request)> {
     files::within(&cache.join("root").join("pending"))
         .iter()
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .filter_map(|file| files::json::<Seen>(file))
         .flat_map(|seen| {
             let host = seen.host;

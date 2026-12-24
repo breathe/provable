@@ -25,6 +25,7 @@
 //! so it is bounded by them.
 
 use provable_judgement::{Entry, Manifest, Reuse};
+use provable_records::files;
 use provable_steps::{State, StepRecord, runs};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -179,19 +180,12 @@ pub fn keep(state: &Path, check: &str, pass: &str, run: &str, seen: &Seen, basis
         read: seen.read.clone(),
         basis: basis.into(),
     };
-    let said = |error: std::io::Error| format!("{}: {error}", path.display());
-    fs::create_dir_all(path.parent().expect("reads/<check>.json")).map_err(said)?;
-    let new = path.with_extension("json.new");
-    let mut bytes = serde_json::to_vec(&reads).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
-    fs::write(&new, bytes)
-        .and_then(|()| fs::rename(&new, &path))
-        .map_err(said)
+    files::replace_json(&path, &reads)
 }
 
 /// What is kept of `check`'s reads; none when none is, or it is not this schema's.
 pub fn kept(state: &Path, check: &str) -> Option<Reads> {
-    let reads: Reads = provable_records::files::json(&file(state, check))?;
+    let reads: Reads = files::json(&file(state, check))?;
     (reads.schema == SCHEMA).then_some(reads)
 }
 

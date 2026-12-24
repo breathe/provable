@@ -81,15 +81,8 @@ pub struct RedOptions {
 
 /// The newest red record of `commit` in `state`.
 pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
-    let store = DirectoryStore::new(state);
     let files = files::within(&state.join("red").join(commit));
-    let records = files
-        .iter()
-        .filter(|path| path.extension().is_some_and(|e| e == "json"));
-    records.rev().find_map(|file| {
-        let name = Name::new(file.strip_prefix(state).ok()?.to_string_lossy().into_owned()).ok()?;
-        provable_records::read::<RedRecord>(&store, &name).ok()?
-    })
+    files.iter().rev().find_map(|file| files::record(file))
 }
 
 /// Run red for `commit`, an admitted commit that claims a fix whose named tests the

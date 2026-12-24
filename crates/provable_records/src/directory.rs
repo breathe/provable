@@ -1,8 +1,8 @@
+use crate::files::beside;
 use crate::{Created, Error, Name, Store};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Records as files under one root directory: `<root>/<name>`.
 ///
@@ -14,8 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct DirectoryStore {
     root: PathBuf,
 }
-
-static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 impl DirectoryStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -41,12 +39,7 @@ impl Store for DirectoryStore {
         let parent = path.parent().expect("a name has at least one segment under the root");
         fs::create_dir_all(parent).map_err(io("create directory", parent))?;
 
-        let temporary = parent.join(format!(
-            ".{}.{}.{}.tmp",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("record"),
-            std::process::id(),
-            TEMPORARY.fetch_add(1, Ordering::Relaxed)
-        ));
+        let temporary = beside(&path);
         let written = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
