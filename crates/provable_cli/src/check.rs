@@ -566,158 +566,150 @@ pub fn publish_status(cache: &Path, state: &Path) {
     }
 }
 
-/// The run named by its state folder and name, once it has begun and holds the store.
-/// `collected` is how long it waited for a collection to let it.
-fn check_begun(
-    nix: &dyn Nix,
-    options: &Options,
-    manner: Manner,
-    (state, run): (&Path, &str),
-    collected: Option<f64>,
-    publishing: &mut Option<std::thread::JoinHandle<()>>,
-) -> Result<Report, String> {
-    let Manner { until, observer, kept } = manner;
-    let (state, run) = (state.to_path_buf(), run.to_owned());
-    let evaluation = Instant::now();
-    let system = nix.system()?;
-    // What the run is of, taken once, now: everything it evaluates is of this commit, so
-    // nothing the checkout does from here reaches it (docs/design.md, A run's subject). A
-    // folder in no Git repository is evaluated as it is.
-    let subject = nix.subject(&options.flake, &options.of)?;
-    let left_out = subject
-        .as_ref()
-        .map(|subject| crate::subject::left_out(&options.flake, subject))
-        .unwrap_or_default();
-    let mut specs = match &subject {
-        Some(subject) => nix.checks_of(subject, &system)?,
-        None => nix.checks(&options.flake, &system)?,
-    };
-    let homes_reference = match &subject {
-        Some(subject) => subject.reference.clone(),
-        None => nix.resolve(&options.flake)?.reference,
-    };
-    // Only some of a check's tests, where asked and the check says how it is told which: by
-    // its name or a member's (`tests.<item>`). A check that does not say runs them all.
-    for spec in specs.iter_mut().filter(|spec| spec.select_tests.is_some()) {
-        let member = format!("{}.", spec.name);
-        if let Some((_, tests)) = options
-            .select
-            .iter()
-            .find(|(name, _)| **name == spec.name || name.starts_with(&member))
-        {
-            spec.selected = tests.clone();
+/// What a run is of, taken once as it begins: everything it evaluates is of this commit, so
+/// nothing the checkout does from there reaches it (docs/design.md, A run's subject). A
+/// folder in no Git repository is evaluated as it is.
+struct Taken {
+    system: String,
+    subject: Option<runs::Subject>,
+    /// Every check the flake declares.
+    specs: Vec<Spec>,
+    /// The flake as it was evaluated.
+    reference: String,
+    /// What the passes are of, from the subject that was evaluated and nothing read since:
+    /// evidence for explain, never part of a key. A snapshot is of its parent, changed.
+    source: Option<Source>,
+}
+
+impl Taken {
+    fn now(nix: &dyn Nix, options: &Options) -> Result<Taken, String> {
+        let system = nix.system()?;
+        let subject = nix.subject(&options.flake, &options.of)?;
+        let mut specs = match &subject {
+            Some(subject) => nix.checks_of(subject, &system)?,
+            None => nix.checks(&options.flake, &system)?,
+        };
+        let reference = match &subject {
+            Some(subject) => subject.reference.clone(),
+            None => nix.resolve(&options.flake)?.reference,
+        };
+        // Only some of a check's tests, where asked and the check says how it is told which:
+        // by its name or a member's (`tests.<item>`). A check that does not say runs them all.
+        for spec in specs.iter_mut().filter(|spec| spec.select_tests.is_some()) {
+            let member = format!("{}.", spec.name);
+            let mut selected = options.select.iter();
+            if let Some((_, tests)) = selected.find(|(name, _)| **name == spec.name || name.starts_with(&member)) {
+                spec.selected = tests.clone();
+            }
         }
+        let source = subject.as_ref().map(|subject| Source {
+            revision: match subject.is_commit() {
+                true => subject.commit.clone(),
+                false => subject.parent.clone().unwrap_or_else(|| subject.commit.clone()),
+            },
+            dirty: !subject.is_commit(),
+        });
+        Ok(Taken {
+            system,
+            subject,
+            specs,
+            reference,
+            source,
+        })
     }
-    // What the passes are of, from the subject that was evaluated and nothing read since:
-    // evidence for explain, never part of a key. A snapshot is of its parent, changed.
-    let source = subject.as_ref().map(|subject| Source {
-        revision: match subject.is_commit() {
-            true => subject.commit.clone(),
-            false => subject.parent.clone().unwrap_or_else(|| subject.commit.clone()),
-        },
-        dirty: !subject.is_commit(),
-    });
-    let provable = std::env::current_exe()
-        .and_then(|path| path.canonicalize())
-        .map_err(|e| format!("provable's own executable cannot be named: {e}"))?
-        .display()
-        .to_string();
-    let evaluated = evaluation.elapsed().as_secs_f64();
-    // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
-    let flake_dir = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
-    // Every declared check, for telling a family's member from a check of the same name.
-    let declared = specs.clone();
-    // The members named of each family that is not named whole.
-    let mut chosen: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // The checks named whole: naming one asks for its outputs, unless the run was told
-    // which to keep.
-    let mut asked: Vec<String> = vec![];
-    if !options.only.is_empty() {
-        let unknown: Vec<_> = options.only.iter().filter(|n| named(&specs, n).is_none()).collect();
+
+    /// The commit the run is at, when it is of one and not of a changed tree.
+    fn commit(&self) -> Option<&str> {
+        let source = self.source.as_ref().filter(|source| !source.dirty)?;
+        Some(&source.revision)
+    }
+}
+
+/// `wanted`, and every check that one of them follows.
+fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
+    let mut next = 0;
+    while let Some(name) = wanted.get(next).cloned() {
+        for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
+            if !wanted.contains(producer) {
+                wanted.push(producer.clone());
+            }
+        }
+        next += 1;
+    }
+    wanted
+}
+
+/// The checks a run is asked for, among those declared.
+struct Chosen {
+    /// Those to look at: the ones asked for, and what they follow, since a check needs the
+    /// outputs it consumes.
+    specs: Vec<Spec>,
+    /// The checks named whole: naming one asks for its outputs, unless the run was told
+    /// which to keep.
+    whole: Vec<String>,
+    /// The members named of each family that is not named whole.
+    members: BTreeMap<String, Vec<String>>,
+}
+
+impl Chosen {
+    fn of(declared: &[Spec], only: &[String]) -> Result<Chosen, String> {
+        let mut whole: Vec<String> = vec![];
+        let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut wanted: Vec<String> = vec![];
+        let unknown: Vec<_> = only.iter().filter(|n| named(declared, n).is_none()).collect();
         if !unknown.is_empty() {
-            let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
+            let known: Vec<_> = declared.iter().map(|s| s.name.as_str()).collect();
             return Err(format!("no check named {unknown:?}; the flake declares {known:?}"));
         }
-        let mut wanted: Vec<String> = vec![];
-        let mut whole: Vec<String> = vec![];
-        for name in &options.only {
-            let (spec, item) = named(&specs, name).expect("known");
+        for (spec, item) in only.iter().filter_map(|name| named(declared, name)) {
             match item {
-                Some(item) => chosen.entry(spec.name.clone()).or_default().push(item.to_owned()),
+                Some(item) => members.entry(spec.name.clone()).or_default().push(item.to_owned()),
                 None => whole.push(spec.name.clone()),
             }
             if !wanted.contains(&spec.name) {
                 wanted.push(spec.name.clone());
             }
         }
-        chosen.retain(|family, _| !whole.contains(family));
-        asked = whole;
-        // A named check needs the outputs it consumes, so the checks that make them run
-        // (or are reused) with it.
-        let mut next = 0;
-        while let Some(name) = wanted.get(next).cloned() {
-            for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
-                if !wanted.contains(producer) {
-                    wanted.push(producer.clone());
-                }
-            }
-            next += 1;
+        members.retain(|family, _| !whole.contains(family));
+        if only.is_empty() {
+            // A check that runs of itself (`on.every`) runs when it is due or named, and one
+            // that runs only when named (`on.named`) when named: neither in a run of every
+            // check, unless a check that does run follows it.
+            let every = declared.iter().filter(|s| !s.on.apart());
+            wanted = every.map(|s| s.name.clone()).collect();
         }
-        specs.retain(|s| wanted.contains(&s.name));
-    } else {
-        // A check that runs of itself (`on.every`) runs when it is due or named, and one
-        // that runs only when named (`on.named`) when named: neither in a run of every
-        // check, unless a check that does run follows it.
-        let mut wanted: Vec<String> = specs.iter().filter(|s| !s.on.apart()).map(|s| s.name.clone()).collect();
-        let mut next = 0;
-        while let Some(name) = wanted.get(next).cloned() {
-            for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
-                if !wanted.contains(producer) {
-                    wanted.push(producer.clone());
-                }
-            }
-            next += 1;
-        }
-        specs.retain(|s| wanted.contains(&s.name));
+        let wanted = with_followed(declared, wanted);
+        let specs = declared.iter().filter(|s| wanted.contains(&s.name)).cloned().collect();
+        Ok(Chosen { specs, whole, members })
     }
-    // Every check after the checks whose outputs it consumes; of the rest, what observes
-    // what the commit's claims predict first (its named tests, its metrics), then what
-    // failed last, then the quickest, by what earlier runs here recorded.
+}
+
+/// Every check after the checks whose outputs it consumes; of the rest, what observes what
+/// the claims of `commit` predict first (its named tests, its metrics), then what failed
+/// last, then the quickest, by what earlier runs here recorded.
+fn in_order(state: &Path, flake: &Path, commit: Option<&str>, specs: &[Spec]) -> Result<Vec<Spec>, String> {
     let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
-    let mut ranked = ranks(&state, &names);
-    let claimed: Vec<String> = match &source {
-        Some(source) if !source.dirty => {
-            let message =
-                crate::git::git(&flake_dir, &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
+    let mut ranked = ranks(state, &names);
+    let claimed: Vec<String> = match commit {
+        Some(commit) => {
+            let message = crate::git::git(flake, &["log", "-1", "--format=%B", commit]).unwrap_or_default();
             let claims = crate::claims::claims(&message);
             // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.
             let tests = claims.tests.iter().flat_map(|test| test.split_whitespace());
-            let metrics = claims
-                .metrics
-                .iter()
-                .filter_map(|metric| metric.split_whitespace().next());
+            let metrics = claims.metrics.iter();
+            let metrics = metrics.filter_map(|metric| metric.split_whitespace().next());
             tests.chain(metrics).map(str::to_owned).collect()
         }
-        _ => vec![],
+        None => vec![],
     };
-    let mut predicted = predicting(&state, &names, &claimed);
     // And what those follow, so nothing holds them back.
-    let mut next: Vec<String> = predicted.iter().cloned().collect();
-    while let Some(name) = next.pop() {
-        for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
-            if predicted.insert(producer.clone()) {
-                next.push(producer.clone());
-            }
-        }
+    let predicted = predicting(state, &names, &claimed).into_iter().collect();
+    for name in with_followed(specs, predicted) {
+        ranked.entry(name).or_default().predicted = true;
     }
-    for name in &predicted {
-        ranked.entry(name.clone()).or_default().predicted = true;
-    }
-    let specs: Vec<Spec> = order_by(&specs, &ranked)?
-        .into_iter()
-        .map(|index| specs[index].clone())
-        .collect();
+    let order = order_by(specs, &ranked)?.into_iter();
+    let specs: Vec<Spec> = order.map(|index| specs[index].clone()).collect();
     // A check's name is one record-name segment, so it names files and never a path.
     for spec in &specs {
         if spec.name.contains('/') || Name::new(&spec.name).is_err() || spec.command.is_empty() {
@@ -728,22 +720,68 @@ fn check_begun(
             ));
         }
     }
+    Ok(specs)
+}
 
-    crate::passes::settle(&state)?;
-    let store = Records::new(&state, &options.cache.root);
-    let run_dir = state.join("runs").join(&run);
+/// The machine's observer, started before any step and held to the run's end: `run`'s steps
+/// make programs in its scratch, and in the cache with their build folders and outputs. One
+/// that cannot watch does not stop the run; each step says why it was not observed.
+fn observing(asked: &provable_observation::observer::Asked, run: &str, run_dir: &Path, cache: &Path) -> Observing {
+    let under = [scratch::run_folder(run), cache.to_path_buf()];
+    let started = provable_observation::observer::Observer::start(asked, run_dir, &under);
+    let started = started.map_err(|why| format!("{asked}: {why}"));
+    match &started {
+        Ok(observer) => eprintln!(
+            "provable prove: observed by {} {} (ready in {:.1}s)",
+            observer.name, observer.version, observer.ready_seconds
+        ),
+        Err(why) => eprintln!("provable prove: not observed: {why}"),
+    }
+    started
+}
+
+type Observing = Result<provable_observation::observer::Observer, String>;
+
+/// The run named by its state folder and name, once it has begun and holds the store.
+/// `collected` is how long it waited for a collection to let it.
+fn check_begun(
+    nix: &dyn Nix,
+    options: &Options,
+    manner: Manner,
+    (state, run): (&Path, &str),
+    collected: Option<f64>,
+    publishing: &mut Option<std::thread::JoinHandle<()>>,
+) -> Result<Report, String> {
+    let evaluation = Instant::now();
+    let taken = Taken::now(nix, options)?;
+    let subject = taken.subject.as_ref();
+    let left_out = subject.map(|subject| crate::subject::left_out(&options.flake, subject));
+    let provable = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| format!("provable's own executable cannot be named: {e}"))?
+        .display()
+        .to_string();
+    let evaluated = evaluation.elapsed().as_secs_f64();
+    // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
+    let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    let chosen = Chosen::of(&taken.specs, &options.only)?;
+    let specs = in_order(state, &flake, taken.commit(), &chosen.specs)?;
+
+    crate::passes::settle(state)?;
+    let store = Records::new(state, &options.cache.root);
+    let run_dir = state.join("runs").join(run);
     // Before anything names the run, so nothing can take the folder before it is held.
     let _folder =
-        scratch::RunFolder::hold(&run).map_err(|error| format!("{}: {error}", scratch::run_folder(&run).display()))?;
+        scratch::RunFolder::hold(run).map_err(|error| format!("{}: {error}", scratch::run_folder(run).display()))?;
     // The run says what it is before any step, so a reader that started it can find it while
     // it runs, before any step has a log (`provable sample`).
     let begun = runs::RunRecord {
-        run: run.clone(),
+        run: run.to_owned(),
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
         command: crate::sample::made(),
         checks: specs.iter().map(|s| s.name.clone()).collect(),
-        subject: subject.clone(),
+        subject: taken.subject.clone(),
     };
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
     provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
@@ -751,427 +789,60 @@ fn check_begun(
     // nothing holds it: held from here to the run's end, whatever collects. Inputs that a
     // derivation makes are not there yet, and are built as their check starts. A run whose
     // root cannot be made goes on, said, as one whose store lock cannot be taken does.
-    let reads: BTreeSet<&String> = specs
+    let reads: BTreeSet<String> = specs
         .iter()
-        .map(|spec| &spec.inputs)
+        .map(|spec| spec.inputs.clone())
         .filter(|inputs| Path::new(inputs).starts_with(nix.store()) && Path::new(inputs).exists())
         .collect();
-    let _reads = roots::hold_run(
-        nix,
-        &options.cache.root,
-        &run,
-        &reads.into_iter().cloned().collect::<Vec<_>>(),
-    )
-    .inspect_err(|why| eprintln!("provable: what this run reads is not held from a garbage collection: {why}"));
+    let _reads = roots::hold_run(nix, &options.cache.root, run, &reads.into_iter().collect::<Vec<_>>())
+        .inspect_err(|why| eprintln!("provable: what this run reads is not held from a garbage collection: {why}"));
     // The machine's status says the run is going on: published beside the run, so that
     // its first step waits for none of it.
     {
-        let (cache, state) = (options.cache.root.clone(), state.clone());
+        let (cache, state) = (options.cache.root.clone(), state.to_path_buf());
         *publishing = Some(std::thread::spawn(move || publish_status(&cache, &state)));
     }
-
-    // The machine's observer, when the run was given one: started before any step, held
-    // to the run's end. One that cannot watch does not stop the run; each step says why
-    // it was not observed.
-    let observing = observer.map(|asked| {
-        let started = provable_observation::observer::Observer::start(asked, &run_dir, &{
-            // The folders the run's steps make programs in: the run's scratch, and the
-            // cache with their build folders and outputs.
-            [scratch::run_folder(&run), options.cache.root.clone()]
-        })
-        .map_err(|why| format!("{asked}: {why}"));
-        match &started {
-            Ok(observer) => eprintln!(
-                "provable prove: observed by {} {} (ready in {:.1}s)",
-                observer.name, observer.version, observer.ready_seconds
-            ),
-            Err(why) => eprintln!("provable prove: not observed: {why}"),
-        }
-        started
-    });
+    let observing = manner
+        .observer
+        .map(|asked| observing(asked, run, &run_dir, &options.cache.root));
 
     // A run that makes or reads outputs lets go of the ones a check held before, which
     // another run in this checkout may be reading: one such run at a time, held to the end.
-    let waited = match specs
-        .iter()
-        .any(|s| s.outputs.is_some() || producers(s).next().is_some())
-    {
+    let outputs = |s: &Spec| s.outputs.is_some() || producers(s).next().is_some();
+    let lock = match specs.iter().any(outputs) {
         false => None,
         // A cache that cannot hold the lock cannot hold outputs either: each step says so.
-        true => Some(roots::run_lock(&options.cache.root, &flake_dir, &run).map_err(|e| e.to_string())),
+        true => Some(roots::run_lock(&options.cache.root, &flake, run).map_err(|e| e.to_string())),
     };
-
-    // The checks whose outputs are to be here when the run ends, whatever reads them.
-    let offered = kept.unwrap_or(&asked);
-    // What each check that passed in this run made, for the checks that consume it.
-    let mut made: BTreeMap<String, Made> = BTreeMap::new();
-    // The checks every step of which passed in this run, for the checks that need them.
-    let mut passed: BTreeSet<String> = BTreeSet::new();
-    let mut outcomes = Vec::new();
-    let mut now = Tally::default();
-    // Whether the flake's checks run only under provable's own confinement: asked once,
-    // and only where a check would run under less.
-    // Whether the flake asks for provable's own confinement: asked of the run's subject, and
-    // only when a step needs the answer.
-    let confined_only = (homes_reference.clone(), std::sync::OnceLock::new());
-    let mut position = 0;
-    // How many steps run at once. A run its observer watches runs one at a time, since the
-    // observer says what a step's processes did by when they did it; so does a recheck,
-    // which spends a time it is given check by check.
-    let alone = observing.is_some() || until.is_some();
-    let capacity = if alone { 1 } else { options.jobs.max(1) };
-    // The steps known so far, in the order they may start: a check's steps are known once
-    // every check it follows has ended, since a family's members are what its producer made.
-    let mut queued: Vec<Queued> = vec![];
-    let mut expanded: BTreeSet<String> = BTreeSet::new();
-    // Each check whose steps have all ended, and of each check how many of its steps have
-    // ended and whether all passed.
-    let mut complete: BTreeSet<String> = BTreeSet::new();
-    let mut counted: BTreeMap<String, (usize, usize, bool)> = BTreeMap::new();
-    let mut ended_steps: BTreeSet<String> = BTreeSet::new();
-    let mut running: Vec<usize> = vec![];
-    let (sender, receiver) = std::sync::mpsc::channel::<Ran>();
-    std::thread::scope(|scope| -> Result<(), String> {
-        let mut handles = BTreeMap::new();
-        loop {
-            // Every check whose steps can be known now: each check it follows has ended.
-            while let Some(family) = specs
-                .iter()
-                .find(|family| !expanded.contains(&family.name) && before(family).all(|p| complete.contains(p)))
-            {
-                expanded.insert(family.name.clone());
-                let steps = steps_of(family, &made, &passed, &store, &declared, &chosen);
-                counted.insert(family.name.clone(), (steps.len(), 0, true));
-                if steps.is_empty() {
-                    complete.insert(family.name.clone());
-                    passed.insert(family.name.clone());
-                }
-                let rank = specs
-                    .iter()
-                    .position(|spec| spec.name == family.name)
-                    .unwrap_or(usize::MAX);
-                for (member, (spec, given)) in steps.into_iter().enumerate() {
-                    queued.push(Queued {
-                        priority: (rank, member),
-                        task: crate::schedule::Task {
-                            name: spec.name.clone(),
-                            follows: vec![],
-                            holds: holds(&spec),
-                            // An exclusive check runs with no other step of this run beside
-                            // it; the machine's lock keeps every other run's steps out.
-                            alone: spec.alone,
-                        },
-                        family: family.name.clone(),
-                        spec,
-                        given: Some(given),
-                        known: Instant::now(),
-                        waited: vec![],
-                    });
-                }
-            }
-            let tasks: Vec<crate::schedule::Task> = queued.iter().map(|queued| queued.task.clone()).collect();
-            // The scheduler takes steps in priority order: the order the checks run in, and a
-            // family's members in theirs, whenever each became known.
-            let mut ranked: Vec<usize> = (0..queued.len()).collect();
-            ranked.sort_by_key(|index| queued[*index].priority);
-            let in_rank: Vec<crate::schedule::Task> = ranked.iter().map(|index| tasks[*index].clone()).collect();
-            let running_ranked: Vec<usize> = running
-                .iter()
-                .filter_map(|index| ranked.iter().position(|ranked| ranked == index))
-                .collect();
-            let (start, waits) = crate::schedule::next(&in_rank, &ended_steps, &running_ranked, capacity);
-            let start: Vec<usize> = start.into_iter().map(|at| ranked[at]).collect();
-            let waits = waits.into_iter().map(|(at, wait)| (ranked[at], wait));
-            for (index, wait) in waits {
-                if !queued[index].waited.contains(&wait) {
-                    queued[index].waited.push(wait);
-                }
-            }
-            for index in start {
-                running.push(index);
-                let queued = &mut queued[index];
-                let spec = queued.spec.clone();
-                let given = queued.given.take().expect("a step starts once");
-                let family_name = queued.family.clone();
-                position += 1;
-                let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
-                    .map_err(|e| format!("check {:?}: {e}", spec.name))?;
-                // The scratch folder an earlier failure of this check kept is of no use once
-                // the check is looked at again; and one whose check has not run for its time
-                // to live goes too. So a check keeps at most one, its latest failure's.
-                let kept = scratch::kept(&options.cache.root, &flake_dir, &spec.name);
-                let mut scratched = serde_json::Map::new();
-                if !options.interrupted.load(Ordering::SeqCst) {
-                    match scratch::forget(&kept) {
-                        Ok(None) => {}
-                        Ok(Some(removed)) => drop(scratched.insert("removed".into(), removed.into())),
-                        Err(error) => drop(scratched.insert("remove_error".into(), error.to_string().into())),
-                    }
-                    match scratch::expire(&options.cache.root, SystemTime::now()) {
-                        Ok(expired) if expired.is_empty() => {}
-                        Ok(expired) => drop(scratched.insert("expired".into(), json!(expired))),
-                        Err(error) => drop(scratched.insert("expire_error".into(), error.to_string().into())),
-                    }
-                }
-                let scheduled = json!({
-                    "waited_seconds": queued.known.elapsed().as_secs_f64(),
-                    "waited_for": queued.waited,
-                    "beside": running_names(&tasks, &running, index),
-                    "capacity": capacity,
-                });
-                // Asked of the checks named, when any is: one that runs only to give a named
-                // check its outputs is not tried again for that.
-                let rechecks = |name: &String| {
-                    options.recheck && (options.only.is_empty() || asked.contains(name) || chosen.contains_key(name))
-                };
-                let recheck = rechecks(&family_name);
-                // Whether it runs although it has a pass, when that pass's outputs are gone.
-                // Asked now that what it consumes is known: before that, a check behind one
-                // that had to run could not be told from one that must run too. Behind another
-                // run none is made again: that is not what the run is for.
-                let demanded = spec.outputs.is_some()
-                    && until.is_none()
-                    && demanded(nix, &store, &specs, &system, offered, &complete, &rechecks).contains(&spec.name);
-                let sender = sender.clone();
-                let (store, confined_only, flake_dir, run, run_dir, system, source, provable) = (
-                    &store,
-                    &confined_only,
-                    &flake_dir,
-                    &run,
-                    &run_dir,
-                    &system,
-                    &source,
-                    &provable,
-                );
-                let handle = scope.spawn(move || {
-                    let started = Instant::now();
-                    let mut phases = Phases::default();
-                    let step = Step {
-                        nix,
-                        store,
-                        cache: &options.cache,
-                        interrupted: &options.interrupted,
-                        recheck,
-                        until,
-                        confined_only,
-                        flake: flake_dir,
-                        root: &check_root(&options.cache.root, flake_dir, &family_name),
-                        outputs_root: &outputs_root(&options.cache.root, flake_dir, &spec.name),
-                        demanded,
-                        run,
-                        run_dir,
-                        system,
-                        source: source.as_ref(),
-                        provable,
-                        position,
-                        spec: &spec,
-                        record_name: &record_name,
-                    };
-                    let record = step.run(given, &mut phases);
-                    // A step that ended is always said, so the run does not wait for it.
-                    let _ = sender.send(Ran {
-                        index,
-                        record,
-                        record_name,
-                        phases,
-                        scratched,
-                        scheduled,
-                        kept,
-                        started,
-                    });
-                });
-                handles.insert(index, handle);
-            }
-            if running.is_empty() {
-                // Nothing runs and nothing could start: every step has ended.
-                break;
-            }
-            // The next step to end. A step's thread that ended without saying so panicked:
-            // its panic is the run's, rather than a wait that never ends.
-            let ran = loop {
-                match receiver.recv_timeout(Duration::from_millis(200)) {
-                    Ok(ran) => break ran,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        let finished: Vec<usize> = handles
-                            .iter()
-                            .filter(|(_, handle)| handle.is_finished())
-                            .map(|(index, _)| *index)
-                            .collect();
-                        // One that ended and said so is joined here and read from the
-                        // channel next.
-                        for index in finished {
-                            if let Some(handle) = handles.remove(&index)
-                                && let Err(panic) = handle.join()
-                            {
-                                std::panic::resume_unwind(panic);
-                            }
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err("the run's steps stopped saying what became of them".into());
-                    }
-                }
-            };
-            handles.remove(&ran.index);
-            let Ran {
-                index,
-                mut record,
-                record_name,
-                phases,
-                mut scratched,
-                scheduled,
-                kept,
-                started,
-            } = ran;
-            running.retain(|running| *running != index);
-            let spec = queued[index].spec.clone();
-            let family_name = queued[index].family.clone();
-            ended_steps.insert(spec.name.clone());
-            // What the machine's observer saw of the step's command, when the run has one:
-            // the files its processes opened outside the step's own folders and the store.
-            // A step whose command did not run was not there to observe.
-            let mut read_by_observer = None;
-            if let (Some(observing), Some(process)) = (&observing, record.processes.first()) {
-                let said = match (observing, crate::sample::millis(&process.started)) {
-                    (Ok(observer), Some(started)) => {
-                        let ended = process
-                            .ended
-                            .as_deref()
-                            .and_then(crate::sample::millis)
-                            .unwrap_or(started);
-                        let own = [
-                            scratch_folder(&run, &spec.name),
-                            options.cache.root.clone(),
-                            PathBuf::from(nix.store()),
-                        ]
-                        .map(|folder| folder.canonicalize().unwrap_or(folder));
-                        // The folder the command worked in, as the system names it.
-                        let worked = PathBuf::from(&process.directory);
-                        let worked = worked.canonicalize().unwrap_or(worked);
-                        // What the step's confinement hid: a read there that failed is one
-                        // it refused. All but what is named.
-                        let hidden = match record.output.get("reads").and_then(|reads| reads.as_str()) {
-                            Some("named") => Some(PathBuf::from("/")),
-                            _ => None,
-                        };
-                        match observer.step(started, ended, &own, Some(&worked), hidden.as_deref()) {
-                            Ok((observed, within)) => {
-                                // What the step read of its inputs, as the observer saw
-                                // it, in place of what access times showed: kept for the
-                                // check's next run to predict from (`reads`).
-                                if let Some(within) = within {
-                                    let passed = process.exit_code == Some(0);
-                                    read_by_observer = Some((within, observed.covers.clone(), passed));
-                                }
-                                serde_json::to_value(observed).unwrap_or_default()
-                            }
-                            Err(why) => json!({ "not_observed": why }),
-                        }
-                    }
-                    (Ok(_), None) => json!({ "not_observed": "the step does not say when its command started" }),
-                    (Err(why), _) => json!({ "not_observed": why }),
-                };
-                record.observe("observed", said);
-            }
-            if let Some((within, covers, passed)) = read_by_observer {
-                observed_reads(&store, &run, &spec, &mut record, within, &covers, passed);
-            }
-            // A pass run again: whether it ended as the pass says is recorded, and a failure
-            // under the same key is said as what it is.
-            if let Err(error) = rechecked(&store, &run, &mut record, &mut now) {
-                record.observe("recheck_error", error);
-            }
-            returned(&mut record);
-            if record.state.is_success()
-                && let Some(outputs) = record.output.get("outputs")
-                && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
-            {
-                made.insert(
-                    spec.name.clone(),
-                    Made {
-                        consumed: Consumed {
-                            check: spec.name.clone(),
-                            path: path.into(),
-                            manifest: manifest.into(),
-                        },
-                        step: record_name.to_string(),
-                    },
-                );
-            }
-            // What the step left of its scratch folder is kept, and named so that it can be
-            // removed later.
-            let folder = scratch_folder(&run, &spec.name);
-            if folder.exists() {
-                scratched.insert("kept".into(), folder.display().to_string().into());
-                if let Err(error) = scratch::remember(&kept, &folder) {
-                    scratched.insert("unnamed".into(), error.to_string().into());
-                }
-            }
-            if !scratched.is_empty() {
-                record.observe("scratch", scratched);
-            }
-            record.observe("phases", json!(&phases));
-            // What it waited for before it started, and what ran beside it.
-            record.observe("scheduled", scheduled);
-            // A check that runs of itself says how often, so when it is next due can be
-            // judged from its records alone (`provable status`).
-            if let Some(every) = spec.on.every {
-                record.observe("on", json!({ "every": every }));
-            } else if spec.on.named {
-                record.observe("on", json!({ "named": true }));
-            }
-            // Once for the run, before any step; each step names it so a record read alone shows it.
-            record.observe("evaluation_seconds", evaluated);
-            if let Some(seconds) = collected {
-                record.observe("waited_for_collection_seconds", seconds);
-            }
-            // How long the run waited for another run in this checkout, when it did.
-            match &waited {
-                Some(Ok((_, Some(seconds)))) => record.observe("waited_for_run_seconds", *seconds),
-                Some(Err(error)) => record.observe("run_lock_error", error.clone()),
-                _ => {}
-            }
-            // The step's end, among its events before its record: a reader that sees the
-            // record has seen the event. Every step says it, whether or not anything ran.
-            let ended = json!({
-                "kind": "step",
-                "check": spec.name,
-                "phase": "ended",
-                "state": record.state,
-                "seconds": started.elapsed().as_secs_f64(),
-            });
-            if let Err(error) = crate::events::say(&run_dir, &spec.name, ended) {
-                record.observe("event_error", error.to_string());
-            }
-            // The numbers its command sent, kept when its events are gone; before its record
-            // too, for the same reason.
-            if !record.processes.is_empty()
-                && let Err(error) = crate::measured::keep(&state, &record)
-            {
-                record.observe("measurement_error", error);
-            }
-            let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
-            store
-                .create(&record_name, &bytes)
-                .map_err(|e| format!("check {}: {e}", spec.name))?;
-            let (total, ended, all_passed) = counted.get_mut(&family_name).expect("a known check");
-            *ended += 1;
-            *all_passed &= record.state.is_success();
-            if *ended == *total {
-                complete.insert(family_name.clone());
-                if *all_passed {
-                    passed.insert(family_name.clone());
-                }
-            }
-            outcomes.push(Outcome {
-                name: spec.name.clone(),
-                record,
-                record_name,
-                seconds: started.elapsed().as_secs_f64(),
-            });
-        }
-        Ok(())
-    })?;
+    // A run its observer watches runs one step at a time, since the observer says what a
+    // step's processes did by when they did it; so does a recheck, which spends a time it is
+    // given check by check.
+    let alone = observing.is_some() || manner.until.is_some();
+    let steps = Steps {
+        nix,
+        options,
+        until: manner.until,
+        state,
+        run,
+        run_dir: &run_dir,
+        store: &store,
+        flake: &flake,
+        taken: &taken,
+        chosen: &chosen,
+        specs: &specs,
+        offered: manner.kept.unwrap_or(&chosen.whole),
+        provable: &provable,
+        confined_only: (taken.reference.clone(), std::sync::OnceLock::new()),
+        capacity: if alone { 1 } else { options.jobs.max(1) },
+        evaluated,
+        collected,
+        waited: lock.as_ref().map(|lock| match lock {
+            Ok((_, waited)) => Ok(*waited),
+            Err(why) => Err(why.clone()),
+        }),
+    };
+    let mut going = Going::default();
+    steps.run(&mut going, observing.as_ref())?;
     // The observer's lease ends with the run: it stops watching and says its last.
     if let Some(Ok(observer)) = observing
         && !observer.end()
@@ -1179,22 +850,460 @@ fn check_begun(
         eprintln!("provable prove: the observer ended without its last line; what it wrote is kept as it is");
     }
     // A measurement read at a commit may be what its claims waited for.
-    let claims = source
-        .as_ref()
-        .filter(|source| !source.dirty)
-        .and_then(|source| crate::claims::judge_again(&options.state, &options.flake, &source.revision));
+    let claims = taken
+        .commit()
+        .and_then(|commit| crate::claims::judge_again(&options.state, &options.flake, commit));
     Ok(Report {
         claims,
-        subject,
-        run,
+        subject: taken.subject,
+        run: run.to_owned(),
         run_dir,
-        system,
-        outcomes,
-        left_out,
+        system: taken.system,
+        outcomes: going.outcomes,
+        left_out: left_out.unwrap_or_default(),
         interrupted: options.interrupted.load(Ordering::SeqCst),
         evaluated: Some(evaluated),
-        rechecked: options.recheck.then(|| (now, tally(&state))),
+        rechecked: options.recheck.then(|| (going.tally, tally(state))),
     })
+}
+
+/// The steps of a run: what each is made with, the same for all of them.
+struct Steps<'a> {
+    nix: &'a dyn Nix,
+    options: &'a Options,
+    until: Option<Within<'a>>,
+    state: &'a Path,
+    run: &'a str,
+    run_dir: &'a Path,
+    store: &'a Records,
+    flake: &'a Path,
+    taken: &'a Taken,
+    chosen: &'a Chosen,
+    /// The checks to look at, in the order they run.
+    specs: &'a [Spec],
+    /// The checks whose outputs are to be here when the run ends, whatever reads them.
+    offered: &'a [String],
+    provable: &'a str,
+    /// Whether the flake asks for provable's own confinement: asked of the run's subject, and
+    /// only when a step needs the answer.
+    confined_only: (String, std::sync::OnceLock<bool>),
+    /// How many run at once.
+    capacity: usize,
+    /// How long the run took to evaluate the flake, and what it waited for before its first
+    /// step: a collection, and another run in this checkout (or why that could not be told).
+    evaluated: f64,
+    collected: Option<f64>,
+    waited: Option<Result<Option<f64>, String>>,
+}
+
+/// How far a run has got.
+#[derive(Default)]
+struct Going {
+    /// The steps known so far, in the order they may start: a check's steps are known once
+    /// every check it follows has ended, since a family's members are what its producer made.
+    queued: Vec<Queued>,
+    /// Of each check whose steps are known, how many there are, how many have ended, and
+    /// whether all of those passed.
+    counted: BTreeMap<String, (usize, usize, bool)>,
+    /// The steps that run, by index, how many have started, and those that ended.
+    running: Vec<usize>,
+    started: u32,
+    ended: BTreeSet<String>,
+    /// The checks whose steps have all ended, and those of them whose steps all passed.
+    complete: BTreeSet<String>,
+    passed: BTreeSet<String>,
+    /// What each check that passed in this run made, for the checks that consume it.
+    made: BTreeMap<String, Made>,
+    outcomes: Vec<Outcome>,
+    tally: Tally,
+}
+
+impl Going {
+    /// The steps to start now, in priority order: the order the checks run in, and a family's
+    /// members in theirs, whenever each became known. Why each other one waits is kept.
+    fn next(&mut self, capacity: usize) -> Vec<usize> {
+        let mut ranked: Vec<usize> = (0..self.queued.len()).collect();
+        ranked.sort_by_key(|index| self.queued[*index].priority);
+        let tasks: Vec<crate::schedule::Task> = ranked.iter().map(|index| self.queued[*index].task.clone()).collect();
+        let running: Vec<usize> = self
+            .running
+            .iter()
+            .filter_map(|index| ranked.iter().position(|ranked| ranked == index))
+            .collect();
+        let (start, waits) = crate::schedule::next(&tasks, &self.ended, &running, capacity);
+        for (at, wait) in waits {
+            let waited = &mut self.queued[ranked[at]].waited;
+            if !waited.contains(&wait) {
+                waited.push(wait);
+            }
+        }
+        start.into_iter().map(|at| ranked[at]).collect()
+    }
+
+    /// The names of the steps that run.
+    fn names(&self) -> Vec<String> {
+        let running = self.running.iter();
+        running.map(|index| self.queued[*index].task.name.clone()).collect()
+    }
+
+    /// Count a step of `family` that ended.
+    fn count(&mut self, family: &str, well: bool) {
+        let (total, ended, all_passed) = self.counted.get_mut(family).expect("a known check");
+        *ended += 1;
+        *all_passed &= well;
+        if *ended == *total {
+            self.complete.insert(family.to_owned());
+            if *all_passed {
+                self.passed.insert(family.to_owned());
+            }
+        }
+    }
+}
+
+/// The threads of the steps that run, by the step's index.
+type Threads<'scope> = BTreeMap<usize, std::thread::ScopedJoinHandle<'scope, ()>>;
+
+impl<'a> Steps<'a> {
+    /// Run every step, each once all it follows have ended, `capacity` at a time.
+    fn run(&self, going: &mut Going, observing: Option<&Observing>) -> Result<(), String> {
+        let (sender, receiver) = std::sync::mpsc::channel::<Ran>();
+        std::thread::scope(|scope| {
+            let mut threads = Threads::new();
+            loop {
+                self.learn(going);
+                for index in going.next(self.capacity) {
+                    threads.insert(index, self.start(scope, going, index, sender.clone())?);
+                }
+                if going.running.is_empty() {
+                    // Nothing runs and nothing could start: every step has ended.
+                    return Ok(());
+                }
+                let ran = next_ended(&receiver, &mut threads)?;
+                threads.remove(&ran.index);
+                self.ended(going, ran, observing)?;
+            }
+        })
+    }
+
+    /// Queue the steps of every check whose steps can be known now: each check it follows has
+    /// ended.
+    fn learn(&self, going: &mut Going) {
+        while let Some((rank, family)) = self.specs.iter().enumerate().find(|(_, family)| {
+            !going.counted.contains_key(&family.name) && before(family).all(|p| going.complete.contains(p))
+        }) {
+            let steps = steps_of(
+                family,
+                &going.made,
+                &going.passed,
+                self.store,
+                &self.taken.specs,
+                &self.chosen.members,
+            );
+            going.counted.insert(family.name.clone(), (steps.len(), 0, true));
+            if steps.is_empty() {
+                going.complete.insert(family.name.clone());
+                going.passed.insert(family.name.clone());
+            }
+            for (member, (spec, given)) in steps.into_iter().enumerate() {
+                going.queued.push(Queued {
+                    priority: (rank, member),
+                    task: crate::schedule::Task {
+                        name: spec.name.clone(),
+                        follows: vec![],
+                        holds: holds(&spec),
+                        // An exclusive check runs with no other step of this run beside it;
+                        // the machine's lock keeps every other run's steps out.
+                        alone: spec.alone,
+                    },
+                    family: family.name.clone(),
+                    spec,
+                    given: Some(given),
+                    known: Instant::now(),
+                    waited: vec![],
+                });
+            }
+        }
+    }
+
+    /// Whether the check `name` is to be tried again though it has a pass. Asked of the checks
+    /// named, when any is: one that runs only to give a named check its outputs is not tried
+    /// again for that.
+    fn rechecks(&self, name: &String) -> bool {
+        let Chosen { whole, members, .. } = self.chosen;
+        self.options.recheck && (self.options.only.is_empty() || whole.contains(name) || members.contains_key(name))
+    }
+
+    /// Start the step at `index` on a thread of its own, which sends what it came to.
+    fn start<'scope>(
+        &'scope self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        going: &mut Going,
+        index: usize,
+        sender: std::sync::mpsc::Sender<Ran>,
+    ) -> Result<std::thread::ScopedJoinHandle<'scope, ()>, String> {
+        let options = self.options;
+        let beside = going.names();
+        going.running.push(index);
+        going.started += 1;
+        let position = going.started;
+        let queued = &mut going.queued[index];
+        let (spec, family) = (queued.spec.clone(), queued.family.clone());
+        let given = queued.given.take().expect("a step starts once");
+        let scheduled = json!({
+            "waited_seconds": queued.known.elapsed().as_secs_f64(),
+            "waited_for": queued.waited,
+            "beside": beside,
+            "capacity": self.capacity,
+        });
+        let record_name = Name::new(format!("runs/{}/steps/{position:02}_{}.json", self.run, spec.name))
+            .map_err(|e| format!("check {:?}: {e}", spec.name))?;
+        // The scratch folder an earlier failure of this check kept is of no use once the
+        // check is looked at again; and one whose check has not run for its time to live goes
+        // too. So a check keeps at most one, its latest failure's.
+        let kept = scratch::kept(&options.cache.root, self.flake, &spec.name);
+        let mut scratched = serde_json::Map::new();
+        if !options.interrupted.load(Ordering::SeqCst) {
+            match scratch::forget(&kept) {
+                Ok(None) => {}
+                Ok(Some(removed)) => drop(scratched.insert("removed".into(), removed.into())),
+                Err(error) => drop(scratched.insert("remove_error".into(), error.to_string().into())),
+            }
+            match scratch::expire(&options.cache.root, SystemTime::now()) {
+                Ok(expired) if expired.is_empty() => {}
+                Ok(expired) => drop(scratched.insert("expired".into(), json!(expired))),
+                Err(error) => drop(scratched.insert("expire_error".into(), error.to_string().into())),
+            }
+        }
+        // Whether it runs although it has a pass, when that pass's outputs are gone. Asked
+        // now that what it consumes is known: before that, a check behind one that had to run
+        // could not be told from one that must run too. Behind another run none is made
+        // again: that is not what the run is for.
+        let demanded = spec.outputs.is_some()
+            && self.until.is_none()
+            && demanded(
+                self.nix,
+                self.store,
+                self.specs,
+                &self.taken.system,
+                self.offered,
+                &going.complete,
+                &|name| self.rechecks(name),
+            )
+            .contains(&spec.name);
+        Ok(scope.spawn(move || {
+            let started = Instant::now();
+            let mut phases = Phases::default();
+            let step = Step {
+                nix: self.nix,
+                store: self.store,
+                cache: &options.cache,
+                interrupted: &options.interrupted,
+                recheck: self.rechecks(&family),
+                until: self.until,
+                confined_only: &self.confined_only,
+                flake: self.flake,
+                root: &check_root(&options.cache.root, self.flake, &family),
+                outputs_root: &outputs_root(&options.cache.root, self.flake, &spec.name),
+                demanded,
+                run: self.run,
+                run_dir: self.run_dir,
+                system: &self.taken.system,
+                source: self.taken.source.as_ref(),
+                provable: self.provable,
+                position,
+                spec: &spec,
+                record_name: &record_name,
+            };
+            let record = step.run(given, &mut phases);
+            // A step that ended is always said, so the run does not wait for it.
+            let _ = sender.send(Ran {
+                index,
+                record,
+                record_name,
+                phases,
+                scratched,
+                scheduled,
+                kept,
+                started,
+            });
+        }))
+    }
+
+    /// A step that ended: its record says what was seen of it, and is written; and what it
+    /// made is there for the checks that follow it.
+    fn ended(&self, going: &mut Going, ran: Ran, observing: Option<&Observing>) -> Result<(), String> {
+        let Ran {
+            index,
+            mut record,
+            record_name,
+            phases,
+            mut scratched,
+            scheduled,
+            kept,
+            started,
+        } = ran;
+        going.running.retain(|running| *running != index);
+        let (spec, family) = (going.queued[index].spec.clone(), going.queued[index].family.clone());
+        going.ended.insert(spec.name.clone());
+        if let Some(observing) = observing {
+            self.observed(observing, &spec, &mut record);
+        }
+        // A pass run again: whether it ended as the pass says is recorded, and a failure
+        // under the same key is said as what it is.
+        if let Err(error) = rechecked(self.store, self.run, &mut record, &mut going.tally) {
+            record.observe("recheck_error", error);
+        }
+        returned(&mut record);
+        if record.state.is_success()
+            && let Some(outputs) = record.output.get("outputs")
+            && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
+        {
+            let made = Made {
+                consumed: Consumed {
+                    check: spec.name.clone(),
+                    path: path.into(),
+                    manifest: manifest.into(),
+                },
+                step: record_name.to_string(),
+            };
+            going.made.insert(spec.name.clone(), made);
+        }
+        // What the step left of its scratch folder is kept, and named so that it can be
+        // removed later.
+        let folder = scratch_folder(self.run, &spec.name);
+        if folder.exists() {
+            scratched.insert("kept".into(), folder.display().to_string().into());
+            if let Err(error) = scratch::remember(&kept, &folder) {
+                scratched.insert("unnamed".into(), error.to_string().into());
+            }
+        }
+        if !scratched.is_empty() {
+            record.observe("scratch", scratched);
+        }
+        record.observe("phases", json!(&phases));
+        // What it waited for before it started, and what ran beside it.
+        record.observe("scheduled", scheduled);
+        // A check that runs of itself says how often, so when it is next due can be
+        // judged from its records alone (`provable status`).
+        if let Some(every) = spec.on.every {
+            record.observe("on", json!({ "every": every }));
+        } else if spec.on.named {
+            record.observe("on", json!({ "named": true }));
+        }
+        self.beginning(&mut record);
+        // The step's end, among its events before its record: a reader that sees the
+        // record has seen the event. Every step says it, whether or not anything ran.
+        let ended = json!({
+            "kind": "step",
+            "check": spec.name,
+            "phase": "ended",
+            "state": record.state,
+            "seconds": started.elapsed().as_secs_f64(),
+        });
+        if let Err(error) = crate::events::say(self.run_dir, &spec.name, ended) {
+            record.observe("event_error", error.to_string());
+        }
+        // The numbers its command sent, kept when its events are gone; before its record
+        // too, for the same reason.
+        if !record.processes.is_empty()
+            && let Err(error) = crate::measured::keep(self.state, &record)
+        {
+            record.observe("measurement_error", error);
+        }
+        let of_it = |e: &dyn std::fmt::Display| format!("check {}: {e}", spec.name);
+        let bytes = record.encode().map_err(|e| of_it(&e))?;
+        self.store.create(&record_name, &bytes).map_err(|e| of_it(&e))?;
+        going.count(&family, record.state.is_success());
+        going.outcomes.push(Outcome {
+            name: spec.name.clone(),
+            record,
+            record_name,
+            seconds: started.elapsed().as_secs_f64(),
+        });
+        Ok(())
+    }
+
+    /// What went before the run's first step, once for the run: each step names it, so that a
+    /// record read alone shows it.
+    fn beginning(&self, record: &mut StepRecord) {
+        record.observe("evaluation_seconds", self.evaluated);
+        if let Some(seconds) = self.collected {
+            record.observe("waited_for_collection_seconds", seconds);
+        }
+        match &self.waited {
+            Some(Ok(Some(seconds))) => record.observe("waited_for_run_seconds", *seconds),
+            Some(Err(error)) => record.observe("run_lock_error", error.clone()),
+            _ => {}
+        }
+    }
+
+    /// What the machine's observer saw of the step's command: the files its processes opened
+    /// outside the step's own folders and the store. A step whose command did not run was not
+    /// there to observe.
+    fn observed(&self, observing: &Observing, spec: &Spec, record: &mut StepRecord) {
+        let Some(process) = record.processes.first() else {
+            return;
+        };
+        let started = crate::sample::millis(&process.started);
+        let seen = observing.as_ref().map_err(String::clone).and_then(|observer| {
+            let started = started.ok_or("the step does not say when its command started")?;
+            let ended = process.ended.as_deref().and_then(crate::sample::millis);
+            let named = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
+            let own = [
+                scratch_folder(self.run, &spec.name),
+                self.options.cache.root.clone(),
+                PathBuf::from(self.nix.store()),
+            ]
+            .map(named);
+            // The folder the command worked in, as the system names it.
+            let worked = named(PathBuf::from(&process.directory));
+            // What the step's confinement hid: a read there that failed is one it refused.
+            // All but what is named.
+            let reads = record.output.get("reads").and_then(|reads| reads.as_str());
+            let hidden = (reads == Some("named")).then(|| Path::new("/"));
+            observer.step(started, ended.unwrap_or(started), &own, Some(&worked), hidden)
+        });
+        let passed = process.exit_code == Some(0);
+        match seen {
+            Ok((observed, within)) => {
+                let covers = observed.covers.clone();
+                record.observe("observed", serde_json::to_value(observed).unwrap_or_default());
+                // What the step read of its inputs, as the observer saw it, in place of what
+                // access times showed: kept for the check's next run to predict from (`reads`).
+                if let Some(within) = within {
+                    observed_reads(self.store, self.run, spec, record, within, &covers, passed);
+                }
+            }
+            Err(why) => record.observe("observed", json!({ "not_observed": why })),
+        }
+    }
+}
+
+/// The next step to end. A step's thread that ended without saying so panicked: its panic is
+/// the run's, rather than a wait that never ends.
+fn next_ended(receiver: &std::sync::mpsc::Receiver<Ran>, threads: &mut Threads) -> Result<Ran, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok(ran) => return Ok(ran),
+            // One that ended and said so is joined here and read from the channel next.
+            Err(RecvTimeoutError::Timeout) => {
+                let finished: Vec<usize> = threads
+                    .iter()
+                    .filter(|(_, thread)| thread.is_finished())
+                    .map(|(index, _)| *index)
+                    .collect();
+                for thread in finished.iter().filter_map(|index| threads.remove(index)) {
+                    if let Err(panic) = thread.join() {
+                        std::panic::resume_unwind(panic);
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("the run's steps stopped saying what became of them".into());
+            }
+        }
+    }
 }
 
 /// The scratch folder of the step `name` of `run`, under the system's temporary folder.
@@ -2075,16 +2184,6 @@ fn holds(spec: &Spec) -> Vec<String> {
     }
     held
 }
-
-/// The names of the steps running beside the one at `index`.
-fn running_names(tasks: &[crate::schedule::Task], running: &[usize], index: usize) -> Vec<String> {
-    running
-        .iter()
-        .filter(|other| **other != index)
-        .map(|other| tasks[*other].name.clone())
-        .collect()
-}
-
 /// The steps `family` stands for, once every check it follows has ended: itself, or one for
 /// each item of the outputs its family is made from. A check that cannot start is one step
 /// that says why; so is a family whose items cannot be known.
