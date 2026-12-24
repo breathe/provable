@@ -19,6 +19,7 @@
 //! `approvals/`, `confirmations/` and `revocations/`.
 
 use crate::deploy::Deployment;
+use crate::said::cut;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
 use provable_trust::algorithms::COSIGN;
@@ -84,24 +85,10 @@ impl Hold {
                 }
             },
         };
-        let mut summary: String = held["summary"]
-            .as_str()
-            .unwrap_or_default()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        if summary.len() > SUMMARY_BYTES {
-            let mut end = SUMMARY_BYTES;
-            while !summary.is_char_boundary(end) {
-                end -= 1;
-            }
-            summary.truncate(end);
-            summary.push('…');
-        }
+        let summary = held["summary"].as_str().unwrap_or_default().lines().next();
         Ok(Hold {
             id: id.to_owned(),
-            summary,
+            summary: cut(summary.unwrap_or_default(), SUMMARY_BYTES),
             within_scope: scope.is_some() && held["within_scope"].as_bool().unwrap_or(false),
             scope,
         })

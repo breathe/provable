@@ -948,7 +948,8 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         let lines: Vec<&str> = found.log.lines().collect();
         lines[lines.len().saturating_sub(asked.selector.lines)..].to_vec()
     };
-    let at = provable_steps::timestamp(SystemTime::now());
+    let now = SystemTime::now();
+    let at = provable_steps::timestamp(now);
     let run = Run::of(&asked.state, &located.run);
     let record = SampleRecord {
         run: located.run.clone(),
@@ -966,7 +967,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         wake: wake.clone(),
     };
     let store = DirectoryStore::new(&asked.state);
-    let stamp: String = at.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let stamp = provable_steps::stamp(now);
     let name = Name::new(format!(
         "samples/{}/{}/{stamp}-{}-{}.json",
         located.run,

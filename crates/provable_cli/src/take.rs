@@ -25,7 +25,7 @@
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
-use crate::git::{git, is_after, short};
+use crate::git::{Checkout, git, is_after, short};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer};
 use provable_records::{DirectoryStore, Name, Schema, Store, files};
@@ -890,24 +890,8 @@ pub fn take(
     });
 
     // A checkout of this command's, at the branch as the remote has it.
-    let checkout = folder.join(format!("{}.checkout", options.input));
-    let remove = || {
-        let _ = fs::remove_dir_all(&checkout);
-        let _ = git(flake, &["worktree", "prune"]);
-    };
-    remove();
-    git(
-        flake,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            "--force",
-            &checkout.display().to_string(),
-            &branch_at,
-        ],
-    )?;
+    let held = Checkout::new(flake, folder.join(format!("{}.checkout", options.input)), &branch_at)?;
+    let checkout = held.folder.clone();
     let at = provable_steps::timestamp(SystemTime::now());
     let not_yet = std::cell::Cell::new(false);
     // What is known of the take before anything is done.
@@ -1038,7 +1022,7 @@ pub fn take(
         };
         Ok(came(options, &begins, made, &ended))
     })();
-    remove();
+    drop(held);
     if not_yet.get() {
         return Ok(Took::NotYet { commit, fetches: from });
     }

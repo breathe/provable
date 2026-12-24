@@ -400,11 +400,7 @@ fn pause(long: std::time::Duration, system: &str, stop: Option<&AtomicBool>) -> 
 /// Whether a request that names `named` asks for the check `name`: by its own name, or a
 /// member of a family by the family's. One that names none asks for all.
 pub(crate) fn names(named: &[String], name: &str) -> bool {
-    let asks = |asked: &String| {
-        name.strip_prefix(asked.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    };
-    named.is_empty() || named.iter().any(asks)
+    named.is_empty() || named.iter().any(|asked| runs::is_of(name, asked))
 }
 
 /// What a machine's word of its part of a commit is of, in the place of the commit: the

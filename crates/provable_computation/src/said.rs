@@ -22,6 +22,18 @@ pub fn tail(log: &Path, lines: usize) -> Vec<String> {
         .collect()
 }
 
+/// `line` in at most `bytes`: whole, or its start and the mark `…`.
+pub fn cut(line: &str, bytes: usize) -> String {
+    if line.len() <= bytes {
+        return line.to_owned();
+    }
+    let mut end = bytes - '…'.len_utf8();
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &line[..end])
+}
+
 /// Something the confinement hid from a command, which its log says it reached for: the
 /// log's own line names a host or a path, and not that provable is why it was not there.
 pub struct Hidden {

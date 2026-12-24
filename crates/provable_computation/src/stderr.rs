@@ -107,17 +107,7 @@ impl Copy {
             .map(|line| line.trim().to_owned())
             .filter(|line| !line.is_empty())
             .take(FIRST_LINES)
-            .map(|mut line| {
-                if line.len() > LINE_BYTES {
-                    let mut end = LINE_BYTES;
-                    while !line.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    line.truncate(end);
-                    line.push('…');
-                }
-                line
-            })
+            .map(|line| crate::said::cut(&line, LINE_BYTES))
             .collect();
         Some(Wrote {
             // A last line without its newline is a line.

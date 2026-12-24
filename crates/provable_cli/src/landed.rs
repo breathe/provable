@@ -23,7 +23,7 @@
 //! commit the branch names now. Without that no commit of such a branch would be admitted,
 //! though each one was made.
 
-use crate::git::{git, is_after};
+use crate::git::{Checkout, git, is_after};
 use crate::nix::Nix;
 use provable_records::files;
 use provable_steps::attempt::Came;
@@ -159,26 +159,6 @@ fn kept_as(branch: &str) -> String {
     format!("{}.json", branch.replace('/', "%2F"))
 }
 
-/// Do `what` in a checkout of this command's at `commit`: the one a person works in may be
-/// anywhere, and is not written to.
-fn checked_out<T>(
-    options: &Options,
-    checkout: &Path,
-    commit: &str,
-    what: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    let remove = || {
-        let _ = fs::remove_dir_all(checkout);
-        let _ = git(&options.flake, &["worktree", "prune"]);
-    };
-    remove();
-    let at = checkout.display().to_string();
-    let add = ["worktree", "add", "--quiet", "--detach", "--force", &at, commit];
-    let done = git(&options.flake, &add).and_then(|_| what());
-    remove();
-    done
-}
-
 /// Look at the branch, and admit each target that says it and is not settled at the commit
 /// it names. What was asked for at an earlier commit is looked for first. `admit` admits one
 /// target in the checkout it is given, at that commit.
@@ -223,7 +203,7 @@ pub fn look(
         return Ok(Looked::Waiting { commit, seconds });
     }
 
-    let checkout = folder.join("checkout");
+    let checked_out = |commit: &str| Checkout::new(&options.flake, folder.join("checkout"), commit);
     let keep = |kept: &Kept| files::replace_json(&file, kept);
 
     // First what was asked for before the branch moved on, the newest first: one admitted
@@ -240,12 +220,12 @@ pub fn look(
         if due.is_empty() {
             continue;
         }
-        let judged = checked_out(options, &checkout, &before.commit, || {
-            Ok(due
-                .iter()
-                .map(|target| admit(&checkout, target, Asks::Nobody))
-                .collect::<Vec<_>>())
-        })?;
+        let checkout = checked_out(&before.commit)?;
+        let judged: Vec<_> = due
+            .iter()
+            .map(|target| admit(&checkout.folder, target, Asks::Nobody))
+            .collect();
+        drop(checkout);
         for (target, judged) in due.into_iter().zip(judged) {
             let tries = before.asked[target].0 + 1;
             match judged.as_ref().is_ok_and(|judged| !judged.again) || tries >= LOOKS {
@@ -265,38 +245,37 @@ pub fn look(
     let mut says = vec![];
     let mut targets = vec![];
     if !looked_at || kept.asked.values().any(|tried| due_in(tried) <= 0) {
-        checked_out(options, &checkout, &commit, || {
-            says = nix
-                .targets(&nix.resolve(&checkout)?.reference)?
-                .into_iter()
-                .filter(|(_, target)| target.on.as_ref().is_some_and(|on| on.branch == options.branch))
-                .map(|(name, _)| name)
-                .collect();
-            kept.settled.retain(|name| says.contains(name));
-            kept.asked.retain(|name, _| says.contains(name));
-            for name in &says {
-                if kept.settled.contains(name) || kept.asked.get(name).is_some_and(|tried| due_in(tried) > 0) {
-                    continue;
-                }
-                let judged = admit(&checkout, name, Asks::Others);
-                match judged.as_ref().is_ok_and(|judged| !judged.again) {
-                    true => {
-                        kept.settled.push(name.clone());
-                        kept.asked.remove(name);
-                    }
-                    false => {
-                        let tries = kept.asked.get(name).map_or(0, |(tries, _)| *tries);
-                        kept.asked.insert(name.clone(), (tries + 1, options.now));
-                    }
-                }
-                if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
-                    kept.overtaken(name, kept.before.len());
-                }
-                targets.push((name.clone(), judged));
+        let checkout = checked_out(&commit)?;
+        says = nix
+            .targets(&nix.resolve(&checkout.folder)?.reference)?
+            .into_iter()
+            .filter(|(_, target)| target.on.as_ref().is_some_and(|on| on.branch == options.branch))
+            .map(|(name, _)| name)
+            .collect();
+        kept.settled.retain(|name| says.contains(name));
+        kept.asked.retain(|name, _| says.contains(name));
+        for name in &says {
+            if kept.settled.contains(name) || kept.asked.get(name).is_some_and(|tried| due_in(tried) > 0) {
+                continue;
             }
-            kept.all = says.iter().all(|name| kept.settled.contains(name));
-            Ok(())
-        })?;
+            let judged = admit(&checkout.folder, name, Asks::Others);
+            match judged.as_ref().is_ok_and(|judged| !judged.again) {
+                true => {
+                    kept.settled.push(name.clone());
+                    kept.asked.remove(name);
+                }
+                false => {
+                    let tries = kept.asked.get(name).map_or(0, |(tries, _)| *tries);
+                    kept.asked.insert(name.clone(), (tries + 1, options.now));
+                }
+            }
+            if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
+                kept.overtaken(name, kept.before.len());
+            }
+            targets.push((name.clone(), judged));
+        }
+        drop(checkout);
+        kept.all = says.iter().all(|name| kept.settled.contains(name));
         kept.before.retain(|before| !before.asked.is_empty());
         keep(&kept)?;
         if says.is_empty() && earlier.is_empty() {

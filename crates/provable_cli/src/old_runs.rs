@@ -6,6 +6,7 @@
 
 use provable_records::{DirectoryStore, Name};
 use provable_steps::runs::{self, Removed, Rule, Run};
+use provable_steps::stamp;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -31,29 +32,6 @@ pub fn said(removed: &Removed) -> String {
     format!("{} removed at {}: {rule}", removed.parts.join(", "), removed.at)
 }
 
-/// The time a run's id starts with, in the form it has there.
-fn id_of(time: SystemTime) -> String {
-    provable_steps::timestamp(time)
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect()
-}
-
-fn bytes(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    match meta.is_dir() {
-        false => meta.len(),
-        true => fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| bytes(&entry.path()))
-            .sum(),
-    }
-}
-
 /// Let go of what is old in `state`, at most once a day: the runs it went from. The day is
 /// kept as the modification time of `<state>/old_runs`.
 pub fn bound(state: &Path, now: SystemTime) -> Result<Vec<String>, String> {
@@ -73,7 +51,7 @@ pub fn bound(state: &Path, now: SystemTime) -> Result<Vec<String>, String> {
 /// [`bound`], whenever it was last done, to `budget` bytes.
 pub fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String>, String> {
     let runs = runs::newest(state).map_err(|error| error.to_string())?;
-    let (old, kept) = (id_of(now - TTL), id_of(now - KEPT));
+    let (old, kept) = (stamp(now - TTL), stamp(now - KEPT));
     // The oldest first.
     let sized: Vec<(Run, Vec<String>, u64)> = runs
         .into_iter()
@@ -84,7 +62,10 @@ pub fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String
                 .filter(|part| run.folder.join(part).exists())
                 .map(|part| (*part).to_owned())
                 .collect();
-            let held = parts.iter().map(|part| bytes(&run.folder.join(part))).sum();
+            let held = parts
+                .iter()
+                .map(|part| crate::cache::size(&run.folder.join(part)))
+                .sum();
             (!parts.is_empty()).then_some((run, parts, held))
         })
         .collect();
@@ -133,7 +114,7 @@ mod tests {
 
     /// A run that began `days` ago, with `printed` bytes of log, one event and its step.
     fn run(state: &Path, now: SystemTime, days: f64, printed: usize) -> String {
-        let run = format!("{}-1", id_of(now - Duration::from_secs_f64(days * DAY.as_secs_f64())));
+        let run = format!("{}-1", stamp(now - Duration::from_secs_f64(days * DAY.as_secs_f64())));
         let folder = state.join("runs").join(&run);
         for part in ["logs", "events", "steps"] {
             fs::create_dir_all(folder.join(part)).unwrap();

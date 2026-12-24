@@ -20,6 +20,7 @@
 //! that still stand), what the judgement it shared passes by said (`<name>.judged`), and why
 //! it last refused one (`<name>.refused`).
 
+use crate::git::Checkout;
 use crate::schedule::Wait;
 use crate::turn;
 use provable_records::files;
@@ -113,6 +114,11 @@ impl Proves {
         crate::git::git(&self.file("git"), arguments)
     }
 
+    /// `commit` checked out in the folder `what` of its state.
+    fn checkout(&self, what: &str, commit: &str) -> Result<Checkout, String> {
+        Checkout::new(&self.file("git"), self.file(what), commit)
+    }
+
     /// The requests that stand where the channel is published.
     fn standing(&self) -> Result<Vec<Request>, String> {
         let requests = format!("refs/provable/requests/{}/*", self.target);
@@ -175,43 +181,6 @@ impl Proves {
             command.args(["--request", &request.at]);
         }
         command
-    }
-}
-
-/// A commit checked out for as long as this value is held.
-struct Checkout<'a> {
-    of: &'a Proves,
-    folder: PathBuf,
-}
-
-impl<'a> Checkout<'a> {
-    fn new(of: &'a Proves, what: &str, commit: &str) -> Result<Checkout<'a>, String> {
-        let checkout = Checkout {
-            of,
-            folder: of.file(what),
-        };
-        checkout.remove();
-        of.git(&[
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            "--force",
-            &checkout.folder.display().to_string(),
-            commit,
-        ])?;
-        Ok(checkout)
-    }
-
-    fn remove(&self) {
-        let _ = fs::remove_dir_all(&self.folder);
-        let _ = self.of.git(&["worktree", "prune"]);
-    }
-}
-
-impl Drop for Checkout<'_> {
-    fn drop(&mut self) {
-        self.remove();
     }
 }
 
@@ -315,7 +284,7 @@ fn tell(proves: &Proves, open: &[&Request], on: &str, standing: &[Request], say:
         let Ok(Ok(commit)) = proves.read(request, "refs/provable/waits") else {
             continue;
         };
-        let status = Checkout::new(proves, "waits", &commit).map(|checkout| {
+        let status = proves.checkout("waits", &commit).map(|checkout| {
             ended(
                 proves
                     .judges(&proves.provable, &checkout, &commit, request)
@@ -360,7 +329,7 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
     if named.is_empty() == request.names_checks() {
         return refuse(format!("{} is not where such a request stands", request.reference));
     }
-    let checkout = Checkout::new(proves, "checkout", &commit)?;
+    let checkout = proves.checkout("checkout", &commit)?;
     say(&format!("proving {commit}, which {} asks for", request.reference));
     // First that it is taken: the gate that asked then knows a machine is working on it. Not
     // being able to say so is no reason not to.

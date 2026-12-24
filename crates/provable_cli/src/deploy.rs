@@ -28,6 +28,7 @@
 //! then waits for an approval of exactly that ([`crate::hold`]), and the command is called
 //! with what was approved.
 
+use crate::said::cut;
 use provable_effect::service::{self, Away};
 use provable_judgement::{
     Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, judge_due, judge_going_back, judge_putting_back,
@@ -283,14 +284,7 @@ pub fn reason(places: Option<&serde_json::Value>, output_tail: &[String]) -> Opt
             .map(str::to_owned)
     };
     let reason = reported.or_else(said)?;
-    let mut line = reason.lines().next().unwrap_or_default().trim().to_owned();
-    if line.len() > REASON_BYTES {
-        let mut end = REASON_BYTES;
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        line.truncate(end);
-    }
+    let line = cut(reason.lines().next().unwrap_or_default().trim(), REASON_BYTES);
     (!line.is_empty()).then_some(line)
 }
 
@@ -1753,29 +1747,21 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
 /// and the whole bounded in bytes; and whether anything was left out.
 pub(crate) fn tail(text: &str) -> (Vec<String>, bool) {
     let all: Vec<&str> = text.split(['\n', '\r']).filter(|l| !l.is_empty()).collect();
-    let mut cut = all.len() > OUTPUT_TAIL_LINES;
+    let mut left_out = all.len() > OUTPUT_TAIL_LINES;
     let mut kept: Vec<String> = vec![];
     let mut bytes = 0;
     for line in all[all.len().saturating_sub(OUTPUT_TAIL_LINES)..].iter().rev() {
-        let mut line = (*line).to_owned();
-        if line.len() > OUTPUT_LINE_BYTES {
-            let mut end = OUTPUT_LINE_BYTES;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-            line.push('…');
-            cut = true;
-        }
+        left_out |= line.len() > OUTPUT_LINE_BYTES;
+        let line = cut(line, OUTPUT_LINE_BYTES);
         if bytes + line.len() > OUTPUT_TAIL_BYTES {
-            cut = true;
+            left_out = true;
             break;
         }
         bytes += line.len();
         kept.push(line);
     }
     kept.reverse();
-    (kept, cut)
+    (kept, left_out)
 }
 
 /// The last `limit` bytes of what a file holds from `from` on, as text; empty when it

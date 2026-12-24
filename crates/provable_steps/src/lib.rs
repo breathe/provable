@@ -351,6 +351,12 @@ impl std::fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// `time` as a name has it: [`timestamp`]'s letters and digits, `20261123T101500123Z`, so
+/// names that begin with one come in the order of their times.
+pub fn stamp(time: std::time::SystemTime) -> String {
+    timestamp(time).chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
 /// `time` as an RFC 3339 UTC timestamp with milliseconds, `2026-11-23T10:15:00.123Z`. Records
 /// use this one form, so timestamps compare in time order as strings.
 pub fn timestamp(time: std::time::SystemTime) -> String {

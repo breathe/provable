@@ -90,8 +90,7 @@ impl Transactions {
                 pid: std::process::id(),
                 began: crate::timestamp(now),
             };
-            let at: String = began.began.chars().filter(char::is_ascii_alphanumeric).collect();
-            let id = format!("{}/{at}-{}", self.resource, began.pid);
+            let id = format!("{}/{}-{}", self.resource, crate::stamp(now), began.pid);
             let name = Name::new(format!("{id}{BEGAN}")).map_err(|error| error.to_string())?;
             match provable_records::create(&self.store, &name, &began) {
                 Ok(provable_records::Created::New) => {

@@ -7,7 +7,6 @@
 use crate::check::{Options, Report, check};
 use crate::nix::{Nix, Spec};
 use provable_steps::{State, runs};
-use std::fs;
 use std::path::Path;
 
 /// When a step of `check` (the check, or a member of it when it is a family) last passed
@@ -124,27 +123,12 @@ fn started_on(state: &Path, check: &str, parent: &str) -> usize {
 /// Run `check` once on `parent`'s code: a checkout of it apart (`<state>/parent/checkout`,
 /// removed after), its pass there run again if it has one, so that it reads.
 fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -> Result<Report, String> {
-    use crate::git::git;
-    let repository = &options.flake;
-    let checkout = options.state.join("parent").join("checkout");
-    let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &["worktree", "prune"]);
-    git(
-        repository,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            "--force",
-            &checkout.display().to_string(),
-            parent,
-        ],
-    )?;
-    let ran = check(
+    let folder = options.state.join("parent").join("checkout");
+    let checkout = crate::git::Checkout::new(&options.flake, folder, parent)?;
+    check(
         nix,
         &Options {
-            flake: checkout.clone(),
+            flake: checkout.folder.clone(),
             state: parent_state(&options.state),
             only: vec![check_name.to_owned()],
             cache: options.cache.clone(),
@@ -154,10 +138,7 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
             select: Default::default(),
             of: Default::default(),
         },
-    );
-    let _ = fs::remove_dir_all(&checkout);
-    let _ = git(repository, &["worktree", "prune"]);
-    ran
+    )
 }
 
 /// What one `provable prove --due` look came to: its checks, the runs on a parent's code for a

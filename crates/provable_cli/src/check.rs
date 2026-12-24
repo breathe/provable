@@ -37,7 +37,7 @@ use provable_judgement::{
 };
 use provable_records::{Name, Store, files};
 use provable_steps::output::Phase;
-use provable_steps::{Cause, State, StepRecord, runs, timestamp};
+use provable_steps::{Cause, State, StepRecord, runs};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -380,9 +380,7 @@ pub(crate) fn run_id(now: SystemTime) -> String {
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut now = now;
     loop {
-        // 2026-11-23T10:15:00.123Z -> 20261123T101500123Z.
-        let compact: String = timestamp(now).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        let id = format!("{compact}-{}", std::process::id());
+        let id = format!("{}-{}", provable_steps::stamp(now), std::process::id());
         if id > *last {
             last.clone_from(&id);
             return id;

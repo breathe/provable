@@ -18,7 +18,7 @@
 
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
-use crate::git::given;
+use crate::git::{Checkout, given};
 use crate::nix::Nix;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use serde::{Deserialize, Serialize};
@@ -326,27 +326,12 @@ fn observe(
     // Checked out apart, and removed whatever happens. One place for every red run of the
     // repository: a check's kept cache slot is named by the checkout it runs from, so each
     // red run warms the next and they hold one slot between them.
-    let checkout = options.state.join("red").join("checkout");
-    let _ = fs::remove_dir_all(&checkout);
-    let _ = given(repository, &[], &["worktree", "prune"]);
-    given(
-        repository,
-        &[],
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            "--force",
-            &checkout.display().to_string(),
-            &tree,
-        ],
-    )?;
+    let checkout = Checkout::new(repository, options.state.join("red").join("checkout"), &tree)?;
     let selected = spec.select_tests.is_some();
     let ran = check(
         nix,
         &Options {
-            flake: checkout.clone(),
+            flake: checkout.folder.clone(),
             state: folder.join("state"),
             only: vec![check_name.to_owned()],
             cache: options.cache.clone(),
@@ -358,8 +343,7 @@ fn observe(
             of: Default::default(),
         },
     );
-    let _ = fs::remove_dir_all(&checkout);
-    let _ = given(repository, &[], &["worktree", "prune"]);
+    drop(checkout);
     let report = ran?;
     // How each named test ended, from the step's events.
     let events =

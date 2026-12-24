@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// `git`, to be given a repository and what to do there. Every call of provable's starts
@@ -96,6 +96,37 @@ pub fn in_whole_history(repository: &Path, found: bool) -> Result<bool, String> 
         ));
     }
     Ok(found)
+}
+
+/// A commit of a repository checked out in a folder of provable's own, for as long as this
+/// is held: the checkout a person works in may be anywhere, and is not written to. What an
+/// earlier process left in the folder is removed first.
+pub struct Checkout {
+    repository: PathBuf,
+    pub folder: PathBuf,
+}
+
+impl Checkout {
+    pub fn new(repository: &Path, folder: PathBuf, commit: &str) -> Result<Checkout, String> {
+        let repository = repository.to_path_buf();
+        let checkout = Checkout { repository, folder };
+        checkout.remove();
+        let at = checkout.folder.display().to_string();
+        let add = ["worktree", "add", "--quiet", "--detach", "--force", &at, commit];
+        git(&checkout.repository, &add)?;
+        Ok(checkout)
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = git(&self.repository, &["worktree", "prune"]);
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        self.remove();
+    }
 }
 
 /// Whether `branch` of `remote` has `commit`, asked of the remote. One with no such branch has

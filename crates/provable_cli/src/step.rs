@@ -12,7 +12,7 @@ use crate::nix::{Nix, Spec};
 use crate::passes::Records;
 use crate::prepared::{Kept, Prepared, Preparing, realise};
 use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, expire, hold_outputs, mark_used};
-use crate::said;
+use crate::said::{self, cut};
 use provable_effect::service::{self, Borrowed, Holder};
 use provable_judgement::{
     CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotTried, Outputs, Pass, Remade, Reuse, Source,
@@ -1187,11 +1187,7 @@ fn summary_of(file: &Path) -> Option<Result<String, String>> {
     let text = String::from_utf8_lossy(&bytes);
     let line: String = text.lines().next()?.chars().filter(|c| !c.is_control()).collect();
     let line = line.trim();
-    let mut end = line.len().min(SUMMARY_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    (!line.is_empty()).then(|| Ok(line[..end].to_owned()))
+    (!line.is_empty()).then(|| Ok(cut(line, SUMMARY_BYTES)))
 }
 
 /// The most a generated or committed file may hold for its differing lines to be shown.
