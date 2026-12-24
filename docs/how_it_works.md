@@ -149,8 +149,8 @@ sequenceDiagram
   participant O as Another machine
   Note over D: prove runs each check confined and records a pass under its key
   Note over D: git commit
+  D->>G: admit asks at its start for what it still needs (refs/provable/requests)
   D->>B: build puts built outputs there, signed
-  D->>G: gate says what it still needs (refs/provable/requests)
   D-->>O: hint, look now
   O->>G: fetches the wanted commit and checks who asked
   O->>B: signed note that it took the request: running, or waiting and why

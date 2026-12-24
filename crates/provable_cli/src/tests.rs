@@ -18580,6 +18580,145 @@ fn the_holds_decision_is_a_function_of_the_records() {
     assert!(refused(ask(&["KEY"], &elsewhere, &confirmed, &blessing)));
 }
 
+/// An admission asks other machines at its start, so that they work while this one does: the
+/// request stands before the first check here ends. One that ends before its gate withdraws
+/// the request it made, and leaves one that stood already. Nothing is asked where nothing is
+/// lacking, or where the gate would not wait.
+#[test]
+fn an_admission_asks_other_machines_at_its_start() {
+    use crate::admit::AdmitOptions;
+    use crate::nix::{CacheOverride, Target};
+    let keys = tempfile::tempdir().unwrap();
+    let (channel_key, channel_public) = ssh_key(keys.path(), "channel");
+    let written = keys.path().join("routes.json");
+    fs::write(
+        &written,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "authorities": { "channel": { "domain": "home", "form": "file", "source": channel_key } },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let routes = provable_trust::Routes::read(&written).unwrap();
+    for jobs in [1, 2] {
+        let store = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        run_in(store.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+        let remote = store.path().join("remote.git");
+        let commit = commits(repo.path(), &["one"]).remove(0);
+        let request = remote.join("refs/provable/requests/main").join(&commit);
+
+        // The check here waits until the request stands. Then, while the flag is there, it
+        // ends with a status of its own.
+        let src = store.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), "one\n").unwrap();
+        let flag = store.path().join("flag");
+        fs::write(&flag, "").unwrap();
+        let tool = acts(store.path(), "tool", &["await $1", "file $2 absent || exit 7"]);
+        let here = Spec {
+            command: vec![tool.clone(), request.display().to_string(), flag.display().to_string()],
+            realise: vec![],
+            ..spec("here", &tool, &src)
+        };
+        let passes = acts(store.path(), "passes", &[]);
+        let there = Spec {
+            realise: vec![],
+            ..spec("there", &passes, &src)
+        };
+        let nix = FakeNix::new(store.path(), vec![here, there]);
+        *nix.head.borrow_mut() = Some(commit.clone());
+        let target = Target {
+            checks: [
+                ("test-system".to_owned(), vec!["here".to_owned()]),
+                ("other-system".to_owned(), vec!["there".to_owned()]),
+            ]
+            .into(),
+            project: Some("app".into()),
+            channel_keys: vec![channel_public.clone()],
+            channel_authority: Some("channel".into()),
+            channel_remote: Some(remote.display().to_string()),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+        let options = AdmitOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            cache: no_cache(),
+            binary_cache: CacheOverride {
+                routes: routes.clone(),
+                ..Default::default()
+            },
+            wait: Some(std::time::Duration::from_millis(1)),
+            hints: vec![],
+            interrupted: Default::default(),
+            jobs,
+            of: Default::default(),
+        };
+        let mut statuses = vec![];
+        let mut run = |options: &AdmitOptions| {
+            admit(&nix, options, &mut |step| {
+                if let crate::admit::Step::Checked(report) = step {
+                    statuses.extend(
+                        report
+                            .outcomes
+                            .iter()
+                            .flat_map(|ran| ran.record.processes.iter().map(|ended| ended.exit_code)),
+                    );
+                }
+            })
+            .unwrap()
+        };
+
+        // It fails having seen the request, which is gone with the admission that made it.
+        assert_eq!(run(&options), Came::ChecksFailed);
+        assert!(!request.exists(), "nobody waits for it any more");
+
+        // One asked for before is not this admission's to withdraw.
+        let gate_options = crate::gate::GateOptions {
+            cache: options.binary_cache.clone(),
+            ..plain_gate_options(repo.path(), state.path())
+        };
+        let asked = crate::ask::ask(&nix, &gate_options, &[]).unwrap();
+        assert_eq!(run(&options), Came::ChecksFailed);
+        assert_eq!(fs::read_to_string(&request).unwrap().trim(), asked.at);
+
+        // The checks here pass, and the gate waits in vain: the request stands for the answer
+        // that is still to come.
+        fs::remove_file(&flag).unwrap();
+        assert!(crate::ask::withdraw(&nix, &gate_options, &[]).unwrap().1);
+        assert_eq!(run(&options), Came::Refused);
+        assert!(request.exists());
+
+        // A gate that would not wait asks nobody, and neither does one that lacks nothing.
+        assert!(crate::ask::withdraw(&nix, &gate_options, &[]).unwrap().1);
+        let unwaiting = AdmitOptions {
+            wait: None,
+            ..options.clone()
+        };
+        assert_eq!(run(&unwaiting), Came::Refused);
+        assert!(!request.exists());
+        assert_eq!(statuses, [Some(7), Some(7), Some(0)]);
+        *nix.system.borrow_mut() = "other-system".into();
+        let only = Options {
+            flake: repo.path().into(),
+            only: vec!["there".into()],
+            ..plain_options(state.path())
+        };
+        assert!(check(&nix, &only).unwrap().all_passed());
+        *nix.system.borrow_mut() = "test-system".into();
+        let waiting = crate::gate::GateOptions {
+            wait: options.wait,
+            ..gate_options
+        };
+        assert_eq!(crate::gate::ask_ahead(&nix, &waiting), Ok(false));
+        assert!(!request.exists());
+    }
+}
+
 /// What failed on another machine may have been the machine. The gate reads a refusal once,
 /// and run again asks anew, whether a check or only a build was refused; asked while no new
 /// answer has come, it is the same request; the next answer is kept beside the refusal, and

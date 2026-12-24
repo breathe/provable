@@ -751,6 +751,10 @@ lands.
   channel lives, and the machine that proves for it answers there (Executors). What the
   gate asked for is admitted when the answer arrives even if the branch has moved on since;
   otherwise a branch moving faster than a machine builds would admit nothing.
+- **Machines work at the same time.** An admission asks at its start for the checks another
+  system has no pass of, so that machine works while this one does. If the admission ends
+  before its gate, because something failed here or it was interrupted, it withdraws the
+  request it made. A request that already stood was somebody else's, and is left.
 - **Both machines judge by one set of rules.** Keys are computed by provable, so a
   repository that builds provable has every machine use the provable that the commit
   builds. Otherwise a commit that changes how keys are made could never be admitted.

@@ -659,6 +659,13 @@ fn waits(options: &GateOptions, target: &crate::nix::Target) -> Duration {
     }
 }
 
+/// Whether the gate may ask another machine for a check: it waits, and `target` requires one
+/// of a system that is not `local`.
+pub fn may_ask(options: &GateOptions, target: &crate::nix::Target, local: &str) -> bool {
+    let mut checks = target.checks.iter();
+    !waits(options, target).is_zero() && checks.any(|(system, checks)| system != local && !checks.is_empty())
+}
+
 /// What the locks written for `systems` come to. A lock is a requirement like the others, so
 /// the decision is of the requirements alone: a lock that could not be written because some
 /// build is not held is said by that build.
@@ -760,15 +767,25 @@ impl Deciding<'_> {
     }
 }
 
-/// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
-/// machine that proves for a gate elsewhere, of what the request there asks for: one that
-/// names checks is answered for those, and by itself.
-pub fn judge(
+/// A gate that has looked at the passes there are and done nothing yet.
+struct Opened<'a> {
+    gate: Gate<'a>,
+    judging: Judging<'a>,
+    /// What the checks came to by those passes.
+    checked: (Vec<Requirement>, Passed),
+    sharing: Option<&'a Reached>,
+    /// The passes: this machine's own, then those shared.
+    records: &'a Shared<'a>,
+}
+
+/// Open the gate `options` describes on the commit it is asked of, and go on with `then`,
+/// which is also given what the commit is of the repository.
+fn opened<T>(
     nix: &dyn Nix,
     options: &GateOptions,
-    request: Option<&str>,
-    Caller { stop, .. }: Caller,
-) -> Result<GateReport, String> {
+    stop: Option<&AtomicBool>,
+    then: impl FnOnce(Opened, Option<runs::Subject>) -> Result<T, String>,
+) -> Result<T, String> {
     let (commit, subject, at) = asked_of(nix, options)?;
     let target = &declared_at(nix, options, &commit, &at)?;
     let state = provable_observation::sample::state_folder(&options.state)?;
@@ -790,7 +807,6 @@ pub fn judge(
     });
     let reached = sharing.as_ref().map(Result::as_ref);
     let place = reached.and_then(Result::ok).map(|(place, _)| place);
-    // The passes: this machine's own, then those shared.
     let records = Shared::new(&store, place);
     let judging = Judging {
         nix,
@@ -804,7 +820,7 @@ pub fn judge(
         unshared: reached.and_then(Result::err).map(String::as_str),
     };
     let checked = judging.checks()?;
-    let mut gate = Gate {
+    let gate = Gate {
         nix,
         options,
         stop,
@@ -821,6 +837,61 @@ pub fn judge(
         waits: vec![],
         hinted: vec![],
     };
+    let opened = Opened {
+        gate,
+        judging,
+        checked,
+        sharing: sharing.as_ref(),
+        records: &records,
+    };
+    then(opened, subject)
+}
+
+/// Ask now for what the gate would ask for once this machine's own part is done, so that the
+/// machines of other systems work while this one does: for each system a check has no pass
+/// of yet. The gate finds the request standing. Whether this made one: a request that stood
+/// already is not this one's to withdraw.
+pub fn ask_ahead(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
+    opened(nix, options, None, |Opened { mut gate, checked, .. }, _| {
+        let lacked = gate.lacking(&checked.0);
+        if lacked.is_empty() {
+            return Ok(false);
+        }
+        let standing = || crate::channel::standing(&options.flake, &options.target, gate.commit, &[]);
+        let before = standing();
+        let at = gate.ask(&lacked)?;
+        eprintln!(
+            "provable admit: asked for what {} has no pass of yet ({} at {at})",
+            lacked.join(" and "),
+            crate::channel::request_reference(&options.target, gate.commit)
+        );
+        Ok(before != Some(at))
+    })
+}
+
+/// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
+/// machine that proves for a gate elsewhere, of what the request there asks for: one that
+/// names checks is answered for those, and by itself.
+pub fn judge(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    request: Option<&str>,
+    Caller { stop, .. }: Caller,
+) -> Result<GateReport, String> {
+    opened(nix, options, stop, |opened, subject| decided(opened, subject, request))
+}
+
+/// Wait for what other machines are to prove, decide, and record the answer.
+fn decided(opened: Opened, subject: Option<runs::Subject>, request: Option<&str>) -> Result<GateReport, String> {
+    let Opened {
+        mut gate,
+        judging,
+        checked,
+        sharing,
+        records,
+    } = opened;
+    let (options, target, commit, at) = (gate.options, gate.target, gate.commit, judging.at);
+    let (state, store, local_system) = (gate.state, gate.store, gate.local_system);
     let (mut requirements, passed) = gate.passes(&judging, checked)?;
     let built = gate.built()?;
     let (offers, channel) = gate.offers(&passed, &built.entries);
@@ -837,33 +908,33 @@ pub fn judge(
     records.keep()?;
     let deciding = Deciding {
         options,
-        state: &state,
-        commit: &commit,
+        state,
+        commit,
         run: &run,
         record: &record,
         // Made once the waits are over, so whatever this gate decides, what was refused
         // before it decided is on its record.
-        before: gate.undecided(&at, &run),
+        before: gate.undecided(at, &run),
     };
-    let (admission, claims) = deciding.decides(&store, requirements, target.claims)?;
+    let (admission, claims) = deciding.decides(store, requirements, target.claims)?;
     let to_publish = (admission.admitted && options.publish).then(|| ToPublish {
         target: target.clone(),
-        at: at.clone(),
+        at: at.to_owned(),
         channel,
-        builds: builds.known(&local_system),
+        builds: gate.builds.known(local_system),
     });
     // What this gate read from its own folder is shared, whatever it judged: a pass is true
     // of its key, and the machine that gates this commit next may be another.
-    let shared = gate.share(sharing.as_ref(), &records);
-    let answered = gate.answer(sharing.as_ref(), request, &admission);
+    let shared = gate.share(sharing, records);
+    let answered = gate.answer(sharing, request, &admission);
     // Looked for once the commit is judged, so it can have had no say in that.
     let earlier = subject.as_ref().and_then(|subject| {
-        provable_observation::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
+        provable_observation::earlier::earlier(state, commit, &subject.tree, local_system, &admission.requirements)
     });
     Ok(GateReport {
         earlier,
         claims,
-        unread_claim: crate::claims::unread_of(&options.flake, &commit),
+        unread_claim: crate::claims::unread_of(&options.flake, commit),
         answered,
         recheck_after: target.recheck_after,
         landed: None,

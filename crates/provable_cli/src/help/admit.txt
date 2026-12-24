@@ -13,10 +13,13 @@ A commit that is neither before nor after what the channel or that branch names 
 published. Where it is to land, nothing is run, and the commit to merge first is named.
 Where the target names no branch, that is a warning, and the commit is judged.
 
-What the target requires on another system is not made here. The gate asks the machines
-that prove for this repository, and waits for them as --wait or the target says. One that
-refuses the commit ends the wait. Run again, this asks that machine anew, since what failed
-may have been the machine; the refusal stays on record, and the admission lists it.
+What the target requires on another system is not made here. The machines that prove for
+this repository are asked at the start for the checks that have no pass there yet, and work
+while this one does. The gate then asks for what is still missing, and waits as --wait or
+the target says. If a check or a build fails here first, what this run asked for is
+withdrawn. A machine that refuses the commit ends the wait. Run again, this asks that
+machine anew, since what failed may have been the machine; the refusal stays on record, and
+the admission lists it.
 
 Each run is an attempt, on record in the state folder before anything is proved and once it
 has ended; `provable show attempt` reads it. One that was killed is given its end by the

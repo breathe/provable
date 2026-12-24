@@ -7,7 +7,8 @@
 //! the same records; the first that does not succeed ends the run.
 //!
 //! What the target requires on another system is not made here: a machine of that system
-//! runs its checks and builds, and the gate says what is missing.
+//! runs its checks and builds. It is asked at the start, so that it works while this one
+//! does, and the gate says what is missing.
 
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
@@ -19,7 +20,7 @@ use crate::subject::Of;
 use provable_steps::attempt::Came;
 use provable_steps::runs::{OfAttempt, Subject};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -179,6 +180,8 @@ fn commit_asked(nix: &dyn Nix, options: &AdmitOptions) -> Result<Subject, String
 /// One stage of an admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    /// Other machines are asked for their part. Nothing here waits for what they make of it.
+    Ask,
     Checks,
     Builds,
     /// The gate judges and publishes nothing, for red to read what it found.
@@ -192,18 +195,18 @@ enum Stage {
 }
 
 /// The stages of an admission, in an order that can be followed one at a time, each with
-/// those it follows. The checks and the builds need nothing of each other, the gate follows
-/// both, and what an admitted commit moves follows the gate. With more than one job the first
-/// two run at once; a build begun beside checks that fail runs to its end, and what it made
-/// stays in the binary cache, which holds a path by its content and so names nothing it
-/// should not.
+/// those it follows. Asking other machines, the checks and the builds need nothing of each
+/// other, the gate follows all three, and what an admitted commit moves follows the gate.
+/// With more than one job those three run at once; a build begun beside checks that fail runs
+/// to its end, and what it made stays in the binary cache, which holds a path by its content
+/// and so names nothing it should not.
 ///
 /// A commit that claims a `fix` and names its test has that test run without the fix (red).
 /// Where the target requires something of the claims (`claims_count`), what red finds is part
 /// of what the gate decides on: the gate first looks, since red reads that admission; red
 /// runs, and then the gate decides.
-fn stages(checks: bool, builds: bool, fix: bool, claims_count: bool) -> Vec<(Stage, Vec<Stage>)> {
-    let first = [(checks, Stage::Checks), (builds, Stage::Builds)];
+fn stages(asks: bool, checks: bool, builds: bool, fix: bool, claims_count: bool) -> Vec<(Stage, Vec<Stage>)> {
+    let first = [(asks, Stage::Ask), (checks, Stage::Checks), (builds, Stage::Builds)];
     let mut before: Vec<Stage> = first.iter().filter(|(due, _)| *due).map(|(_, stage)| *stage).collect();
     let mut stages: Vec<(Stage, Vec<Stage>)> = before.iter().map(|stage| (*stage, vec![])).collect();
     let red_first = fix && claims_count;
@@ -228,6 +231,9 @@ struct Admitting<'a> {
     required: Required,
     caller: Caller<'a>,
     attempt: Option<&'a OfAttempt>,
+    /// Whether this admission made the request that stands for the commit, and no gate of its
+    /// own has begun to wait for the answer: ended now, it leaves nobody to read one.
+    unawaited: AtomicBool,
     /// What the gate last said, for the stages after it.
     judged: Mutex<Option<Box<GateReport>>>,
 }
@@ -283,13 +289,39 @@ impl Admitting<'_> {
         Ok(())
     }
 
+    /// Ask for what other systems lack. One that cannot be asked is said: the gate asks
+    /// again, and what it then lacks is its answer.
+    fn asks(&self) {
+        match crate::gate::ask_ahead(self.nix, &self.gate_options(true)) {
+            Ok(made) => self.unawaited.store(made, Ordering::Relaxed),
+            Err(why) => eprintln!("provable admit: no other machine is asked yet: {why}"),
+        }
+    }
+
+    /// Withdraw a request this admission made when it ended before its gate.
+    fn withdraws(&self) {
+        if self.unawaited.load(Ordering::Relaxed) {
+            match crate::ask::withdraw(self.nix, &self.gate_options(true), &[]) {
+                Ok(_) => eprintln!("provable admit: what was asked of other machines is withdrawn"),
+                Err(why) => eprintln!("provable admit: what was asked of other machines still stands: {why}"),
+            }
+        }
+    }
+
     /// Carry out `stage`.
     fn act(&self, stage: Stage) -> Done {
         match stage {
+            Stage::Ask => {
+                self.asks();
+                return Done::Then(Ok(()));
+            }
             Stage::Checks => return Done::Checked(self.checked()),
             Stage::Builds => return Done::Built(self.built()),
             Stage::Look => return Done::Then(self.judges(false)),
-            Stage::Gate => return Done::Then(self.judges(true)),
+            Stage::Gate => {
+                self.unawaited.store(false, Ordering::Relaxed);
+                return Done::Then(self.judges(true));
+            }
             Stage::RedFirst | Stage::Publish | Stage::Red => {}
         }
         let mut judged = self.judged.lock().expect("no stage panicked");
@@ -359,11 +391,13 @@ pub fn admit(
             stop: Some(&options.interrupted),
         },
         attempt: begun.as_ref().map(|begun| &begun.attempt),
+        unawaited: AtomicBool::new(false),
         judged: Mutex::new(None),
     };
     let message = crate::git::git(&options.flake, &["log", "-1", "--format=%B", commit]).unwrap_or_default();
     let claims = crate::claims::claims(&message);
     let stages = stages(
+        crate::gate::may_ask(&admitting.gate_options(true), target, &system),
         !admitting.required.checks.is_empty(),
         target.builds.get(&system).is_some_and(|builds| !builds.is_empty()),
         claims.changes.iter().any(|kind| kind == "fix") && !claims.tests.is_empty(),
@@ -398,9 +432,10 @@ pub fn admit(
             ended.is_none()
         },
     );
+    admitting.withdraws();
     match ended {
         // The gate says so when it was stopped as it waited.
-        Some(Err(why)) if options.interrupted.load(std::sync::atomic::Ordering::Relaxed) => {
+        Some(Err(why)) if options.interrupted.load(Ordering::Relaxed) => {
             eprintln!("provable admit: {why}");
             return Ok(Came::Interrupted);
         }
@@ -453,14 +488,15 @@ mod tests {
     use super::*;
 
     /// Whatever a target requires and a commit claims: a stage follows only stages before
-    /// it, nothing is published but after the gate, the gate follows every check and build,
-    /// and red comes before the gate exactly where the target decides on claims.
+    /// it, nothing is published but after the gate, the gate follows every check and build
+    /// and the asking, which follows nothing, and red comes before the gate exactly where the
+    /// target decides on claims.
     #[test]
     fn a_gate_follows_all_it_judges_and_only_it_publishes() {
-        for bits in 0..16 {
+        for bits in 0..32 {
             let is = |bit: usize| bits >> bit & 1 == 1;
-            let (checks, builds, fix, claims_count) = (is(0), is(1), is(2), is(3));
-            let stages = stages(checks, builds, fix, claims_count);
+            let (checks, builds, fix, claims_count, asks) = (is(0), is(1), is(2), is(3), is(4));
+            let stages = stages(asks, checks, builds, fix, claims_count);
             let at = |stage: Stage| stages.iter().position(|(this, _)| *this == stage);
             for (index, (stage, follows)) in stages.iter().enumerate() {
                 assert!(follows.iter().all(|before| at(*before) < Some(index)), "{stage:?}");
@@ -476,6 +512,8 @@ mod tests {
                 behind
             };
             let gate = behind(Stage::Gate);
+            assert_eq!(gate.contains(&Stage::Ask), asks);
+            assert_eq!(at(Stage::Ask), asks.then_some(0));
             assert_eq!(gate.contains(&Stage::Checks), checks);
             assert_eq!(gate.contains(&Stage::Builds), builds);
             assert_eq!(gate.contains(&Stage::RedFirst), fix && claims_count);
