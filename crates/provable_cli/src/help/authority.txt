@@ -6,6 +6,10 @@ machine's routes file says how the machine has it (docs/reference.md, The routes
              its public key
   with       Runs COMMAND with the authority's credentials for an object store, and no
              others
+  git        Signs a commit or tag as NAME, with a key the hardware holds. Git runs it: a
+             program of one line, `exec provable authority git NAME -- "$@"`, is Git's
+             gpg.ssh.program, with gpg.format `ssh` and user.signingKey `key::` and the
+             public key
   audit      Reports what this machine can act as beside what the flake asks for, and what
              to act on: keys in files, keys a quantum computer breaks, names with no route.
              It changes nothing

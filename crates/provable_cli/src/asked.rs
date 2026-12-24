@@ -86,6 +86,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority seal [--helper PROGRAM] --out FILE
        provable authority make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
+       provable authority git NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
@@ -148,6 +149,12 @@ pub enum Request {
         name: String,
         routes: Option<String>,
         command: Vec<String>,
+    },
+    /// Sign what Git asks to have signed, as an authority whose key the hardware holds.
+    AuthorityGit {
+        name: String,
+        routes: Option<String>,
+        asked: Vec<String>,
     },
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
@@ -1410,6 +1417,14 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
                 name: name(given)?,
             })
         }
+        "git" => {
+            let asked = given.after()?;
+            Ok(Request::AuthorityGit {
+                asked: given.need(asked, "what Git asks for after --")?,
+                routes: given.text("--routes")?,
+                name: name(given)?,
+            })
+        }
         "audit" => {
             let request = Request::AuthorityAudit {
                 routes: given.text("--routes")?,
@@ -1436,7 +1451,7 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             by: given.needed("--by")?,
             name: name(given)?,
         }),
-        _ => Err("provable authority needs seal, make-key, with, audit, jwk, sync or endorse".into()),
+        _ => Err("provable authority needs seal, make-key, with, git, audit, jwk, sync or endorse".into()),
     }
 }
 

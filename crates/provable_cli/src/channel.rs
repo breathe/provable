@@ -988,6 +988,51 @@ pub fn sign_commit(repository: &Path, unsigned: &str, key: &Key) -> Result<Strin
     )
 }
 
+/// Do what Git asks of its SSH signing program (`gpg.ssh.program`) as the authority `name`.
+///
+/// Git runs `PROGRAM -Y sign -n git -f KEY [-U] FILE` and reads the signature from
+/// `FILE.sig`. The hardware key signs, so no secret key exists as a file. KEY is the public
+/// key that Git's `user.signingKey` names: if it is another key, signing is refused instead
+/// of using a key the caller did not choose. Only Git's own namespace is signed.
+///
+/// Every other operation only verifies, so it goes to `ssh-keygen` unchanged, and its exit
+/// status is returned.
+pub fn sign_for_git(routes: &provable_trust::Routes, name: &str, asked: &[String]) -> Result<i32, String> {
+    let words: Vec<&str> = asked.iter().map(String::as_str).collect();
+    let ["-Y", operation, rest @ ..] = &words[..] else {
+        return Err("this is what Git runs to sign: it begins with -Y OPERATION".into());
+    };
+    if *operation != "sign" {
+        let status = Command::new("ssh-keygen")
+            .args(asked)
+            .status()
+            .map_err(|e| format!("ssh-keygen: {e}"))?;
+        return Ok(status.code().unwrap_or(1));
+    }
+    let (chosen, file) = match *rest {
+        ["-n", "git", "-f", chosen, file] | ["-n", "git", "-f", chosen, "-U", file] => (chosen, file),
+        _ => {
+            return Err(format!(
+                "only a signature Git asks for is made (-Y sign -n git -f KEY FILE), not {}",
+                words.join(" ")
+            ));
+        }
+    };
+    let read = |file: &str| fs::read(file).map_err(|e| format!("{file}: {e}"));
+    let key = routes.key(name).map_err(|refusal| refusal.to_string())?;
+    let public = bare(&key.public()?);
+    let wanted = bare(&String::from_utf8_lossy(&read(chosen)?));
+    if wanted != public {
+        return Err(format!(
+            "Git's user.signingKey is not {name}'s key: set it to \"key::{public}\""
+        ));
+    }
+    let signature = key.helper.ssh_signature(&key.handle, "git", &read(file)?)?;
+    let signed = format!("{file}.sig");
+    fs::write(&signed, signature).map_err(|e| format!("{signed}: {e}"))?;
+    Ok(0)
+}
+
 /// The type and key of an SSH public key line, without its comment.
 fn bare(public: &str) -> String {
     public.split_whitespace().take(2).collect::<Vec<_>>().join(" ")

@@ -1097,6 +1097,10 @@ one off does not affect the other.
   history—a repository can move, and its history can be rewritten. Names only need to be
   unique among the projects one party's machines sign for.
 - **A new project makes no key.** A new machine makes one pair.
+- **A person's own commits are signed with a key of their own.** A channel's move is also a
+  signed Git commit, so if the machine's key signed ordinary commits too, one of them could
+  pass for a move. This key says that a commit was made in that person's account on that
+  machine, and nothing about whether it was admitted.
 
 ### Who is trusted with what
 
@@ -1112,6 +1116,7 @@ deploy".
 | The same, where pinned for a channel | The machine that gates | "This gate admitted this commit of this project" | Move the channel of each project the machine gates, to paths a build key signed; or to any source, where consumers take the source |
 | The same, where pinned for a deployment | The machine that deploys | "This ran here and verified" | Pass an admitted commit as proven |
 | Approval key | A person | "Do exactly this" | Release what that deployment's command would do |
+| Commit key | The machine a person commits on | "This commit was made in my account here" | Sign commits as that person; move no channel and admit nothing |
 | Root approval key | A person | "Run this as root, once" | Nothing without the person's touch |
 | Write access to the remote | Whoever may push | Carry the refs | Withhold a move, or offer an old one to a machine that never took the channel |
 

@@ -1263,6 +1263,12 @@ fn main() -> ExitCode {
         Request::AuthorityWith { name, routes, command } => {
             ended("authority", authority_with(&name, routes.as_deref(), &command))
         }
+        Request::AuthorityGit { name, routes, asked } => ended(
+            "authority git",
+            machine_routes(routes.as_deref())
+                .and_then(|routes| provable_cli::channel::sign_for_git(&routes, &name, &asked))
+                .map(|code| ExitCode::from(u8::try_from(code).unwrap_or(1))),
+        ),
         Request::AuthoritySync {
             flake,
             routes,
