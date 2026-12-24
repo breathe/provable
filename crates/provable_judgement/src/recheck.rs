@@ -56,6 +56,37 @@ impl Schema for Recheck {
     const BEFORE: &'static [&'static str] = &["provable.recheck.v2", "provable.recheck.v1"];
 }
 
+/// Why a check is not run by a run that is for trying passes again, in a time it was given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NotTried {
+    /// It has no pass to try: such a run runs nothing for the first time.
+    NoPass,
+    /// The time is used.
+    TimeUsed,
+    /// It took this many seconds when it passed, which is more than are left.
+    TooLong { expected: f64 },
+}
+
+/// Whether such a run takes a check. `passed` says whether it has a pass, and `again` whether
+/// that is to be tried: one that is only read takes no time. `expected` is how long it took,
+/// where that is known, and `overrun` whether one that is not expected to end in the seconds
+/// `left` may start all the same.
+pub fn judge_trying(
+    passed: bool,
+    again: bool,
+    left: f64,
+    expected: Option<f64>,
+    overrun: bool,
+) -> Result<(), NotTried> {
+    match expected {
+        _ if !passed => Err(NotTried::NoPass),
+        _ if !again => Ok(()),
+        _ if left <= 0.0 => Err(NotTried::TimeUsed),
+        Some(expected) if !overrun && expected > left => Err(NotTried::TooLong { expected }),
+        _ => Ok(()),
+    }
+}
+
 /// What this store's runs of the check again under `key` come to. A record that cannot be
 /// read is not counted.
 pub fn seen_since(store: &dyn Store, key: &str) -> Since {

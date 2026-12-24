@@ -590,6 +590,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("admission.rs", include_str!("admission.rs")),
         ("claims.rs", include_str!("claims.rs")),
         ("deploying.rs", include_str!("deploying.rs")),
+        ("ending.rs", include_str!("ending.rs")),
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
         ("metrics.rs", include_str!("metrics.rs")),
@@ -646,6 +647,35 @@ fn a_service_may_be_stopped_only_when_that_was_answered() {
     );
     assert!(judge_going_back("app", Err("no answer")).is_ok_and(|may| may.service() == "app"));
     assert!(matches!(judge_going_back("app", Ok(())), Err(MayNotStop::NotNow(_))));
+}
+
+/// A command passed only when it ended by itself with 0 and left nothing running, and 0 is not
+/// what it declared for "not now": over every way it can end. One that left something running
+/// or was stopped is never said to have failed by itself, nor to be asked again.
+#[test]
+fn a_command_passes_only_by_ending_itself_with_nothing_left() {
+    for exit_code in [None, Some(0), Some(1), Some(75)] {
+        for gone in [true, false] {
+            for stopped in [None, Some(Stopped::TimedOut), Some(Stopped::Interrupted)] {
+                for not_now in [None, Some(0), Some(75)] {
+                    let ending = Ending {
+                        exit_code,
+                        gone,
+                        stopped,
+                    };
+                    let by_itself = gone && stopped.is_none();
+                    let came = judge_ending(ending, not_now);
+                    let said = format!("{ending:?}, not now {not_now:?}: {came:?}");
+                    let declared = exit_code.is_some() && exit_code == not_now;
+                    let passes = by_itself && exit_code == Some(0) && !declared;
+                    assert_eq!(matches!(came, CameTo::Passed(_)), passes, "{said}");
+                    assert_eq!(matches!(came, CameTo::NotNow(_)), by_itself && declared, "{said}");
+                    assert_eq!(came == CameTo::LeftRunning, !gone, "{said}");
+                    assert_eq!(matches!(came, CameTo::Stopped(_)), gone && stopped.is_some(), "{said}");
+                }
+            }
+        }
+    }
 }
 
 /// The newest run under a key decides, whatever came before it: over every sequence of up

@@ -14,8 +14,9 @@ use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, exp
 use crate::said;
 use provable_effect::service::{self, Borrowed, Holder};
 use provable_judgement::{
-    Consumed, Key, KeyInputs, Manifest, Outputs, Pass, Remade, Reuse, Source, compare, explain, find_pass, pass_name,
-    read_manifest, record_manifest, record_pass, record_remade, seen_since,
+    CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotTried, Outputs, Pass, Remade, Reuse, Source,
+    Stopped, compare, explain, find_pass, judge_ending, judge_trying, pass_name, read_manifest, record_manifest,
+    record_pass, record_remade, seen_since,
 };
 use provable_records::{Name, Store};
 use provable_steps::output::RanOn;
@@ -410,18 +411,18 @@ impl Step<'_> {
     fn in_time(&self, within: Within, found: Option<&Pass>) -> Result<(), Ended> {
         let left = (within.left)();
         let expected = found.and_then(|found| took(self.store, &found.step_record));
-        let (why, details) = match (found, expected) {
-            (None, _) => ("has no pass to try again".to_owned(), json!({})),
-            (Some(_), _) if !self.recheck => return Ok(()),
-            (Some(_), _) if left <= 0.0 => (
+        let judged = judge_trying(found.is_some(), self.recheck, left, expected, within.overrun);
+        let (why, details) = match judged {
+            Ok(()) => return Ok(()),
+            Err(NotTried::NoPass) => ("has no pass to try again".to_owned(), json!({})),
+            Err(NotTried::TimeUsed) => (
                 "was not tried again: the time given to rechecks was used".to_owned(),
                 json!({}),
             ),
-            (Some(_), Some(expected)) if !within.overrun && expected > left => (
+            Err(NotTried::TooLong { expected }) => (
                 format!("was not tried again yet: it took {expected:.0}s when it passed, and {left:.0}s were left"),
                 json!({ "expected_seconds": expected }),
             ),
-            _ => return Ok(()),
         };
         let summary = format!("{} {why}", self.spec.name);
         Err(Ended::not_started("not_rechecked", summary, details))
@@ -931,23 +932,31 @@ impl Step<'_> {
             supervision,
             marks,
         } = commanded;
-        // The command said it could not observe now, by the exit code it declared for that:
-        // what it was to observe is not observed, which is neither a pass nor a failure.
-        let not_now = spec.not_now.filter(|code| exit_code == Some(*code));
-        let ran_out = supervision.gone && matches!(supervision.reason, Reason::Exited);
-        if ran_out && let Some(code) = not_now {
-            let summary = format!(
-                "{} could not observe now (exit code {code}, its `notNow`); it is due again at the next look; see {log}",
-                spec.name
-            );
-            let details = json!({ "exit_code": code, "log_tail": said::tail(&log_path, 20) });
-            let _ = fs::remove_dir_all(&prepared.scratch);
-            return Err(Ended::not_started("not_now", summary, details).see(log));
-        }
-        if ran_out && exit_code == Some(0) {
-            self.keep(keyed, before, prepared, marks, record, phases)?;
-            return Ok(Ended::well(State::Succeeded));
-        }
+        let ending = Ending {
+            exit_code,
+            gone: supervision.gone,
+            stopped: match supervision.reason {
+                Reason::Exited => None,
+                Reason::TimedOut => Some(Stopped::TimedOut),
+                Reason::Interrupted => Some(Stopped::Interrupted),
+            },
+        };
+        let came = match judge_ending(ending, spec.not_now) {
+            CameTo::NotNow(code) => {
+                let summary = format!(
+                    "{} could not observe now (exit code {code}, its `notNow`); it is due again at the next look; see {log}",
+                    spec.name
+                );
+                let details = json!({ "exit_code": code, "log_tail": said::tail(&log_path, 20) });
+                let _ = fs::remove_dir_all(&prepared.scratch);
+                return Err(Ended::not_started("not_now", summary, details).see(log));
+            }
+            CameTo::Passed(may) => {
+                self.keep((may, marks), keyed, before, prepared, record, phases)?;
+                return Ok(Ended::well(State::Succeeded));
+            }
+            came => came,
+        };
         // What the command said of its tests before it ended or was stopped: which failed,
         // and which had started and never finished.
         let tests = said::tests(self.run_dir, &spec.name);
@@ -967,20 +976,20 @@ impl Step<'_> {
             let ended = Ended::failed(code, summary, details.take()).see(log.clone());
             Err(Ended { state, ..ended })
         };
-        if !supervision.gone {
-            let why = format!(
-                "left processes in group {} that could not be stopped",
-                supervision.group
-            );
-            return stopped(State::Uncertain, "not_stopped", why);
-        }
-        match supervision.reason {
-            Reason::Exited => {}
-            Reason::TimedOut => {
+        match came {
+            CameTo::LeftRunning => {
+                let group = supervision.group;
+                let why = format!("left processes in group {group} that could not be stopped");
+                return stopped(State::Uncertain, "not_stopped", why);
+            }
+            CameTo::Stopped(Stopped::TimedOut) => {
                 let why = format!("ran past its timeout of {}s and was stopped", spec.timeout.unwrap_or(0));
                 return stopped(State::Failed, "timed_out", why);
             }
-            Reason::Interrupted => return stopped(State::Failed, "interrupted", "was interrupted".into()),
+            CameTo::Stopped(Stopped::Interrupted) => {
+                return stopped(State::Failed, "interrupted", "was interrupted".into());
+            }
+            _ => {}
         }
         details["exit_code"] = json!(exit_code);
         details["signal"] = json!(signal);
@@ -1009,10 +1018,10 @@ impl Step<'_> {
     /// to the store, and its pass is recorded.
     fn keep(
         &self,
+        (_, marks): (MayKeep, crate::marks::Scanned),
         keyed: Keyed,
         before: &Before,
         prepared: &Prepared,
-        marks: crate::marks::Scanned,
         record: &mut StepRecord,
         phases: &mut Phases,
     ) -> Result<(), Ended> {
