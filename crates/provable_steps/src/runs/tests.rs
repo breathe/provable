@@ -158,3 +158,13 @@ fn what_cannot_be_read_is_told_from_what_is_not_there() {
     fs::write(run.folder.join("run.json"), r#"{"schema":"provable.run.v9"}"#).unwrap();
     assert!(matches!(run.standing(), Err(Error::Schema { .. })));
 }
+
+/// Run ids are unique within a process, however fast runs follow each other.
+#[test]
+fn run_ids_are_unique_within_a_process() {
+    let now = std::time::SystemTime::now();
+    let ids: Vec<String> = (0..20).map(|_| run_id(now)).collect();
+    let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+}

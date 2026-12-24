@@ -13,3 +13,6 @@ pub mod said;
 pub mod scratch;
 pub mod stderr;
 pub mod usage;
+
+#[cfg(test)]
+mod tests;

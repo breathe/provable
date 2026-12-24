@@ -510,6 +510,7 @@ dependencies = [
  "provable-steps",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

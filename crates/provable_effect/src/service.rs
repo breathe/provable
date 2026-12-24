@@ -1288,4 +1288,396 @@ mod turn_tests {
         assert_eq!(held(&label), None);
         let _ = fs::remove_file(lock_path(&label).unwrap());
     }
+
+    /// A launchd that is slow to let a job go, as the real one is: after `bootout` it still has
+    /// the job for a number of looks, and a `bootstrap` in that time fails as the real one's
+    /// does. What the restart steps were written for.
+    struct SlowLaunchd {
+        loaded: std::cell::Cell<bool>,
+        process: std::cell::Cell<Option<u32>>,
+        /// How many more looks find the job after it was told to go.
+        leaving: std::cell::Cell<u32>,
+        /// How many looks a job takes to go.
+        slow: u32,
+        /// Whether a started job runs as a process.
+        runs: bool,
+        /// Whether what it starts exits at once, as a program does that finds a copy of itself
+        /// already running outside the agent: seen running once, then not.
+        quits: bool,
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl SlowLaunchd {
+        fn new(loaded: bool, slow: u32, runs: bool) -> SlowLaunchd {
+            SlowLaunchd {
+                loaded: std::cell::Cell::new(loaded),
+                process: std::cell::Cell::new((loaded && runs).then_some(100)),
+                leaving: std::cell::Cell::new(0),
+                slow,
+                runs,
+                quits: false,
+                calls: std::cell::RefCell::new(vec![]),
+            }
+        }
+        fn started(&self) {
+            self.loaded.set(true);
+            let next = self.process.get().unwrap_or(100) + 1;
+            self.process.set(self.runs.then_some(next));
+        }
+    }
+
+    impl Launchd for SlowLaunchd {
+        fn print(&self, _: &str) -> Option<String> {
+            if self.leaving.get() > 0 {
+                self.leaving.set(self.leaving.get() - 1);
+                return Some("state = exiting\n".into());
+            }
+            self.loaded.get().then(|| match self.process.get() {
+                Some(process) => {
+                    if self.quits {
+                        self.process.set(None);
+                    }
+                    format!("state = running\n\tpid = {process}\n")
+                }
+                None => "state = not running\n\tlast exit code = 0\n".into(),
+            })
+        }
+        fn bootout(&self, _: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push("bootout".into());
+            self.loaded.set(false);
+            self.process.set(None);
+            self.leaving.set(self.slow);
+            Ok(())
+        }
+        fn bootstrap(&self, _: &str, _: &Path) -> Result<(), String> {
+            self.calls.borrow_mut().push("bootstrap".into());
+            if self.leaving.get() > 0 {
+                return Err("Bootstrap failed: 5: Input/output error".into());
+            }
+            self.started();
+            Ok(())
+        }
+        fn kickstart(&self, _: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push("kickstart".into());
+            self.started();
+            Ok(())
+        }
+    }
+
+    /// A launchd whose program exits when a copy of it runs outside the agent, and a system that
+    /// opens such a copy just as the agent is started: `opens` holds the copy that appears at
+    /// each start that is still to come.
+    struct Contended<'a> {
+        copies: &'a std::cell::RefCell<Vec<u32>>,
+        opens: std::cell::RefCell<Vec<u32>>,
+        process: std::cell::Cell<Option<u32>>,
+        loaded: std::cell::Cell<bool>,
+        starts: std::cell::Cell<u32>,
+    }
+
+    impl Contended<'_> {
+        fn start(&self) -> Result<(), String> {
+            self.loaded.set(true);
+            self.starts.set(self.starts.get() + 1);
+            self.process.set(Some(100 + self.starts.get()));
+            self.copies.borrow_mut().extend(self.opens.borrow_mut().pop());
+            Ok(())
+        }
+    }
+
+    impl Launchd for Contended<'_> {
+        fn print(&self, _: &str) -> Option<String> {
+            self.loaded.get().then(|| match self.process.get() {
+                Some(process) => {
+                    // It is seen once, then has found the copy and exited.
+                    if !self.copies.borrow().is_empty() {
+                        self.process.set(None);
+                    }
+                    format!("state = running\n\tpid = {process}\n")
+                }
+                None => "state = not running\n\tlast exit code = 0\n".into(),
+            })
+        }
+        fn bootout(&self, _: &str) -> Result<(), String> {
+            panic!("nothing is loaded")
+        }
+        fn bootstrap(&self, _: &str, _: &Path) -> Result<(), String> {
+            self.start()
+        }
+        fn kickstart(&self, _: &str) -> Result<(), String> {
+            self.start()
+        }
+    }
+
+    /// A service that was stopped comes back as its agent's though something else opened its
+    /// program meanwhile: a copy that is there is ended before the start, though nothing was to
+    /// be stopped or swapped, and one that appears during the start is ended and the agent
+    /// started once more. One that appears again then is a failure to confirm, not a loop.
+    #[test]
+    fn a_stopped_service_comes_back_though_something_else_opened_its_program() {
+        let folder = tempfile::tempdir().unwrap();
+        let plist = folder.path().join("app.plist");
+        fs::write(&plist, "the same").unwrap();
+        let agent = Agent {
+            label: "app".into(),
+            domain: "gui/501".into(),
+            plist: plist.clone(),
+            installed: plist,
+            running: Some(Duration::from_secs(2)),
+            if_running: false,
+            while_stopped: None,
+            program: Some(PathBuf::from("/Applications/app.app/Contents/MacOS/app")),
+            within: Duration::from_secs(10),
+        };
+        // The copies there before the start, those that appear at each start, how often the
+        // agent was started, and those ended or the stage that failed.
+        type Case<'a> = (&'a [u32], &'a [u32], u32, Result<&'a [u32], Stage>);
+        let cases: [Case; 4] = [
+            (&[], &[], 1, Ok(&[])),
+            (&[777], &[], 1, Ok(&[777])),
+            (&[], &[778], 2, Ok(&[778])),
+            (&[], &[778, 779], 2, Err(Stage::Confirm)),
+        ];
+        for (there, appear, starts, ends) in cases {
+            let copies = std::cell::RefCell::new(there.to_vec());
+            let launchd = Contended {
+                copies: &copies,
+                opens: std::cell::RefCell::new(appear.to_vec()),
+                process: Default::default(),
+                loaded: Default::default(),
+                starts: Default::default(),
+            };
+            let hands = Hands {
+                pause: &|_| {},
+                run: &|_| panic!("there is nothing to run"),
+                running: &|_| copies.borrow().clone(),
+                end: &|process| copies.borrow_mut().retain(|copy| *copy != process),
+            };
+            let did = restart(&launchd, &agent, &hands);
+            let case = format!("{there:?} there, {appear:?} appear: {did:?}");
+            assert_eq!(launchd.starts.get(), starts, "{case}");
+            match ends {
+                Ok(outside) => {
+                    let did = did.expect(&case);
+                    assert_eq!(did.outside, outside, "{case}");
+                    assert_eq!(did.now, Some(100 + starts), "{case}");
+                }
+                Err(stage) => assert_eq!(did.unwrap_err().stage, stage, "{case}"),
+            }
+        }
+    }
+
+    /// A service is restarted in stages that are each confirmed. A job that is slow to go is
+    /// waited out before it is loaded again, where loading it at once fails and leaves it
+    /// unloaded; one that never goes is a failure at that stage, with its property list as it
+    /// was; only what changed is done; a service that should be running is confirmed to run as
+    /// a new process and still to be running a while later; what replaces its program runs
+    /// while it is stopped; and an agent that is idle may be left idle.
+    #[test]
+    fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = tempfile::tempdir().unwrap();
+        let plist = folder.path().join("declared.plist");
+        let installed = folder.path().join("agents/app.plist");
+        fs::create_dir(folder.path().join("agents")).unwrap();
+        fs::write(&plist, "new").unwrap();
+        fs::set_permissions(&plist, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::write(&installed, "old").unwrap();
+        let settle = Duration::from_secs(2);
+        let agent = |running: bool| Agent {
+            label: "app".into(),
+            domain: "gui/501".into(),
+            plist: plist.clone(),
+            installed: installed.clone(),
+            running: running.then_some(settle),
+            if_running: false,
+            while_stopped: None,
+            program: None,
+            within: Duration::from_secs(10),
+        };
+        // Waiting is counted, not done; and what is run while stopped is recorded.
+        let looks = std::cell::Cell::new(0u32);
+        let pause = |_: Duration| looks.set(looks.get() + 1);
+        let ran: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(vec![]);
+        let swap_ok = std::cell::Cell::new(true);
+        let run = |command: &[String]| {
+            ran.borrow_mut().push(command.join(" "));
+            if swap_ok.get() {
+                Ok(())
+            } else {
+                Err("install ended with exit status: 1".into())
+            }
+        };
+        // The processes that run the program outside its agent, and whether they end when asked.
+        let copies: std::cell::RefCell<Vec<u32>> = std::cell::RefCell::new(vec![]);
+        let ends = std::cell::Cell::new(true);
+        let running = |_: &Path| copies.borrow().clone();
+        let end = |process: u32| {
+            if ends.get() {
+                copies.borrow_mut().retain(|copy| *copy != process);
+            }
+        };
+        let hands = Hands {
+            pause: &pause,
+            run: &run,
+            running: &running,
+            end: &end,
+        };
+
+        // Its property list changed and the job takes five looks to go: it is waited out, the
+        // list replaced as the declared one is kept, the job loaded, and it runs as another
+        // process, still there after the settle.
+        let launchd = SlowLaunchd::new(true, 5, true);
+        let did = restart(&launchd, &agent(true), &hands).unwrap();
+        assert_eq!(*launchd.calls.borrow(), ["bootout", "bootstrap"]);
+        assert!(did.did == Did::Replaced && did.was_loaded);
+        assert_eq!((did.before, did.now), (Some(100), Some(101)));
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "new");
+        assert_eq!(fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o444);
+        let stages: Vec<Stage> = did.took.iter().map(|(stage, _)| *stage).collect();
+        assert_eq!(stages, [Stage::Stop, Stage::Swap, Stage::Start, Stage::Confirm]);
+        // Five looks for it to go, and one wait to see it settle.
+        assert_eq!(looks.get(), 6);
+
+        // One that never goes: a failure at that stage, nothing loaded over it, and its
+        // property list as it was.
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&installed, "old").unwrap();
+        let launchd = SlowLaunchd::new(true, u32::MAX, true);
+        let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Stop);
+        assert!(failed.why.contains("still has gui/501/app 10s after"), "{}", failed.why);
+        assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "old");
+
+        // The same property list: restarted in place, never unloaded.
+        fs::write(&installed, "new").unwrap();
+        let launchd = SlowLaunchd::new(true, 5, true);
+        let did = restart(&launchd, &agent(true), &hands).unwrap();
+        assert_eq!(*launchd.calls.borrow(), ["kickstart"]);
+        assert!(did.did == Did::Restarted && did.now == Some(101));
+
+        // Found unloaded, as a restart that was walked away from leaves it: loaded.
+        let launchd = SlowLaunchd::new(false, 5, true);
+        let did = restart(&launchd, &agent(true), &hands).unwrap();
+        assert_eq!(*launchd.calls.borrow(), ["bootstrap"]);
+        assert!(did.did == Did::Loaded && !did.was_loaded && did.now.is_some());
+
+        // What it starts exits at once, because the program already runs outside the agent: it
+        // ran as a new process for an instant, and the restart restarted nothing. That is a
+        // failure to confirm, which says what launchd last said of it.
+        let mut launchd = SlowLaunchd::new(false, 0, true);
+        launchd.quits = true;
+        let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Confirm);
+        assert!(
+            failed
+                .why
+                .contains("started as process 101 and was not running as it 2s later")
+                && failed.why.contains("last exit code = 0")
+                && failed.why.contains("already runs outside the agent"),
+            "{}",
+            failed.why
+        );
+
+        // One that should be running and is only loaded: not confirmed. One that need not run
+        // (started when something asks) is confirmed by being loaded.
+        let launchd = SlowLaunchd::new(false, 0, false);
+        let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Confirm);
+        assert!(failed.why.contains("loaded and not running"), "{}", failed.why);
+        let launchd = SlowLaunchd::new(false, 0, false);
+        assert!(restart(&launchd, &agent(false), &hands).is_ok());
+
+        // An agent that is loaded, unchanged and not running is left so, when asked: one that
+        // an interval starts is not started for having a new program to start.
+        let launchd = SlowLaunchd::new(true, 0, false);
+        let idle = Agent {
+            if_running: true,
+            ..agent(false)
+        };
+        assert_eq!(restart(&launchd, &idle, &hands).unwrap().did, Did::Left);
+        assert!(launchd.calls.borrow().is_empty());
+        // One that runs is restarted all the same.
+        let launchd = SlowLaunchd::new(true, 0, true);
+        assert_eq!(restart(&launchd, &idle, &hands).unwrap().did, Did::Restarted);
+
+        // What replaces its program runs while it is stopped, between the stop that was waited
+        // out and the start, though its property list is the same.
+        let launchd = SlowLaunchd::new(true, 3, true);
+        let swapping = Agent {
+            while_stopped: Some(vec!["install".into(), "the app".into()]),
+            ..agent(true)
+        };
+        let did = restart(&launchd, &swapping, &hands).unwrap();
+        assert_eq!(*launchd.calls.borrow(), ["bootout", "bootstrap"]);
+        assert_eq!(*ran.borrow(), ["install the app"]);
+        assert_eq!(did.did, Did::Replaced);
+        // When that command fails the agent is left stopped, and that is said.
+        swap_ok.set(false);
+        let launchd = SlowLaunchd::new(true, 3, true);
+        let failed = restart(&launchd, &swapping, &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Swap);
+        assert!(
+            failed.why.contains("left stopped") && failed.why.contains("exit status: 1"),
+            "{}",
+            failed.why
+        );
+        assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+        swap_ok.set(true);
+
+        // A copy of the program that a person opened is not the agent's to stop, and what is
+        // swapped would be swapped under it: told the program's place, the stop ends it too,
+        // before the command runs, and says so.
+        ran.borrow_mut().clear();
+        *copies.borrow_mut() = vec![777];
+        let launchd = SlowLaunchd::new(true, 0, true);
+        let placed = Agent {
+            program: Some(PathBuf::from("/Applications/app.app/Contents/MacOS/app")),
+            ..swapping.clone()
+        };
+        let did = restart(&launchd, &placed, &hands).unwrap();
+        assert_eq!(did.outside, [777]);
+        assert!(copies.borrow().is_empty());
+        assert_eq!(*ran.borrow(), ["install the app"]);
+        // One that does not end when asked: a failure to stop, and nothing is swapped.
+        ran.borrow_mut().clear();
+        *copies.borrow_mut() = vec![778];
+        ends.set(false);
+        let launchd = SlowLaunchd::new(true, 0, true);
+        let failed = restart(&launchd, &placed, &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Stop);
+        assert!(failed.why.contains("started outside its agent"), "{}", failed.why);
+        assert!(ran.borrow().is_empty());
+        // And one that runs beside the agent's after the start: not confirmed.
+        let launchd = SlowLaunchd::new(true, 0, true);
+        let beside = Agent {
+            while_stopped: None,
+            ..placed.clone()
+        };
+        let failed = restart(&launchd, &beside, &hands).unwrap_err();
+        assert_eq!(failed.stage, Stage::Confirm);
+        assert!(failed.why.contains("which its agent did not start"), "{}", failed.why);
+        copies.borrow_mut().clear();
+        ends.set(true);
+
+        // A property list that cannot be read is said before anything is stopped.
+        let launchd = SlowLaunchd::new(true, 0, true);
+        let missing = Agent {
+            plist: folder.path().join("no_such.plist"),
+            ..agent(true)
+        };
+        assert_eq!(restart(&launchd, &missing, &hands).unwrap_err().stage, Stage::Swap);
+        assert!(launchd.calls.borrow().is_empty());
+
+        // Taken away: unloaded, waited out, and its property list removed. A second time there
+        // is nothing to take away, which is said and is no failure.
+        let launchd = SlowLaunchd::new(true, 3, true);
+        let within = Duration::from_secs(10);
+        assert!(remove(&launchd, "gui/501", "app", &installed, within, &pause).unwrap());
+        assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+        assert!(!installed.exists());
+        assert!(!remove(&launchd, "gui/501", "app", &installed, within, &pause).unwrap());
+        assert_eq!(pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"), Some(4242));
+    }
 }
