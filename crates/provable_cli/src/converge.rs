@@ -8,7 +8,7 @@
 
 use crate::brought::Fetched;
 use crate::change::{Asked, Follows, State, change, named, published};
-use crate::git::git;
+use crate::git::{git, short};
 use crate::machine::Machine;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -261,7 +261,6 @@ fn name_of(folder: &Path) -> String {
 /// What was found, for a person: a line for each channel all have come to, and for each thing
 /// that is not there, what it is behind, what it says and whose it is to act.
 pub fn said(found: &Converged) -> Vec<String> {
-    let short = |commit: &str| commit.chars().take(12).collect::<String>();
     let mut lines = vec![];
     for newest in &found.channels {
         let behind: Vec<&Between> = found.between.iter().filter(|one| one.newest == *newest).collect();

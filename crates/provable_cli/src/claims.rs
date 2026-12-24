@@ -10,7 +10,7 @@
 //! `provable_judgement`. A span of commits (what a take brings) is read with the claims of
 //! each.
 
-use crate::git::git;
+use crate::git::{git, short};
 use provable_judgement::{AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test};
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
@@ -202,14 +202,7 @@ impl Span {
             .commits
             .iter()
             .filter(|change| !change.claims.is_empty())
-            .map(|change| {
-                format!(
-                    "{} {}: {}",
-                    &change.commit[..change.commit.len().min(12)],
-                    change.claims.said(),
-                    change.subject
-                )
-            })
+            .map(|change| format!("{} {}: {}", short(&change.commit), change.claims.said(), change.subject))
             .collect();
         let unclaimed = self.commits.iter().filter(|change| change.claims.is_empty()).count() + self.more;
         if unclaimed > 0 {

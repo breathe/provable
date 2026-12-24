@@ -25,7 +25,7 @@
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
-use crate::git::{git, is_after};
+use crate::git::{git, is_after, short};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer};
 use provable_records::{DirectoryStore, Name, Schema, Store};
@@ -195,7 +195,7 @@ pub fn differed_said(differed: &[Differed], span: Option<&crate::claims::Span>) 
     let line = |change: &&crate::claims::Change| {
         format!(
             "{} {} ({})",
-            &change.commit[..change.commit.len().min(12)],
+            short(&change.commit),
             change.claims.changes.join(", "),
             change.subject
         )
@@ -615,10 +615,6 @@ pub fn taken_json(input: &str, newest: Option<&str>, stands: &[(PathBuf, Stands)
             })
             .collect::<Vec<_>>(),
     })
-}
-
-fn short(commit: &str) -> String {
-    commit.chars().take(12).collect()
 }
 
 /// One line for where a repository is, for a person.

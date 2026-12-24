@@ -13,7 +13,7 @@
 //! caller names it, and what it says is read as that machine's word.
 
 use crate::brought::{Brought, Fetched};
-use crate::git::{git, is_after};
+use crate::git::{git, is_after, short};
 use provable_records::{DirectoryStore, Name};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -226,10 +226,6 @@ fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> 
         })
         .map(|published| published.remote.as_str())
         .collect()
-}
-
-fn short(commit: &str) -> &str {
-    &commit[..commit.len().min(12)]
 }
 
 fn json(file: &Path) -> Option<serde_json::Value> {

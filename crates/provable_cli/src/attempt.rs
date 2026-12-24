@@ -2,7 +2,7 @@
 //! came of it though both processes ended meanwhile (docs/design.md, The gate). The records
 //! are `provable_steps::attempt`'s.
 
-use crate::admit::{AdmitOptions, Ended as Ending, Step, admit_for};
+use crate::admit::{AdmitOptions, Step};
 use crate::channel::Published;
 use crate::nix::{Land, Nix, Target, Turn};
 use provable_records::{Created, DirectoryStore, Error, Schema};
@@ -27,7 +27,7 @@ pub fn admit(
     let state = &options.state;
     let mut open = None;
     let mut heard = Heard::default();
-    let came = admit_for(
+    let came = crate::admit::admit(
         nix,
         options,
         onto,
@@ -180,24 +180,9 @@ impl Heard {
 
     /// How the attempt ended, by what it heard and what `came` of it. Where one that would
     /// publish did not hear that a ref has the commit, the ref is looked at.
-    fn end(self, came: Result<Ending, String>, flake: &Path, began: &Began) -> Ended {
+    fn end(self, came: Result<Came, String>, flake: &Path, began: &Began) -> Ended {
         let (came, said) = match came {
-            Ok(Ending::Admitted) => (Came::Admitted, "the gate admitted the commit".to_owned()),
-            Ok(Ending::NotPublished) => (
-                Came::NotPublished,
-                "the gate admitted the commit, and its channel was not published or the commit not landed".into(),
-            ),
-            Ok(Ending::Refused) => (Came::Refused, "the gate did not admit the commit".into()),
-            Ok(Ending::Checks) => (
-                Came::ChecksFailed,
-                "a check did not pass, so nothing was built or judged".into(),
-            ),
-            Ok(Ending::Builds) => (
-                Came::BuildsFailed,
-                "the build did not succeed, so nothing was judged".into(),
-            ),
-            Ok(Ending::OffLine) => (Came::OffLine, "the commit could not land, so nothing was run".into()),
-            Ok(Ending::Interrupted) => (Came::Interrupted, "told to stop before the commit was judged".into()),
+            Ok(came) => (came, words(came).to_owned()),
             Err(why) => (Came::Error, why),
         };
         let short = self.short.filter(|_| !matches!(came, Came::Error | Came::Interrupted));
@@ -236,6 +221,23 @@ fn has_branch(flake: &Path, began: &Began) -> Option<Has> {
     Some(seen(began, "the branch", there))
 }
 
+/// What an attempt came to, in words.
+fn words(came: Came) -> &'static str {
+    match came {
+        Came::Admitted => "the gate admitted the commit",
+        Came::NotPublished => {
+            "the gate admitted the commit, and its channel was not published or the commit not landed"
+        }
+        Came::Refused => "the gate did not admit the commit",
+        Came::ChecksFailed => "a check did not pass, so nothing was built or judged",
+        Came::BuildsFailed => "the build did not succeed, so nothing was judged",
+        Came::OffLine => "the commit could not land, so nothing was run",
+        Came::Interrupted => "told to stop before the commit was judged",
+        Came::Error => "it could not go on",
+        Came::CutShort => "cut short before it said how it ended",
+    }
+}
+
 fn seen(began: &Began, what: &str, asked: Result<bool, String>) -> Has {
     match asked {
         Ok(true) => Has::Yes,
@@ -253,7 +255,7 @@ fn seen(began: &Began, what: &str, asked: Result<bool, String>) -> Has {
 /// How an attempt that was cut short ended, by what its channel and its branch have now.
 fn cut_short(flake: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
     let (channel, branch) = (has_channel(flake, began), has_branch(flake, began));
-    let mut said = "cut short before it said how it ended".to_owned();
+    let mut said = words(Came::CutShort).to_owned();
     for (what, has) in [("the channel", channel), ("the branch", branch)] {
         said.push_str(&match has {
             Some(Has::Yes) => format!("; {what} has the commit"),

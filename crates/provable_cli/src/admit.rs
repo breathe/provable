@@ -16,6 +16,7 @@ use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
 use crate::schedule::Task;
 use crate::subject::Of;
+use provable_steps::attempt::Came;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -49,25 +50,6 @@ pub enum Step<'a> {
     Checked(&'a Report),
     Built(&'a BuildReport),
     Gated(&'a GateReport),
-}
-
-/// Where the run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ended {
-    /// The commit is to land and is off the line of its channel or its branch: nothing ran.
-    OffLine,
-    /// A check did not pass; nothing was built or judged.
-    Checks,
-    /// It was told to stop, while checks ran or the gate waited: nothing was published.
-    Interrupted,
-    /// An entry was not built and read back, or its lock was refused; nothing was judged.
-    Builds,
-    /// The gate judged the commit and did not admit it.
-    Refused,
-    /// The gate admitted the commit, and its channel could not be published or the commit
-    /// could not be landed: nothing is wrong with the commit.
-    NotPublished,
-    Admitted,
 }
 
 /// What a target requires of one system's checks.
@@ -156,24 +138,20 @@ fn red_first_wanted(report: &GateReport, system: &str) -> bool {
     red_wanted(report) || !report.admission.admitted && here.peek().is_some() && here.all(|r| r.met)
 }
 
-pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
-    admit_for(nix, options, None, &mut |_, _, _| Ok(None), said)
-}
-
 /// Called once what is to be admitted is known, and before anything is done for it: the
 /// target, the branch it lands on and the commit. The turn its pushes are made in, when the
 /// caller has one; an error ends it there.
 pub type Begin<'a> = dyn FnMut(&Target, Option<&crate::nix::Land>, &str) -> Result<Option<Turn>, String> + 'a;
 
-/// `admit`, for a caller that says when it begins, and may push the admitted commit to `onto`
-/// itself (`gate::Caller`).
-pub fn admit_for(
+/// Admit, for a caller that says when it begins, and may push the admitted commit to `onto`
+/// itself (`gate::Caller`): what it came to.
+pub fn admit(
     nix: &dyn Nix,
     options: &AdmitOptions,
     onto: Option<&crate::nix::Land>,
     begin: &mut Begin,
     said: &mut dyn FnMut(Step),
-) -> Result<Ended, String> {
+) -> Result<Came, String> {
     // The commit `HEAD` names now, taken once: the checks, the builds and the judgement are
     // all of it, whatever the checkout does meanwhile, edits not committed included
     // (docs/design.md, A run's subject).
@@ -221,7 +199,7 @@ pub fn admit_for(
         let ends = onto.is_some();
         said(Step::OffLine { off: &off, ends });
         if ends {
-            return Ok(Ended::OffLine);
+            return Ok(Came::OffLine);
         }
     }
 
@@ -351,21 +329,21 @@ pub fn admit_for(
             })),
         }
     };
-    let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
+    let (mut checked, mut built, mut error): (Option<Came>, Option<Came>, Option<String>) = (None, None, None);
     crate::schedule::run(&tasks, options.jobs, &act, &mut |_, done| {
         match done {
             Done::Checked(Ok(report)) => {
                 said(Step::Checked(&report));
                 if report.interrupted {
-                    checked = Some(Ended::Interrupted);
+                    checked = Some(Came::Interrupted);
                 } else if !report.all_passed() {
-                    checked = Some(Ended::Checks);
+                    checked = Some(Came::ChecksFailed);
                 }
             }
             Done::Built(Ok(report)) => {
                 said(Step::Built(&report));
                 if !report.report.all_passed() || matches!(report.lock, LockOutcome::Conflict(_)) {
-                    built = Some(Ended::Builds);
+                    built = Some(Came::BuildsFailed);
                 }
             }
             Done::Then(Ok(())) => {}
@@ -380,7 +358,7 @@ pub fn admit_for(
         // The gate says so when it was stopped as it waited.
         if options.interrupted.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("provable admit: {why}");
-            return Ok(Ended::Interrupted);
+            return Ok(Came::Interrupted);
         }
         return Err(why);
     }
@@ -392,9 +370,9 @@ pub fn admit_for(
     said(Step::Gated(&report));
     let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
     Ok(match (report.admission.admitted, published) {
-        (true, true) => Ended::Admitted,
-        (true, false) => Ended::NotPublished,
-        (false, _) => Ended::Refused,
+        (true, true) => Came::Admitted,
+        (true, false) => Came::NotPublished,
+        (false, _) => Came::Refused,
     })
 }
 

@@ -4,6 +4,7 @@ use crate::nix::{Nix, NixCli, ShellRef, Spec};
 use crate::run::{RunOptions, prepare_run, shell_env, stale_shell, start};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
+use provable_steps::attempt::Came;
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -1212,7 +1213,7 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
 /// admitted, by its commit's id either, and one Git let go is an error, not another source.
 #[test]
 fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one_a_proof() {
-    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     use crate::subject::Of;
     use provable_steps::runs::{Asked, Kind};
     let repo = tempfile::tempdir().unwrap();
@@ -1333,7 +1334,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     git(&["commit", "-q", "-m", "two"]);
     let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
     let earlier = earlier.unwrap();
-    assert_eq!(ended, Ended::Admitted);
+    assert_eq!(ended, Came::Admitted);
     assert_eq!((&earlier.run, earlier.whole()), (&staged.run, true), "{earlier:?}");
     assert_eq!(earlier.subject.tree, git(&["rev-parse", "HEAD^{tree}"]));
     let said = earlier.said("main");
@@ -1345,7 +1346,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     // that check has another key in the commit, and ran again for it.
     let (ended, earlier) = gate("stamped", Of::Rev("HEAD".into())).unwrap();
     let earlier = earlier.unwrap();
-    assert_eq!(ended, Ended::Admitted);
+    assert_eq!(ended, Came::Admitted);
     assert_eq!((earlier.passed, earlier.required), (2, 3), "{earlier:?}");
     assert_eq!(earlier.other_key, ["stamped"]);
     let said = earlier.said("stamped");
@@ -1362,7 +1363,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     git(&["commit", "-q", "-m", "three"]);
     let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
     let earlier = earlier.unwrap();
-    assert_eq!(ended, Ended::Admitted);
+    assert_eq!(ended, Came::Admitted);
     assert_eq!((&earlier.run, earlier.passed, earlier.required), (&part.run, 1, 2));
     assert!(
         !earlier.whole() && earlier.said("main").contains("not proven"),
@@ -1373,7 +1374,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     write("notes.md", "two\n");
     git(&["commit", "-q", "-a", "-m", "four"]);
     let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
-    assert_eq!((ended, earlier), (Ended::Admitted, None));
+    assert_eq!((ended, earlier), (Came::Admitted, None));
 
     // The gate alone, told a branch: it judges, and records, the commit the branch names.
     let judged = crate::gate::gate(
@@ -4385,7 +4386,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
 /// succeed ends it, and a working tree that is not a commit is refused before any.
 #[test]
 fn admit_checks_builds_and_gates_in_one_step() {
-    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -4434,24 +4435,24 @@ fn admit_checks_builds_and_gates_in_one_step() {
     };
 
     // The required check fails: nothing is built or judged.
-    assert_eq!(run(), (Ok(Ended::Checks), vec!["checked 1".to_owned()]));
+    assert_eq!(run(), (Ok(Came::ChecksFailed), vec!["checked 1".to_owned()]));
     assert!(nix.built.borrow().is_empty());
 
     // It passes: built, pushed, admitted.
     *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &pass, &src)];
     let (ended, steps) = run();
-    assert_eq!(ended, Ok(Ended::Admitted));
+    assert_eq!(ended, Ok(Came::Admitted));
     assert_eq!(steps, ["checked 1", "built 1", "gated true"]);
     assert_eq!(*nix.pushed.borrow(), ["/nix/store/app"]);
     // Again: the same answer, from what is there.
-    assert_eq!(run().0, Ok(Ended::Admitted));
+    assert_eq!(run().0, Ok(Came::Admitted));
     assert_eq!(nix.pushed.borrow().len(), 1);
 
     // Changes that are not committed are no part of it: `HEAD` is what is admitted, from the
     // same evidence, with nothing built or pushed again (docs/design.md, A run's subject).
     nix.dirty.set(true);
     let (ended, steps) = run();
-    assert_eq!(ended, Ok(Ended::Admitted));
+    assert_eq!(ended, Ok(Came::Admitted));
     assert_eq!(steps, ["checked 1", "built 1", "gated true"]);
     assert_eq!(nix.pushed.borrow().len(), 1);
     nix.dirty.set(false);
@@ -4485,7 +4486,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
             Step::OffLine { .. } => "off its line",
         })
     });
-    assert_eq!(ended, Ok(Ended::Checks));
+    assert_eq!(ended, Ok(Came::ChecksFailed));
     steps.sort();
     assert_eq!(steps, ["built", "checked"]);
     *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &pass, &src)];
@@ -4498,7 +4499,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
             Step::OffLine { .. } => "off its line",
         })
     });
-    assert_eq!(ended, Ok(Ended::Admitted));
+    assert_eq!(ended, Ok(Came::Admitted));
     assert_eq!(steps.last(), Some(&"gated"));
     assert_eq!(steps.len(), 3);
 }
@@ -7081,7 +7082,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
 /// no pass does, or when the target's channel offers them.
 #[test]
 fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
-    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -7166,7 +7167,10 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
         });
         // What the channel is published to is another test's subject.
         assert!(
-            !matches!(ended, Err(_) | Ok(Ended::Checks | Ended::Interrupted | Ended::Refused)),
+            !matches!(
+                ended,
+                Err(_) | Ok(Came::ChecksFailed | Came::Interrupted | Came::Refused)
+            ),
             "{ended:?}"
         );
         assert_eq!(admitted, Some(true));
@@ -10442,6 +10446,15 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
     assert_eq!(cause.code, "exclusive_refused");
 }
 
+/// `crate::admit::admit`, for a caller that keeps no attempt and lands where the target says.
+fn admit(
+    nix: &dyn Nix,
+    options: &crate::admit::AdmitOptions,
+    said: &mut dyn FnMut(crate::admit::Step),
+) -> Result<Came, String> {
+    crate::admit::admit(nix, options, None, &mut |_, _, _| Ok(None), said)
+}
+
 /// A git repository with one empty commit for each of `subjects` on its branch, and the
 /// commits' ids, in order.
 fn commits(repo: &Path, subjects: &[&str]) -> Vec<String> {
@@ -11394,7 +11407,7 @@ fn a_take_that_is_tried_again_wants_a_person_only_the_second_time() {
 /// is warned of and judged; an older one, and a remote that cannot be asked, are not refused.
 #[test]
 fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
-    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     use crate::nix::{Land, Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -11499,26 +11512,26 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     let judged = vec!["built", "gated"];
 
     land(Some("origin"));
-    assert_eq!(run(&landed), (Ended::Admitted, judged.clone(), vec![]));
+    assert_eq!(run(&landed), (Came::Admitted, judged.clone(), vec![]));
     // Off both lines, which name one commit: that one is to be merged, and nothing ran.
-    assert_eq!(run(&aside), (Ended::OffLine, vec!["ends"], vec![landed.clone()]));
+    assert_eq!(run(&aside), (Came::OffLine, vec!["ends"], vec![landed.clone()]));
     // Landing nowhere, the same commit is judged, with a warning.
     land(None);
     let (ended, steps, merge) = run(&aside);
     assert_eq!(steps, ["warned", "built", "gated"]);
-    assert_eq!((ended, merge), (Ended::Admitted, vec![landed.clone()]));
+    assert_eq!((ended, merge), (Came::Admitted, vec![landed.clone()]));
     // Merged, as was said: it lands.
     land(Some("origin"));
-    assert_eq!(run(&merged), (Ended::Admitted, judged.clone(), vec![]));
+    assert_eq!(run(&merged), (Came::Admitted, judged.clone(), vec![]));
     // The branch goes on without its channel: off the branch's line alone.
     git(&["push", "-q", "origin", &format!("{pushed}:refs/heads/main")]);
-    assert_eq!(run(&beside), (Ended::OffLine, vec!["ends"], vec![pushed.clone()]));
+    assert_eq!(run(&beside), (Came::OffLine, vec!["ends"], vec![pushed.clone()]));
     // An older commit is on the line, and is judged.
     assert_eq!(run(&landed).1, judged);
     // A branch that cannot be asked about refuses nothing at the start: the landing says it.
     land(Some("nowhere"));
     let (ended, steps, _) = run(&beside);
-    assert_eq!((ended, steps), (Ended::NotPublished, judged));
+    assert_eq!((ended, steps), (Came::NotPublished, judged));
 }
 
 /// The end of a long output is what is read of it, so the last line names what fell short:
@@ -30308,7 +30321,7 @@ fn a_metrics_claim_is_judged_by_the_readings_on_either_side() {
 /// what the fix added is unobserved, and says how the test could show red.
 #[test]
 fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
-    use crate::admit::{AdmitOptions, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     use crate::claims::{Bearing, Judgement};
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
@@ -30401,7 +30414,7 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
             }
         })
         .unwrap();
-        assert_eq!(ended, crate::admit::Ended::Admitted, "{message}");
+        assert_eq!(ended, Came::Admitted, "{message}");
         judged
     };
     let fix = |judged: Option<Judgement>| {
@@ -30573,7 +30586,7 @@ fn a_splice_is_the_parents_code_and_the_commits_tests() {
 /// commit's test module in it. Red, then green.
 #[test]
 fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code() {
-    use crate::admit::{AdmitOptions, Step, admit};
+    use crate::admit::{AdmitOptions, Step};
     use crate::claims::{Bearing, Judgement};
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../../nix")
@@ -30672,7 +30685,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
             }
         })
         .unwrap();
-        assert_eq!(ended, crate::admit::Ended::Admitted, "{message}");
+        assert_eq!(ended, Came::Admitted, "{message}");
         judged
     };
     assert!(admitted("Start").is_none());
@@ -30716,7 +30729,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         }
     })
     .unwrap();
-    assert_eq!(ended, crate::admit::Ended::Refused);
+    assert_eq!(ended, Came::Refused);
     let requirements = judged.unwrap();
     let claims = requirements.iter().find(|r| r.kind == "claims").unwrap();
     assert!(!claims.met, "{claims:?}");
@@ -30772,7 +30785,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
     })
     .unwrap();
     // Refused for the other system's part alone.
-    assert_eq!(ended, crate::admit::Ended::Refused);
+    assert_eq!(ended, Came::Refused);
     assert!(
         !unmet.is_empty() && unmet.iter().all(|(kind, on)| *kind == "check" && on == other),
         "{unmet:?}"

@@ -15,6 +15,11 @@ pub fn command() -> Command {
     command
 }
 
+/// The start of a commit's id, as it is shown.
+pub fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
+}
+
 /// What Git prints when it does `arguments` in `repository`, without the space around it; the
 /// error is what it said.
 pub fn git(repository: &Path, arguments: &[&str]) -> Result<String, String> {

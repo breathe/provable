@@ -1031,7 +1031,7 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
         }
         let admitted = crate::sample::millis(&target.at).unwrap_or(now);
         let long = now - admitted > BEHIND_SECONDS * 1000;
-        let short = &target.commit[..target.commit.len().min(12)];
+        let short = crate::git::short(&target.commit);
         let mut why = vec![];
         if !target.behind.is_empty() && long {
             why.push(format!(
@@ -1226,7 +1226,7 @@ pub fn said(status: &Status) -> Vec<String> {
                 lines.push(format!(
                     "  {} {}: {} waits ({}, {} attempts{}){}",
                     target.target,
-                    &target.commit[..target.commit.len().min(12)],
+                    crate::git::short(&target.commit),
                     waiting.deployment,
                     waiting.outcome.as_deref().unwrap_or("not tried"),
                     waiting.attempts,
