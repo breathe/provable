@@ -82,7 +82,7 @@ A field that is not known is left out or null, as its type says. A name that end
 | `provable.costs` | `provable show costs --json` | `Costs` in [costs.rs](../crates/provable_observation/src/costs.rs) |
 | `provable.check_costs` | `provable show costs CHECK --json` | `CheckCosts` in [costs.rs](../crates/provable_observation/src/costs.rs) |
 | `provable.keys` | `provable show keys --json` | `Keys` in [keys.rs](../crates/provable_observation/src/keys.rs) |
-| `provable.signal` | `provable show signal --json` | `json` in [signal.rs](../crates/provable_cli/src/signal.rs) |
+| `provable.signal` | `provable show signal --json` | `json` in [signal.rs](../crates/provable_observation/src/signal.rs) |
 | `provable.evidence` | `provable show evidence --json` | `Chain` in [evidence.rs](../crates/provable_cli/src/evidence.rs) |
 | `provable.attempt_shown` | `provable show attempt --json` | `Shown` in [attempt.rs](../crates/provable_cli/src/attempt.rs) |
 

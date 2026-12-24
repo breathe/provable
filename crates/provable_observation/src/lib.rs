@@ -11,6 +11,7 @@
 //! - `observer`: what the processes of a run's steps did, from an observer that is proven
 //!   before it is believed.
 //! - `reads`: what a check read of its inputs, kept to predict when a changed file was not read.
+//! - `signal`: when runs signal failure and where their time goes, read from recorded runs.
 
 pub mod audit;
 pub mod costs;
@@ -21,3 +22,4 @@ pub mod marks;
 pub mod measured;
 pub mod observer;
 pub mod reads;
+pub mod signal;

@@ -967,7 +967,9 @@ fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
             let (_, state) = place(&mut given)?;
             let request = ShowAsked::Signal {
                 state,
-                runs: given.above_zero("--runs")?.unwrap_or(crate::signal::RUNS),
+                runs: given
+                    .above_zero("--runs")?
+                    .unwrap_or(provable_observation::signal::RUNS),
                 json: given.flag("--json"),
             };
             given.nothing_more()?;

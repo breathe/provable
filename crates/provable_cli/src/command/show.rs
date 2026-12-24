@@ -53,9 +53,9 @@ pub fn command(asked: ShowAsked) -> ExitCode {
 }
 
 fn show_signal(state: &Path, runs: usize, json: bool) -> Done {
-    let (signals, unread) = provable_cli::signal::runs(state, runs)?;
-    let report = provable_cli::signal::json(state, &signals, &unread);
-    say(json, &report, || vec![provable_cli::signal::said(&report)]);
+    let (signals, unread) = provable_observation::signal::runs(state, runs)?;
+    let report = provable_observation::signal::json(state, &signals, &unread);
+    say(json, &report, || vec![provable_observation::signal::said(&report)]);
     Ok(ExitCode::SUCCESS)
 }
 

@@ -2533,7 +2533,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         admit answer ask asked attempt authorities brought build change channel check claims collect
         converge crates deploy due evidence gate git given help hint hold holds hook inline_tests inputs
         landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
-        sample schedule shared shell signal status step subject take tree turn
+        sample schedule shared shell status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
         .lines()
@@ -2630,6 +2630,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_observation/src/reads.rs",
             include_str!("../../provable_observation/src/reads.rs"),
+        ),
+        (
+            "crates/provable_observation/src/signal.rs",
+            include_str!("../../provable_observation/src/signal.rs"),
         ),
         (
             "crates/provable_steps/src/attempt.rs",
@@ -2897,7 +2901,7 @@ fn a_commands_help_describes_every_option_of_its_usage() {
     for (command, runs) in [
         ("show costs", provable_observation::costs::RUNS),
         ("show keys", provable_observation::keys::RUNS),
-        ("show signal", crate::signal::RUNS),
+        ("show signal", provable_observation::signal::RUNS),
     ] {
         let help = crate::help::asked(&typed(&format!("{command} --help")), usage).unwrap();
         assert!(
@@ -3412,7 +3416,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     };
     assert_eq!(phases(record), ["ask_cache", "fetch", "command", "push", "read_back"]);
     assert_eq!(phases(&first.report.outcomes[1].record), ["ask_cache", "read_back"]);
-    let (signals, _) = crate::signal::runs(state.path(), 1).unwrap();
+    let (signals, _) = provable_observation::signal::runs(state.path(), 1).unwrap();
     assert_eq!(
         (signals[0].run.as_str(), signals[0].command.as_str()),
         (first.report.run.as_str(), "build")
