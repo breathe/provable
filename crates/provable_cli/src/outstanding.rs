@@ -176,7 +176,7 @@ fn asked(place: &Place, target: &str, request: &Standing, system: &str, name: &s
         });
     }
     // An answer from before the request was made anew is to the one before it.
-    let after = |at: &str| crate::sample::millis(at).is_some_and(|at| at / 1000 >= request.made);
+    let after = |at: &str| provable_steps::millis(at).is_some_and(|at| at / 1000 >= request.made);
     Ok(match answers.last().filter(|answer| after(&answer.at)) {
         Some(answer) => {
             let unmet = answer

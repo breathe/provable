@@ -17,7 +17,7 @@ use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The kinds of change a claim may name, each one provable can test.
 pub const KINDS: &[&str] = &["fix", "feature", "refactor", "performance", "dependency", "declaration"];
@@ -455,12 +455,17 @@ pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Ve
 /// content.
 fn admission(state: &Path, target: &str, commit: &str) -> Option<(String, serde_json::Value)> {
     let folder = state.join("admissions").join(target).join(commit);
-    files::within(&folder).iter().rev().find_map(|file| {
-        let record: serde_json::Value = files::json(file)?;
-        (record["admitted"] == true).then(|| {
-            let name = file.strip_prefix(state).unwrap_or(file).display().to_string();
-            (name, record)
-        })
+    let (file, record) = newest_admitted(&folder)?;
+    let name = file.strip_prefix(state).unwrap_or(&file).display().to_string();
+    Some((name, record))
+}
+
+/// Of the admissions of one commit in `folder`, the newest that admitted it: its file and
+/// what it says.
+pub(crate) fn newest_admitted(folder: &Path) -> Option<(PathBuf, serde_json::Value)> {
+    files::within(folder).into_iter().rev().find_map(|file| {
+        let record: serde_json::Value = files::json(&file)?;
+        (record["admitted"] == true).then_some((file, record))
     })
 }
 

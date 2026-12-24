@@ -14,7 +14,7 @@
 //! may ask is whoever may reach its socket; asking authorizes nothing.
 
 use provable_records::{DirectoryStore, Name, Schema, files};
-use provable_trust::algorithms::COSIGN;
+use provable_trust::algorithms::{COSIGN, cosign_key};
 use provable_trust::base64::base64;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -49,11 +49,7 @@ impl Config {
 
     /// The pinned keys, as their base64.
     fn pinned(&self) -> Vec<&str> {
-        self.approved_by
-            .iter()
-            .filter_map(|line| line.strip_prefix(&format!("{COSIGN} ")))
-            .map(str::trim)
-            .collect()
+        self.approved_by.iter().filter_map(|line| cosign_key(line)).collect()
     }
 }
 
@@ -568,8 +564,6 @@ fn execute(state: &Path, request: &Request, by: &str) -> Ran {
         },
         Err(error) => (None, Some(format!("{}: {error}", log.display()))),
     };
-    let text = fs::read_to_string(&log).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
     Ran {
         request: request.clone(),
         authorized_by: by.to_owned(),
@@ -578,10 +572,7 @@ fn execute(state: &Path, request: &Request, by: &str) -> Ran {
         exit_code,
         error,
         log: log.display().to_string(),
-        tail: lines[lines.len().saturating_sub(20)..]
-            .iter()
-            .map(|l| (*l).to_owned())
-            .collect(),
+        tail: crate::said::tail(&log, 20),
     }
 }
 

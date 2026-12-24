@@ -1263,10 +1263,10 @@ impl<'a> Steps<'a> {
         let Some(process) = record.processes.first() else {
             return;
         };
-        let started = crate::sample::millis(&process.started);
+        let started = provable_steps::millis(&process.started);
         let seen = observing.as_ref().map_err(String::clone).and_then(|observer| {
             let started = started.ok_or("the step does not say when its command started")?;
-            let ended = process.ended.as_deref().and_then(crate::sample::millis);
+            let ended = process.ended.as_deref().and_then(provable_steps::millis);
             let named = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
             let own = [
                 scratch_folder(self.run, &spec.name),

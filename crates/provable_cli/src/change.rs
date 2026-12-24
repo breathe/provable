@@ -13,6 +13,7 @@
 //! caller names it, and what it says is read as that machine's word.
 
 use crate::brought::{Brought, Fetched};
+use crate::detached::escaped;
 use crate::git::{git, is_after, short};
 use crate::take::{Differed, differed_said};
 use provable_records::{DirectoryStore, Name, files};
@@ -1132,13 +1133,6 @@ pub fn recent(repository: &Path, count: usize) -> Vec<String> {
     .lines()
     .map(str::to_owned)
     .collect()
-}
-
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A page that shows `changes`, one to a row, and each stage in a column: whether it is

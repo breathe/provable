@@ -393,5 +393,30 @@ pub fn timestamp(time: std::time::SystemTime) -> String {
     )
 }
 
+/// Milliseconds since 1970 of a timestamp as provable writes them
+/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`); none for anything else.
+pub fn millis(at: &str) -> Option<i64> {
+    let b = at.as_bytes();
+    if b.len() != 24 || b[4] != b'-' || b[10] != b'T' || b[19] != b'.' || b[23] != b'Z' {
+        return None;
+    }
+    let n = |from: usize, to: usize| at.get(from..to)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let (hh, mm, ss, ms) = (n(11, 13)?, n(14, 16)?, n(17, 19)?, n(20, 23)?);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + ms)
+}
+
+/// The timestamp of a time in milliseconds since 1970: what [`millis`] reads back.
+pub fn timestamp_of(millis: i64) -> String {
+    timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis.max(0) as u64))
+}
+
 #[cfg(test)]
 mod tests;

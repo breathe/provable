@@ -23,7 +23,7 @@ use crate::said::cut;
 use provable_judgement::short;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
-use provable_trust::algorithms::COSIGN;
+use provable_trust::algorithms::{COSIGN, cosign_key};
 use provable_trust::base64::base64;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -256,13 +256,9 @@ fn pinned(wanted: &Deployment) -> Result<Vec<&str>, String> {
         .approved_by
         .iter()
         .map(|line| {
-            let mut words = line.split_whitespace();
-            match (words.next(), words.next()) {
-                (Some(algorithm), Some(key)) if algorithm == COSIGN => Ok(key),
-                _ => Err(format!(
-                    "the deployment's approvedBy pins {line:?}, which is not an {COSIGN} key (`{COSIGN} <base64>`)"
-                )),
-            }
+            cosign_key(line).ok_or_else(|| {
+                format!("the deployment's approvedBy pins {line:?}, which is not an {COSIGN} key (`{COSIGN} <base64>`)")
+            })
         })
         .collect()
 }

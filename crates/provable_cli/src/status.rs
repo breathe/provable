@@ -16,6 +16,7 @@
 use crate::stderr::Wrote;
 use provable_records::files;
 use provable_steps::runs::{self, Unread};
+use provable_steps::timestamp_of;
 use provable_steps::{State, StepRecord};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -469,7 +470,7 @@ pub fn status_of(
     }
     Status {
         schema: SCHEMA,
-        at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
+        at: timestamp_of(now),
         level,
         reasons,
         notices,
@@ -853,19 +854,17 @@ fn targets(state: &Path) -> Vec<Target> {
                 .collect();
             commits.sort_by_key(|commit| std::cmp::Reverse(commit.0));
             commits.iter().take(20).find_map(|(_, folder)| {
-                files::within(folder).iter().rev().find_map(|file| {
-                    let record: serde_json::Value = files::json(file)?;
-                    (record["admitted"] == true).then(|| Target {
-                        target: name.clone(),
-                        level: Level::Ok,
-                        commit: record["commit"].as_str().unwrap_or_default().to_owned(),
-                        at: record["at"].as_str().unwrap_or_default().to_owned(),
-                        deployed_by: vec![],
-                        waiting: vec![],
-                        behind: vec![],
-                        refused_by: vec![],
-                        why: None,
-                    })
+                let (_, record) = crate::claims::newest_admitted(folder)?;
+                Some(Target {
+                    target: name.clone(),
+                    level: Level::Ok,
+                    commit: record["commit"].as_str().unwrap_or_default().to_owned(),
+                    at: record["at"].as_str().unwrap_or_default().to_owned(),
+                    deployed_by: vec![],
+                    waiting: vec![],
+                    behind: vec![],
+                    refused_by: vec![],
+                    why: None,
                 })
             })
         })
@@ -907,11 +906,7 @@ pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
                 .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|at| at.as_millis() as i64);
             Some(Deploying {
-                wanted: wanted_at.map(|at| {
-                    provable_steps::timestamp(
-                        std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64),
-                    )
-                }),
+                wanted: wanted_at.map(timestamp_of),
                 wanted_at,
                 repository: wanted
                     .repository
@@ -996,7 +991,7 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
                 target.behind.push(deployment.name.clone());
             }
         }
-        let admitted = crate::sample::millis(&target.at).unwrap_or(now);
+        let admitted = provable_steps::millis(&target.at).unwrap_or(now);
         let long = now - admitted > BEHIND_SECONDS * 1000;
         let short = crate::git::short(&target.commit);
         let mut why = vec![];
@@ -1072,17 +1067,13 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord
     // by nothing but its newest outcome.
     if on["named"] == true {
         let name = step.split('.').next().unwrap_or(step);
-        last_passed = crate::due::last_ran(state, name).map(|at| {
-            provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64))
-        });
+        last_passed = crate::due::last_ran(state, name).map(timestamp_of);
     }
     if let Some(every) = every {
         // A check of a family is scheduled by its family's name.
         let name = step.split('.').next().unwrap_or(step);
         let passed = crate::due::last_ran(state, name);
-        last_passed = passed.map(|at| {
-            provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64))
-        });
+        last_passed = passed.map(timestamp_of);
         due_in_seconds = passed.map(|at| (at + every as i64 * 1000 - now) / 1000);
         // Not measured for more than one interval past when it was due: it wants a look,
         // whatever its newest run said (each "not now" is right, and together they say

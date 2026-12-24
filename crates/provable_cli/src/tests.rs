@@ -26593,8 +26593,8 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
     let window = |name: &str| {
         let process = &record(name).processes[0];
         (
-            crate::sample::millis(&process.started).unwrap(),
-            crate::sample::millis(process.ended.as_deref().unwrap()).unwrap(),
+            provable_steps::millis(&process.started).unwrap(),
+            provable_steps::millis(process.ended.as_deref().unwrap()).unwrap(),
         )
     };
     let overlap = |a: &str, b: &str| {
@@ -26977,8 +26977,8 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let window = |report: &crate::check::Report| {
         let process = &report.outcomes[0].record.processes[0];
         (
-            crate::sample::millis(&process.started).unwrap(),
-            crate::sample::millis(process.ended.as_deref().unwrap()).unwrap(),
+            provable_steps::millis(&process.started).unwrap(),
+            provable_steps::millis(process.ended.as_deref().unwrap()).unwrap(),
         )
     };
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

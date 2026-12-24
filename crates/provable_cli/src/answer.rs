@@ -21,6 +21,7 @@
 //! it last refused one (`<name>.refused`).
 
 use crate::git::Checkout;
+use crate::nix::asked;
 use crate::schedule::Wait;
 use crate::turn;
 use provable_records::files;
@@ -189,19 +190,6 @@ fn ended(command: &mut Command) -> i32 {
     }
 }
 
-fn nix(arguments: &[&str]) -> Result<String, String> {
-    let output = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes"])
-        .args(arguments)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("nix: {error}"))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
-        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
-    }
-}
-
 /// The provable that checks and judges the commit at `flake`. A repository may be checked by
 /// a provable it builds itself (`provable.checkedBy`, a build entry's name): the one just
 /// built, at this commit. That is so for provable's own repository, where the gate that
@@ -210,12 +198,12 @@ fn nix(arguments: &[&str]) -> Result<String, String> {
 /// passes. Any other is checked by the provable this machine has.
 fn checked_by(flake: &Path, else_by: &Path) -> Result<PathBuf, String> {
     let flake = flake.display();
-    let entry = match nix(&["eval", "--raw", &format!("{flake}#provable.checkedBy")]) {
+    let entry = match asked(&["eval", "--raw", &format!("{flake}#provable.checkedBy")]) {
         Ok(entry) if !entry.is_empty() => entry,
         _ => return Ok(else_by.to_owned()),
     };
-    let system = nix(&["eval", "--impure", "--raw", "--expr", "builtins.currentSystem"])?;
-    let built = nix(&[
+    let system = asked(&["eval", "--impure", "--raw", "--expr", "builtins.currentSystem"])?;
+    let built = asked(&[
         "build",
         "--no-link",
         "--print-out-paths",

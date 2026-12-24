@@ -1172,6 +1172,11 @@ fn nix() -> Command {
     nix_with(None)
 }
 
+/// What `nix` prints for `arguments`, without the line's end.
+pub(crate) fn asked(arguments: &[&str]) -> Result<String, String> {
+    Ok(run(nix().args(arguments))?.trim().to_owned())
+}
+
 /// `nix`, with one authority's credentials and no others.
 fn nix_with(acquired: Option<&Acquired>) -> Command {
     let mut command = Command::new("nix");

@@ -14,13 +14,13 @@
 //! Of one check it says instead what each run cost, from the run's measurements
 //! ([`crate::measured`]).
 
+use crate::events;
 use provable_steps::State;
 use provable_steps::measurement::Measurement;
 use provable_steps::output::{Observed, Said, Usage};
 use provable_steps::runs::{self, Run, Unread};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 /// How many of the newest runs are read when none is said.
@@ -152,7 +152,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 unread.or_count(&run.folder, record.seen()).and_then(Said::seen),
             );
             let mut suite = Sum::default();
-            for (name, seconds) in tests_of(&fs::read_to_string(run.events(check)).unwrap_or_default()) {
+            for (name, seconds) in tests_of(&events::read(&run.events(check)).unwrap_or_default()) {
                 suite.add(seconds);
                 tests.entry((check.to_owned(), name)).or_default().add(seconds);
             }
@@ -248,11 +248,11 @@ impl Sums {
 }
 
 /// Each test that a step's `events` say ended, and how long it took.
-fn tests_of(events: &str) -> impl Iterator<Item = (String, f64)> {
-    events.lines().filter_map(|line| {
-        let event = &serde_json::from_str::<serde_json::Value>(line).ok()?["event"];
-        let seconds = event["seconds"].as_f64()?;
-        (event["kind"] == "test").then_some((event["name"].as_str()?.to_owned(), seconds))
+fn tests_of(events: &[events::Entry]) -> impl Iterator<Item = (String, f64)> {
+    let tests = events.iter().filter(|entry| entry.kind() == Some("test"));
+    tests.filter_map(|entry| {
+        let event = entry.event.as_ref()?;
+        Some((event["name"].as_str()?.to_owned(), event["seconds"].as_f64()?))
     })
 }
 
