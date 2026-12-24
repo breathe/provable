@@ -3,7 +3,8 @@
 
 use provable_cli::admit::{AdmitOptions, Step};
 use provable_cli::asked::{
-    CollectedCache, DeployRequest, Request, RootAsked, RootRemote, ServiceAsked, ServiceRequest, USAGE, told_to_look,
+    ChangeAsked, CollectedCache, DeployRequest, GateTurn, Request, RootAsked, RootRemote, ServiceAsked, ServiceRequest,
+    USAGE, told_to_look,
 };
 use provable_cli::build::{LockOutcome, build};
 use provable_cli::channel::Published;
@@ -13,17 +14,62 @@ use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::run::{SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update};
+use provable_observation::observer::Asked as Observer;
 use provable_steps::attempt::Came;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// The exit status of `provable prove` when nothing failed but a check said it could not
 /// observe now (`notNow`): sysexits' "try again later".
 const NOT_NOW: u8 = 75;
 
-fn fail(command: &str, why: impl std::fmt::Display) -> ExitCode {
-    eprintln!("provable {command}: {why}");
-    ExitCode::from(2)
+/// How a command ended: its exit status, or why it could not be done.
+type Done = Result<ExitCode, String>;
+
+/// The exit status of `done`. Why it could not be done is said, as `command`.
+fn ended(command: &str, done: Done) -> ExitCode {
+    done.unwrap_or_else(|why| {
+        eprintln!("provable {command}: {why}");
+        ExitCode::from(2)
+    })
+}
+
+/// 0 when all is `well`, and 1 when not.
+fn zero_if(well: bool) -> ExitCode {
+    ExitCode::from(u8::from(!well))
+}
+
+/// How a program that was started ended, as a shell reports it: a signal has no exit code,
+/// and is 128 and its number.
+fn status_of(status: std::process::ExitStatus) -> ExitCode {
+    use std::os::unix::process::ExitStatusExt;
+    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Print `found` as one JSON document, or as the lines `said` makes of it. A reader that has
+/// read enough (`| head`) closes the pipe: that ends the saying, and is no failure.
+fn say(json: bool, found: &impl serde::Serialize, said: impl FnOnce() -> Vec<String>) {
+    let lines = match json {
+        true => vec![serde_json::to_string_pretty(found).expect("plain data")],
+        false => said(),
+    };
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        if std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes()).is_err() {
+            break;
+        }
+    }
+}
+
+/// From here an interrupt raises this flag, which stops the running check's processes and
+/// ends the run with records, rather than ending provable where it stands.
+fn interrupts() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
+    provable_supervise::interrupt_flag().map_err(|error| format!("interrupts cannot be caught: {error}"))
+}
+
+fn this_program() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|error| format!("provable's own path: {error}"))
 }
 
 /// Whether only what needs attention is said: what did not pass, what is not met, and the
@@ -86,9 +132,7 @@ fn authority_with(name: &str, routes: Option<&str>, command: &[String]) -> Resul
     let status = child.status().map_err(|e| format!("{}: {e}", command[0]))?;
     // Held until here: a sealed secret is there for the command and gone after it.
     drop(acquired);
-    use std::os::unix::process::ExitStatusExt;
-    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
-    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+    Ok(status_of(status))
 }
 
 /// What this machine can act as, beside what the flake at `flake` asks for and what the steps
@@ -392,39 +436,30 @@ fn say_root(answer: &provable_cli::root::Answer) -> u8 {
     }
 }
 
-fn run_root(asked: RootAsked) -> ExitCode {
+/// Who asks, when it is not said: the person whose session this is.
+fn or_user(by: Option<String>) -> String {
+    by.or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "someone".into())
+}
+
+fn run_root(asked: RootAsked) -> Done {
     use provable_cli::root::{Answer, Asked};
-    let failed = |why: String| fail("root", why);
     match asked {
         RootAsked::Serve { config, state, socket } => {
-            let config = match provable_cli::root::Config::read(&config) {
-                Ok(config) => config,
-                Err(why) => return failed(why),
-            };
-            if let Some(folder) = socket.parent()
-                && let Err(error) = std::fs::create_dir_all(folder)
-            {
-                return failed(format!("{}: {error}", folder.display()));
+            let config = provable_cli::root::Config::read(&config)?;
+            if let Some(folder) = socket.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
             }
             let service = std::sync::Arc::new(provable_cli::root::Service::new(config, state));
-            match provable_cli::root::serve(service, &socket) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(why) => failed(why),
-            }
+            provable_cli::root::serve(service, &socket)?;
+            Ok(ExitCode::SUCCESS)
         }
         RootAsked::Ask { socket, by, command } => {
-            let machine = match provable_cli::root::ask(&socket, &Asked::Declared) {
-                Ok(Answer::Declared(config)) => config.machine,
-                Ok(other) => return failed(format!("the service answered {other:?}")),
-                Err(why) => return failed(why),
+            let machine = match provable_cli::root::ask(&socket, &Asked::Declared)? {
+                Answer::Declared(config) => config.machine,
+                other => return Err(format!("the service answered {other:?}")),
             };
-            let by = by
-                .or_else(|| std::env::var("USER").ok())
-                .unwrap_or_else(|| "someone".into());
-            let request = match provable_cli::root::Request::new(&machine, &command, &by) {
-                Ok(request) => request,
-                Err(why) => return failed(why),
-            };
+            let request = provable_cli::root::Request::new(&machine, &command, &or_user(by))?;
             let mut answer = provable_cli::root::ask(&socket, &Asked::Ask(request.clone()));
             let mut said = false;
             while let Ok(Answer::Waiting(id) | Answer::Running(id)) = &answer {
@@ -439,31 +474,19 @@ fn run_root(asked: RootAsked) -> ExitCode {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 answer = provable_cli::root::ask(&socket, &Asked::Status(request.id.clone()));
             }
-            match answer {
-                Ok(answer) => ExitCode::from(say_root(&answer)),
-                Err(why) => failed(why),
-            }
+            Ok(ExitCode::from(say_root(&answer?)))
         }
-        RootAsked::Here { socket, asked } => match provable_cli::root::ask(&socket, &asked) {
-            Ok(answer) => ExitCode::from(say_root(&answer)),
-            Err(why) => failed(why),
-        },
+        RootAsked::Here { socket, asked } => Ok(ExitCode::from(say_root(&provable_cli::root::ask(&socket, &asked)?))),
         RootAsked::Submit { socket } => {
+            let unread = |error: String| format!("the message on standard input: {error}");
             let mut line = String::new();
-            if let Err(error) = std::io::stdin().read_line(&mut line) {
-                return failed(format!("the message on standard input: {error}"));
-            }
-            let asked: Asked = match serde_json::from_str(&line) {
-                Ok(asked) => asked,
-                Err(error) => return failed(format!("the message on standard input: {error}")),
-            };
-            match provable_cli::root::ask(&socket, &asked) {
-                Ok(answer) => {
-                    println!("{}", serde_json::to_string(&answer).expect("JSON"));
-                    ExitCode::SUCCESS
-                }
-                Err(why) => failed(why),
-            }
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|error| unread(error.to_string()))?;
+            let asked: Asked = serde_json::from_str(&line).map_err(|error| unread(error.to_string()))?;
+            let answer = provable_cli::root::ask(&socket, &asked)?;
+            println!("{}", serde_json::to_string(&answer).expect("JSON"));
+            Ok(ExitCode::SUCCESS)
         }
         RootAsked::Remote {
             host,
@@ -478,59 +501,50 @@ fn run_root(asked: RootAsked) -> ExitCode {
                 RootRemote::Approve(id) => Some(id.clone()),
                 _ => None,
             };
-            let signed = (|| -> Result<Asked, String> {
-                Ok(match what {
-                    RootRemote::Pending => Asked::Pending,
-                    RootRemote::Approve(id) => match root_remote(&host, &Asked::Show(id))? {
-                        Answer::Request(request) => {
-                            Asked::Approve(provable_cli::root::approval(&request, &authority, routes.as_deref())?)
-                        }
-                        other => return Err(format!("{host} answered {other:?}")),
-                    },
-                    RootRemote::Grant { scope, holder, seconds } => match root_remote(&host, &Asked::Declared)? {
-                        Answer::Declared(declared) => Asked::Grant(provable_cli::root::grant(
-                            &declared,
-                            &scope,
-                            holder.as_deref(),
-                            seconds,
-                            &authority,
-                            routes.as_deref(),
-                        )?),
-                        other => return Err(format!("{host} answered {other:?}")),
-                    },
-                    RootRemote::Revoke => match root_remote(&host, &Asked::Declared)? {
-                        Answer::Declared(declared) => Asked::Revoke(provable_cli::root::revocation(
-                            &declared.machine,
-                            &authority,
-                            routes.as_deref(),
-                        )?),
-                        other => return Err(format!("{host} answered {other:?}")),
-                    },
-                })
-            })();
-            match signed.and_then(|asked| root_remote(&host, &asked)) {
-                Ok(answer) => {
-                    if let Some(cache) = &cache {
-                        let changed = match (&answer, &approving) {
-                            (Answer::Pending(requests), _) => {
-                                provable_cli::root::publish_pending(cache, &host, requests).unwrap_or_else(|why| {
-                                    eprintln!("provable root: what waits on {host} was not left for status: {why}");
-                                    false
-                                })
-                            }
-                            (Answer::Ran(_), Some(id)) => provable_cli::root::forget_pending(cache, &host, id),
-                            _ => false,
-                        };
-                        // The machine's published status says it when what waits changed, and
-                        // only then: what watches the file is not woken at each look.
-                        if changed && let Err(why) = provable_cli::status::publish(cache, cache) {
-                            eprintln!("provable root: the machine's status was not published: {why}");
-                        }
+            let declared = || match root_remote(&host, &Asked::Declared)? {
+                Answer::Declared(declared) => Ok(declared),
+                other => Err(format!("{host} answered {other:?}")),
+            };
+            let signed = match what {
+                RootRemote::Pending => Asked::Pending,
+                RootRemote::Approve(id) => match root_remote(&host, &Asked::Show(id))? {
+                    Answer::Request(request) => {
+                        Asked::Approve(provable_cli::root::approval(&request, &authority, routes.as_deref())?)
                     }
-                    ExitCode::from(say_root(&answer))
+                    other => return Err(format!("{host} answered {other:?}")),
+                },
+                RootRemote::Grant { scope, holder, seconds } => Asked::Grant(provable_cli::root::grant(
+                    &declared()?,
+                    &scope,
+                    holder.as_deref(),
+                    seconds,
+                    &authority,
+                    routes.as_deref(),
+                )?),
+                RootRemote::Revoke => Asked::Revoke(provable_cli::root::revocation(
+                    &declared()?.machine,
+                    &authority,
+                    routes.as_deref(),
+                )?),
+            };
+            let answer = root_remote(&host, &signed)?;
+            if let Some(cache) = &cache {
+                let changed = match (&answer, &approving) {
+                    (Answer::Pending(requests), _) => provable_cli::root::publish_pending(cache, &host, requests)
+                        .unwrap_or_else(|why| {
+                            eprintln!("provable root: what waits on {host} was not left for status: {why}");
+                            false
+                        }),
+                    (Answer::Ran(_), Some(id)) => provable_cli::root::forget_pending(cache, &host, id),
+                    _ => false,
+                };
+                // The machine's published status says it when what waits changed, and only
+                // then: what watches the file is not woken at each look.
+                if changed && let Err(why) = provable_cli::status::publish(cache, cache) {
+                    eprintln!("provable root: the machine's status was not published: {why}");
                 }
-                Err(why) => failed(why),
             }
+            Ok(ExitCode::from(say_root(&answer)))
         }
     }
 }
@@ -942,7 +956,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
 }
 
 /// Ask for `checks`, or withdraw that they were asked for, and say what was done.
-fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> ExitCode {
+fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> Done {
     let target = &options.target;
     let of = match checks {
         [] => "all that other systems are to prove".to_owned(),
@@ -975,10 +989,7 @@ fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> ExitC
             println!("where it stands: provable show due {target} --rev {}", asked.commit);
         })
     };
-    match done {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(why) => fail("ask", why),
-    }
+    done.map(|()| ExitCode::SUCCESS)
 }
 
 /// The gate's answer, said; its exit status.
@@ -1228,1632 +1239,1411 @@ fn main() -> ExitCode {
         Request::Judge(..) | Request::Taking(..) => provable_cli::sample::made_by("judge"),
         _ => {}
     }
+    let done = ExitCode::SUCCESS;
     match request {
-        Request::Deploy(request) => deploy_main(request),
-        Request::Signal { state, runs, json } => match provable_cli::signal::runs(&state, runs) {
-            Ok((signals, unread)) => {
-                let report = provable_cli::signal::json(&state, &signals, &unread);
-                match json {
-                    true => println!("{}", serde_json::to_string_pretty(&report).expect("JSON")),
-                    false => println!("{}", provable_cli::signal::said(&report)),
-                }
-                ExitCode::SUCCESS
-            }
-            Err(why) => fail("show signal", why),
-        },
+        Request::Deploy(request) => ended("deploy", deploy_main(request)),
+        Request::Signal { state, runs, json } => ended("show signal", show_signal(&state, runs, json)),
         Request::GuideDocs => {
             println!("{}", provable_cli::help::guide_docs());
-            ExitCode::SUCCESS
+            done
         }
-        Request::Status { folders, cache, json } => {
-            use provable_cli::status::Level;
-            let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
-            let now = provable_observe::now_ms();
-            let deploy = provable_cli::deploy::default_root();
-            let status = provable_cli::status::status_with(&folders, cache.as_deref(), deploy.as_deref(), now);
-            match json {
-                true => println!("{}", serde_json::to_string_pretty(&status).expect("JSON")),
-                false => provable_cli::status::said(&status)
-                    .iter()
-                    .for_each(|line| println!("{line}")),
-            }
-            match status.level {
-                Level::Ok => ExitCode::SUCCESS,
-                Level::Attention => ExitCode::from(NOT_NOW),
-                Level::Failing => ExitCode::from(1),
-            }
-        }
-        Request::Taken { input, folders, json } => {
-            use provable_cli::take::Stands;
-            let (newest, stands) = provable_cli::take::taken(&input, &folders);
-            if json {
-                let said = provable_cli::take::taken_json(&input, newest.as_deref(), &stands);
-                println!("{}", serde_json::to_string_pretty(&said).expect("JSON"));
-            } else {
-                match &newest {
-                    Some(commit) => {
-                        println!("provable show taken: the newest commit of {input} a take here is of is {commit}")
-                    }
-                    None => println!("provable show taken: no take of {input} is recorded here"),
-                }
-                for (folder, stands) in &stands {
-                    println!("  {}", provable_cli::take::stands_said(folder, stands));
-                }
-            }
-            match stands.iter().all(|(_, stands)| matches!(stands, Stands::At(_))) {
-                true => ExitCode::SUCCESS,
-                false => ExitCode::from(1),
-            }
-        }
+        Request::Status { folders, cache, json } => show_status(&folders, cache, json),
+        Request::Taken { input, folders, json } => show_taken(&input, &folders, json),
         Request::SampleReport { state, check, run } => {
-            match provable_cli::sample::report(&state, &check, run.as_deref()) {
-                Ok(found) => {
-                    eprintln!("{}", provable_cli::sample::first_line(&found));
-                    println!("{}", serde_json::to_string_pretty(&found).expect("JSON"));
-                    ExitCode::SUCCESS
-                }
-                Err(why) => {
-                    eprintln!("provable sample: {why}");
-                    ExitCode::FAILURE
-                }
-            }
+            say_sample(provable_cli::sample::report(&state, &check, run.as_deref()))
         }
-        Request::SampleThere { machine, words } => {
-            use provable_cli::reach::{NOT_REACHED, command};
-            let ended = command(&machine, &words)
-                .and_then(|mut command| command.status().map_err(|error| format!("ssh {machine}: {error}")));
-            match ended.map(|status| status.code()) {
-                // What it printed is that machine's answer, and so is how it ended.
-                Ok(Some(code)) if code != NOT_REACHED => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-                Ok(_) => {
-                    eprintln!(
-                        "provable sample: {machine} was not reached, or was lost before it answered: this says nothing of the run"
-                    );
-                    ExitCode::from(NOT_REACHED as u8)
-                }
-                Err(why) => {
-                    eprintln!("provable sample: {machine} could not be asked: {why}");
-                    ExitCode::from(NOT_REACHED as u8)
-                }
-            }
-        }
-        Request::Sample(asked) => match provable_cli::sample::sample(&asked) {
-            Ok(found) => {
-                eprintln!("{}", provable_cli::sample::first_line(&found));
-                println!("{}", serde_json::to_string_pretty(&found).expect("JSON"));
-                ExitCode::SUCCESS
-            }
-            Err(why) => {
-                eprintln!("provable sample: {why}");
-                ExitCode::FAILURE
-            }
-        },
-        Request::HintSend(to) => {
-            let mut reached = true;
-            for (machine, told) in provable_cli::hint::send(&to) {
-                match told {
-                    Ok(()) => println!("{machine} was told to look"),
-                    Err(why) => {
-                        reached = false;
-                        println!("{machine} could not be told to look: {why}");
-                    }
-                }
-            }
-            if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
-        }
-        // Nothing on standard output, which may be the turn's file; and whoever would read
-        // standard error may be gone, which is no reason to stop.
-        Request::ServiceReturn { name, holding } => {
-            use std::io::Write as _;
-            let mut said = std::io::stderr();
-            match provable_effect::service::return_when_left(&name, holding) {
-                Ok(None) => ExitCode::SUCCESS,
-                Ok(Some(settled)) => {
-                    let _ = writeln!(said, "provable machine service: {settled}");
-                    ExitCode::SUCCESS
-                }
-                Err(why) => {
-                    let _ = writeln!(said, "provable machine service: {why}");
-                    ExitCode::from(1)
-                }
-            }
-        }
-        Request::Service(request) => {
-            use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart, restarting};
-            // A person's agents are loaded into their own session, and kept where launchd
-            // looks for them.
-            let own = |domain: Option<String>| {
-                domain.unwrap_or_else(|| format!("gui/{}", rustix::process::getuid().as_raw()))
-            };
-            let kept = |installed: Option<PathBuf>, label: &str| {
-                installed.unwrap_or_else(|| {
-                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                        .join("Library/LaunchAgents")
-                        .join(format!("{label}.plist"))
-                })
-            };
-            let pause = |long: std::time::Duration| std::thread::sleep(long);
-            // The command to run while an agent is stopped: its own output is its own.
-            let run = |command: &[String]| -> Result<(), String> {
-                let status = std::process::Command::new(&command[0])
-                    .args(&command[1..])
-                    .status()
-                    .map_err(|error| format!("{} could not be started: {error}", command[0]))?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(format!("{} ended with {status}", command[0]))
-                }
-            };
-            let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
-            let end = |process: u32| {
-                if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
-                    let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
-                }
-            };
-            let hands = Hands {
-                pause: &pause,
-                run: &run,
-                running: &provable_effect::service::running_as,
-                end: &end,
-            };
-            // One restart of a label at a time, unless whoever calls already holds its turn
-            // (a check that borrowed the service, which stops and starts it through here).
-            let ServiceAsked { request, holding } = request;
-            let name = match &request {
-                ServiceRequest::Restart { label, .. }
-                | ServiceRequest::Remove { label, .. }
-                | ServiceRequest::Stop { label, .. } => label.clone(),
-            };
-            let _turn = match provable_effect::service::turn(&name, holding, "provable machine service") {
-                Ok(turn) => turn,
-                Err(why) => return fail("machine service", why),
-            };
-            let outcome = match request {
-                ServiceRequest::Restart {
-                    label,
-                    plist,
-                    installed,
-                    domain,
-                    running,
-                    if_running,
-                    while_stopped,
-                    program,
-                    within,
-                } => {
-                    let agent = Agent {
-                        installed: kept(installed, &label),
-                        domain: own(domain),
-                        label: label.clone(),
-                        plist,
-                        running,
-                        if_running,
-                        while_stopped,
-                        program,
-                        within,
-                    };
-                    let change = || restart(&Launchctl, &agent, &hands);
-                    let done = match holding {
-                        true => change(),
-                        false => match restarting(&label, "provable machine service", change) {
-                            Ok(done) => done,
-                            Err(why) => return fail("machine service", why),
-                        },
-                    };
-                    done.map(|did| {
-                        let took: Vec<String> = did
-                            .took
-                            .iter()
-                            .map(|(stage, long)| format!("{} {:.1}s", stage.said(), long.as_secs_f64()))
-                            .collect();
-                        match did.did {
-                            Did::Left => format!("{label}: left as it is: loaded, unchanged and not running"),
-                            done => format!(
-                                "{label}: {}{}; it ran as {}, and now runs as {} ({})",
-                                match done {
-                                    Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
-                                    Did::Replaced => "installed and loaded",
-                                    Did::Restarted => "restarted in place",
-                                    _ => "found unloaded, loaded",
-                                },
-                                match did.outside.as_slice() {
-                                    [] => String::new(),
-                                    outside =>
-                                        format!(", after ending process {outside:?}, which ran it outside its agent"),
-                                },
-                                process(did.before),
-                                process(did.now),
-                                took.join(", ")
-                            ),
-                        }
-                    })
-                }
-                ServiceRequest::Stop {
-                    label,
-                    domain,
-                    program,
-                    within,
-                } => {
-                    provable_effect::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands)
-                        .map(|outside| match outside.as_slice() {
-                            [] => format!("{label}: stopped"),
-                            outside => {
-                                format!(
-                                    "{label}: stopped, and process {outside:?}, which ran it outside its agent, ended"
-                                )
-                            }
-                        })
-                }
-                ServiceRequest::Remove {
-                    label,
-                    installed,
-                    domain,
-                    within,
-                } => remove(
-                    &Launchctl,
-                    &own(domain),
-                    &label,
-                    &kept(installed, &label),
-                    within,
-                    &pause,
-                )
-                .map(|there| match there {
-                    true => format!("{label}: unloaded, and its property list removed"),
-                    false => format!(
-                        "{label}: nothing to take away: launchd did not have it, and no property list was there"
-                    ),
-                }),
-            };
-            match outcome {
-                Ok(said) => {
-                    println!("provable machine service: {said}");
-                    ExitCode::SUCCESS
-                }
-                Err(failed) => {
-                    eprintln!(
-                        "provable machine service: it failed to {}: {}",
-                        failed.stage.said(),
-                        failed.why
-                    );
-                    ExitCode::from(1)
-                }
-            }
-        }
+        Request::SampleThere { machine, words } => sample_there(&machine, &words),
+        Request::Sample(asked) => say_sample(provable_cli::sample::sample(&asked)),
+        Request::HintSend(to) => hint_send(&to),
+        Request::HintDrain => hint_drain(),
+        Request::ServiceReturn { name, holding } => service_return(&name, holding),
+        Request::Service(request) => ended("machine service", service(request)),
         Request::Mark {
             what,
             marks,
             planted,
             files,
-        } => {
-            use provable_cli::marks;
-            let short = |marker: &str| marker.chars().take(12).collect::<String>();
-            let done = match what.as_str() {
-                // The marker is printed once, here, for whoever plants it; what is kept is
-                // its hash and where they said it went.
-                "new" => marks::new().and_then(|marker| {
-                    let said = planted.as_deref().unwrap_or("not said");
-                    let written = marks::register(&marks, &marker, said, None)?;
-                    println!("{marker}");
-                    eprintln!(
-                        "provable mark: marker {} written down as planted: {said}",
-                        short(&written.marker)
-                    );
-                    Ok(0)
-                }),
-                "plant" => marks::plant(&marks, &files[0], planted.as_deref()).map(|written| {
-                    println!(
-                        "provable mark: marker {} planted: {}",
-                        short(&written.marker),
-                        written.planted
-                    );
-                    0
-                }),
-                "list" => {
-                    let registered = marks::registered(&marks);
-                    for marker in &registered {
-                        println!(
-                            "{} planted {}: {}{}",
-                            short(&marker.marker),
-                            marker.at,
-                            marker.planted,
-                            match marks::in_place(marker) {
-                                Some(true) => "; in place",
-                                Some(false) => "; no longer in its file",
-                                None => "",
-                            }
-                        );
-                    }
-                    if registered.is_empty() {
-                        println!("provable mark: none written down in {}", marks.display());
-                    }
-                    Ok(0)
-                }
-                _ if files.iter().any(|file| !file.is_file()) => Err(format!(
-                    "{} is not a file",
-                    files.iter().find(|file| !file.is_file()).expect("one is not").display()
-                )),
-                _ => {
-                    // Each file by its own path; what is seen is said with where this
-                    // machine wrote down that it was planted, when it did.
-                    let named: Vec<(String, &PathBuf)> =
-                        files.iter().map(|file| (file.display().to_string(), file)).collect();
-                    let asked: Vec<(&str, &std::path::Path)> = named
-                        .iter()
-                        .map(|(name, file)| (name.as_str(), file.as_path()))
-                        .collect();
-                    let scanned = marks::scan(&asked);
-                    let seen: Vec<serde_json::Value> = scanned
-                        .seen
-                        .iter()
-                        .map(|seen| {
-                            let mut said = serde_json::to_value(seen).unwrap_or_default();
-                            said["planted"] = marks::planted(&marks, &seen.marker).into();
-                            said
-                        })
-                        .collect();
-                    println!(
-                        "{}",
-                        serde_json::json!({ "scanned": scanned.scanned, "bytes": scanned.bytes, "seen": seen, "unread": scanned.unread })
-                    );
-                    match (scanned.unread.is_empty(), scanned.seen.is_empty()) {
-                        (false, _) => Ok(2),
-                        (true, false) => Ok(1),
-                        (true, true) => Ok(0),
-                    }
-                }
-            };
-            match done {
-                Ok(status) => ExitCode::from(status),
-                Err(why) => fail("mark", why),
-            }
+        } => ended("mark", mark(&what, marks, planted, files)),
+        Request::Gate(turn) => ended("gate", gate_turn(&turn)),
+        Request::Answer(proves) => ended("machine answer", machine_answer(&proves)),
+        Request::Turn(asked, command) => ended("machine turn", machine_turn(&asked, &command)),
+        Request::AuthorityWith { name, routes, command } => {
+            ended("authority", authority_with(&name, routes.as_deref(), &command))
         }
-        // One turn of the repository's gate, each part by its own command and in this
-        // order: a take may move the branch, which the admissions then judge. A part that
-        // could not be done does not stop the rest: each says what it found, and the turn
-        // ends as the worst of them did.
-        Request::Gate(turn) => {
-            let provable = match std::env::current_exe() {
-                Ok(provable) => provable,
-                Err(error) => return fail("gate", format!("where this program is could not be told: {error}")),
-            };
-            let flake = turn.flake.display().to_string();
-            let mut parts: Vec<Vec<String>> = vec![];
-            for input in &turn.inputs {
-                let mut part: Vec<String> = ["take", "--brief", "--flake", &flake]
-                    .iter()
-                    .map(|word| (*word).to_owned())
-                    .collect();
-                part.extend(["--branch".into(), turn.branch.clone()]);
-                part.extend(["--remote".into(), turn.remote.clone()]);
-                part.extend(["--channel".into(), input.channel.clone()]);
-                part.extend(["--project".into(), input.project.clone()]);
-                if let Some(wait) = &turn.wait {
-                    part.extend(["--wait".into(), wait.to_string()]);
-                }
-                for key in &input.signed_by {
-                    part.extend(["--signed-by".into(), key.clone()]);
-                }
-                part.extend([input.name.clone(), turn.target.clone()]);
-                parts.push(part);
-            }
-            parts.push(
-                ["prove", "--due", "--brief", "--flake", &flake]
-                    .iter()
-                    .map(|word| (*word).to_owned())
-                    .collect(),
-            );
-            let mut admit: Vec<String> = ["admit", "--due", "--brief", "--flake", &flake]
-                .iter()
-                .map(|word| (*word).to_owned())
-                .collect();
-            admit.extend(["--remote".into(), turn.remote.clone()]);
-            admit.extend(["--branch".into(), turn.branch.clone()]);
-            if let Some(wait) = &turn.wait {
-                admit.extend(["--wait".into(), wait.to_string()]);
-            }
-            parts.push(admit);
-            let mut worst = 0u8;
-            for part in &parts {
-                // 0: done, or nothing to do. 1: held or not admitted, which its records
-                // say. Anything else: it could not be tried, which is said here.
-                let ended = match std::process::Command::new(&provable).args(part).status() {
-                    Ok(status) => status.code().map_or(2, |code| code.clamp(0, 255) as u8),
-                    Err(error) => {
-                        eprintln!("provable gate: {}: {error}", provable.display());
-                        2
-                    }
-                };
-                if ended > 1 {
-                    // A take is named by its input, which is the word before its target.
-                    let named = match part[0].as_str() {
-                        "take" => format!("take {}", part[part.len() - 2]),
-                        _ => part[..2].join(" "),
-                    };
-                    eprintln!("provable gate: provable {named} could not be done (exit {ended})");
-                }
-                worst = worst.max(ended.min(2));
-            }
-            ExitCode::from(worst)
-        }
-        Request::Answer(proves) => {
-            use provable_cli::answer::Came;
-            let say = |what: &str| {
-                let now = provable_steps::timestamp(std::time::SystemTime::now());
-                println!("{now} provable machine answer {}: {what}", proves.name);
-            };
-            // What a request came to is said to the gate that made it, and here: it is no
-            // failure of this job.
-            match provable_cli::answer::answer(&proves, say) {
-                Ok(Came::Nothing | Came::Waits { .. }) => ExitCode::SUCCESS,
-                Ok(Came::Proved(commit)) => {
-                    say(&format!("proved {commit}"));
-                    ExitCode::SUCCESS
-                }
-                Ok(Came::Refused(why)) => {
-                    say(&why);
-                    ExitCode::SUCCESS
-                }
-                Ok(Came::Later(why)) => {
-                    say(&format!("{why}; next time"));
-                    ExitCode::SUCCESS
-                }
-                Err(why) => fail("machine answer", why),
-            }
-        }
-        Request::Turn(asked, command) => match provable_cli::turn::turn_soon(
-            &asked,
-            |asked, wait| {
-                eprintln!(
-                    "provable machine turn: {} waits: {}",
-                    asked.name,
-                    provable_cli::turn::said(asked, wait)
-                );
-            },
-            |seconds| {
-                std::thread::sleep(std::time::Duration::from_secs(seconds));
-                provable_observe::now_ms() as u64 / 1000
-            },
-        ) {
-            Err(why) => fail("machine turn", why),
-            // Not its turn, as was said: it asks again at its next interval.
-            Ok(Err(_)) => ExitCode::from(75),
-            Ok(Ok(turn)) => {
-                let status = std::process::Command::new(&command[0]).args(&command[1..]).status();
-                turn.end();
-                match status {
-                    Ok(status) => ExitCode::from(status.code().map_or(1, |code| code.clamp(0, 255) as u8)),
-                    Err(error) => fail("machine turn", format!("{}: {error}", command[0])),
-                }
-            }
-        },
-        Request::HintDrain => {
-            match provable_cli::hint::drain_standard_input() {
-                0 => {}
-                1 => println!("provable machine hint: told to look"),
-                hints => println!("provable machine hint: told to look, {hints} times"),
-            }
-            ExitCode::SUCCESS
-        }
-        Request::AuthorityWith { name, routes, command } => match authority_with(&name, routes.as_deref(), &command) {
-            Ok(code) => code,
-            Err(message) => fail("authority", message),
-        },
         Request::AuthoritySync {
             flake,
             routes,
             machine,
             keys_only,
-        } => {
-            let synced = (|| {
-                let reference = NixCli.resolve(&flake)?.reference;
-                let declared = provable_cli::authorities::declared(&NixCli, &reference)?;
-                let routes = machine_routes(routes.as_deref())?;
-                match keys_only {
-                    true => provable_cli::authorities::make_keys(&flake, &declared, &machine, &routes),
-                    false => provable_cli::authorities::sync(&flake, &declared, &machine, &routes),
-                }
-            })();
-            match synced {
-                Ok(synced) => {
-                    for one in &synced {
-                        println!(
-                            "provable authority sync: {} {}: {}",
-                            one.authority, one.what, one.public
-                        );
-                    }
-                    match synced.iter().any(|one| one.what == "differs") {
-                        true => ExitCode::from(1),
-                        false => ExitCode::SUCCESS,
-                    }
-                }
-                Err(why) => fail("authority sync", why),
-            }
-        }
+        } => ended(
+            "authority sync",
+            authority_sync(&flake, routes.as_deref(), &machine, keys_only),
+        ),
         Request::AuthorityEndorse {
             flake,
             routes,
             name,
             by,
-        } => match provable_cli::authorities::endorse(&flake, &name, &by, routes.as_deref()) {
-            Ok(()) => {
+        } => ended(
+            "authority endorse",
+            provable_cli::authorities::endorse(&flake, &name, &by, routes.as_deref()).map(|()| {
                 println!(
                     "provable authority endorse: {name} endorsed by {by} in {}",
                     flake.join(provable_cli::authorities::LOCK).display()
                 );
-                ExitCode::SUCCESS
-            }
-            Err(why) => fail("authority endorse", why),
-        },
-        Request::AuthorityJwk { name, routes } => {
-            let key = machine_routes(routes.as_deref())
+                done
+            }),
+        ),
+        Request::AuthorityJwk { name, routes } => ended(
+            "authority jwk",
+            machine_routes(routes.as_deref())
                 .and_then(|routes| routes.public_key(&name))
-                .and_then(|public| provable_trust::vault::jwk(&public));
-            match key {
-                Ok(key) => {
+                .and_then(|public| provable_trust::vault::jwk(&public))
+                .map(|key| {
                     println!("{}", serde_json::json!({ "keys": [key] }));
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail("authority jwk", message),
-            }
-        }
+                    done
+                }),
+        ),
         Request::AuthorityAudit {
             routes,
             flake,
             state,
             check,
-        } => match authority_audit(routes.as_deref(), &flake, state) {
-            Ok(replaceable) if check && replaceable > 0 => ExitCode::from(1),
-            Ok(_) => ExitCode::SUCCESS,
-            Err(message) => fail("authority audit", message),
-        },
+        } => ended(
+            "authority audit",
+            authority_audit(routes.as_deref(), &flake, state).map(|replaceable| zero_if(!check || replaceable == 0)),
+        ),
         Request::Authority {
             make_key,
             algorithm,
             presence,
             helper,
             out,
-        } => match authority(make_key, algorithm.as_deref(), presence, helper, &out) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => fail("authority", message),
-        },
-        Request::Check(mut options, of_target, then_recheck, observer) => {
-            warn_if_stale(&NixCli);
-            let began = std::time::Instant::now();
-            // A target's checks: the ones it requires of this machine's system, as `admit` runs,
-            // as the run's subject declares them: taken once here, and the run is of it.
-            let mut offered: Option<Vec<String>> = None;
-            if let Some(target) = &of_target {
-                let reference = match provable_cli::subject::take(&options.flake, &options.of) {
-                    Ok(Some(subject)) => {
-                        let reference = subject.reference.clone();
-                        options.of = provable_cli::subject::Of::Taken(Box::new(subject));
-                        Ok(reference)
-                    }
-                    Ok(None) => NixCli.resolve(&options.flake).map(|resolved| resolved.reference),
-                    Err(why) => Err(why),
-                };
-                match reference.and_then(|reference| provable_cli::admit::required_checks(&NixCli, &reference, target))
-                {
-                    Ok(required) if required.checks.is_empty() => {
-                        println!(
-                            "provable prove: the target {target} requires no check of {}",
-                            required.system
-                        );
-                        return ExitCode::SUCCESS;
-                    }
-                    Ok(mut required) => {
-                        if !options.only.is_empty() {
-                            required.checks.retain(|check| options.only.contains(check));
-                        }
-                        if required.checks.is_empty() {
-                            println!(
-                                "provable prove: the target {target} requires none of {} of {}",
-                                options.only.join(", "),
-                                required.system
-                            );
-                            return ExitCode::SUCCESS;
-                        }
-                        options.only = required.checks;
-                        offered = Some(required.offered);
-                    }
-                    Err(message) => return fail("prove", message),
-                }
-            }
-            // From here an interrupt stops the running check's processes and ends the run
-            // with records, rather than ending provable where it stands.
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("prove", format!("interrupts cannot be caught: {error}")),
-            };
-            let ran = match &offered {
-                Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref()),
-                None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
-            };
-            match ran {
-                Ok(report) => {
-                    print(&report, "prove", "checks");
-                    // Asked for here, or by the flake for every run; a run that was itself
-                    // a recheck has done it.
-                    if !report.interrupted
-                        && !options.recheck
-                        && (then_recheck || flake_rechecks(&options.flake, report.subject.as_ref()))
-                    {
-                        recheck_behind(&of_the_run(&options, report.subject.as_ref()), began.elapsed());
-                    }
-                    say_short(&report, "prove");
-                    if report.interrupted {
-                        ExitCode::from(130)
-                    } else if report.all_passed() {
-                        ExitCode::SUCCESS
-                    } else if report.only_not_now() {
-                        // Nothing failed, and not everything was observed.
-                        ExitCode::from(NOT_NOW)
-                    } else {
-                        ExitCode::from(1)
-                    }
-                }
-                Err(message) => fail("prove", message),
-            }
+        } => ended(
+            "authority",
+            authority(make_key, algorithm.as_deref(), presence, helper, &out).map(|()| done),
+        ),
+        Request::Check(options, target, then_recheck, observer) => {
+            ended("prove", prove(options, target, then_recheck, observer))
         }
-        Request::Due(mut options) => {
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("prove --due", format!("interrupts cannot be caught: {error}")),
-            };
-            // The checks that are due, then a reading on a parent's code for a claim short of
-            // them there, then the store's collection, as the scheduler runs them.
-            let provable_cli::due::Looked {
-                checks: looked,
-                readings,
-                collection,
-            } = provable_cli::due::look(&NixCli, &options);
-            for run in readings {
-                let parent = provable_cli::git::short(&run.parent);
-                match &run.ran {
-                    Ok(report) => println!(
-                        "provable prove --due: {} on the parent's code ({parent}) for a claim's readings: {}",
-                        run.check,
-                        report
-                            .outcomes
-                            .iter()
-                            .map(|o| format!("{} {:?}", o.name, o.record.state))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    Err(error) => {
-                        eprintln!(
-                            "provable prove --due: {} could not run on the parent's code ({parent}): {error}",
-                            run.check
-                        )
-                    }
-                }
-            }
-            // What the collection came to fails nothing of the checks'.
-            if let Some(collection) = collection {
-                let _ = say_collection(collection, "prove --due");
-            }
-            // Each look publishes the machine's status, so what depends on the time (a
-            // scheduled check overdue) is said as the time passes, by the machine's own clock.
-            if matches!(looked, Ok(provable_cli::due::Due::Nothing(_))) {
-                provable_cli::check::publish_status(&options.cache.root, &options.state);
-            }
-            match looked {
-                Ok(provable_cli::due::Due::Nothing(scheduled)) => {
-                    let said: Vec<String> = scheduled
-                        .iter()
-                        .map(|(name, until)| format!("{name} in {}", short_duration(*until)))
-                        .collect();
-                    match said.is_empty() {
-                        true => println!("provable prove --due: no check runs of itself (`on.every`)"),
-                        false => println!("provable prove --due: nothing is due; next: {}", said.join(", ")),
-                    }
-                    ExitCode::SUCCESS
-                }
-                Ok(provable_cli::due::Due::Ran(report)) => {
-                    print(&report, "due", "checks");
-                    say_short(&report, "prove --due");
-                    if report.interrupted {
-                        ExitCode::from(130)
-                    } else if report.all_passed() || report.only_not_now() {
-                        // What could not observe now is due again at the next look, which
-                        // is what `due` is for: no failure.
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::from(1)
-                    }
-                }
-                Err(message) => fail("prove --due", message),
-            }
+        Request::Due(options) => ended("prove --due", prove_due(options)),
+        Request::Recheck(options, budget, observer) => {
+            ended("prove --recheck", prove_recheck(options, budget, observer))
         }
-        Request::Root(asked) => run_root(asked),
+        Request::Build(options) => ended(
+            "prove --builds",
+            build(&NixCli, &options).map(|built| say_built(&built, &options.state)),
+        ),
+        Request::Root(asked) => ended("root", run_root(asked)),
         Request::Gc { cache, binary_cache } => {
             let store = say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc");
             let collected = binary_cache.map_or(0, |binary_cache| collect_binary_cache(&cache, &binary_cache));
             ExitCode::from(store.max(collected))
         }
-        Request::Change {
-            flake,
-            state,
-            cache,
-            target,
-            commit,
-            board,
-            machines,
-            takers,
-            signed_by,
-            wait,
-            json,
-        } => {
-            use provable_cli::change::{Asked, State, change, said};
-            let fail = |what: String| fail("show change", what);
-            let named = format!("{commit}^{{commit}}");
-            let Ok(whole) = provable_cli::git::git(&flake, &["rev-parse", "--verify", "--quiet", &named]) else {
-                return fail(format!("{commit:?} names no commit of {}", flake.display()));
-            };
-            let mut channels = provable_cli::change::published(&flake);
-            // The target, when not said: the one judged here or published by a remote.
-            let target = match target {
-                Some(target) => target,
-                None => {
-                    let judged = std::fs::read_dir(state.join("admissions"))
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter_map(|entry| entry.file_name().into_string().ok());
-                    let published = channels
-                        .iter()
-                        .filter_map(|published| published.channels.as_ref().ok())
-                        .flatten()
-                        .map(|(target, _)| target.clone());
-                    let mut targets: std::collections::BTreeSet<String> = judged.chain(published).collect();
-                    match targets.len() {
-                        0 | 1 => targets.pop_first().unwrap_or_else(|| "main".into()),
-                        _ => {
-                            return fail(format!(
-                                "this repository's targets are {}: say which with --target",
-                                targets.into_iter().collect::<Vec<_>>().join(", ")
-                            ));
-                        }
-                    }
-                }
-            };
-            let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
-            let deploy = provable_cli::deploy::default_root();
-            // Who takes this repository, and by which keys, as the machine's file says.
-            let declared = provable_cli::machine::known().followers(&flake);
-            // Another machine's word for what it deploys and takes: its own status.
-            let ask = |machine: &String| provable_cli::reach::status(machine);
-            // The board: the newest changes, each read as one is, with every machine asked
-            // once for all of them; as a page, or as the documents it is drawn from.
-            if let Some(count) = board {
-                let said_by: Vec<(String, Result<serde_json::Value, String>)> =
-                    machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
-                let fetched = provable_cli::brought::Fetched::default();
-                let changes: Vec<provable_cli::change::Change> = provable_cli::change::recent(&flake, count)
-                    .iter()
-                    .map(|commit| {
-                        change(&Asked {
-                            repository: &flake,
-                            state: &state,
-                            target: &target,
-                            commit,
-                            cache: cache.as_deref(),
-                            deploy: deploy.as_deref(),
-                            machines: &said_by,
-                            takers: &takers,
-                            signed_by: &signed_by,
-                            declared: &declared,
-                            channels: &channels,
-                            fetched: &fetched,
-                        })
-                    })
-                    .collect();
-                let of = flake
-                    .canonicalize()
-                    .ok()
-                    .and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))
-                    .unwrap_or_else(|| flake.display().to_string());
-                let out = match json {
-                    true => serde_json::to_string_pretty(&changes).expect("plain data"),
-                    false => provable_cli::change::board(
-                        &changes,
-                        &format!("{of}, target {target}"),
-                        &provable_steps::timestamp(std::time::SystemTime::now()),
-                    ),
-                };
-                // A reader that has read enough closes the pipe, which is no failure.
-                let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{out}\n").as_bytes());
-                return ExitCode::SUCCESS;
-            }
-            let began = std::time::Instant::now();
-            let mut before: Option<provable_cli::change::Change> = None;
-            let found = loop {
-                let said_by: Vec<(String, Result<serde_json::Value, String>)> =
-                    machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
-                let found = change(&Asked {
-                    repository: &flake,
-                    state: &state,
-                    target: &target,
-                    commit: &whole,
-                    cache: cache.as_deref(),
-                    deploy: deploy.as_deref(),
-                    machines: &said_by,
-                    takers: &takers,
-                    signed_by: &signed_by,
-                    declared: &declared,
-                    channels: &channels,
-                    fetched: &Default::default(),
-                });
-                // A change that waits may yet move, and one that could not be looked at may
-                // yet be; one that is done or held will not.
-                if !found.stands.unsettled() || began.elapsed().as_secs() >= wait {
-                    break found;
-                }
-                // What the wait sees, on standard error as it sees it: all of it at first,
-                // then what changed.
-                let news = match &before {
-                    None => said(&found),
-                    Some(before) => provable_cli::change::moved(before, &found),
-                };
-                if !news.is_empty() {
-                    eprintln!("at {}:", provable_steps::timestamp(std::time::SystemTime::now()));
-                    news.iter().for_each(|line| eprintln!("{line}"));
-                }
-                before = Some(found);
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                channels = provable_cli::change::published(&flake);
-            };
-            match json {
-                true => println!("{}", serde_json::to_string_pretty(&found).expect("plain data")),
-                false => said(&found).iter().for_each(|line| println!("{line}")),
-            }
-            match found.stands {
-                State::Done => ExitCode::SUCCESS,
-                _ => ExitCode::from(1),
-            }
-        }
+        Request::Change(asked) => ended("show change", show_change(asked)),
         Request::Converge {
             cache,
             machines,
             hints,
             wait,
             json,
+        } => ended("converge", converge(cache, machines, hints, wait, json)),
+        Request::Costs {
+            check: Some(check),
+            state,
+            runs,
+            json,
         } => {
-            use provable_cli::change::State;
-            use provable_cli::converge;
-            let Some(cache) = cache.or_else(provable_cli::cache::CacheConfig::default_root) else {
-                return fail("converge", "this machine has no cache folder: say where with --cache");
-            };
-            let options = converge::Options {
-                cache,
-                deploy: provable_cli::deploy::default_root(),
-                machines,
-                hints: match hints.is_empty() {
-                    true => told_to_look(),
-                    false => hints,
-                },
-                wait: std::time::Duration::from_secs(wait),
-            };
-            let found = converge::wait(&options, &mut |line| eprintln!("{line}"));
-            match json {
-                true => println!("{}", serde_json::to_string_pretty(&found).expect("plain data")),
-                false => converge::said(&found).iter().for_each(|line| println!("{line}")),
-            }
-            match found.stands {
-                State::Done => ExitCode::SUCCESS,
-                State::Held => ExitCode::from(1),
-                State::Waiting => ExitCode::from(NOT_NOW),
-                State::Unread | State::NotSeen => ExitCode::from(2),
-            }
+            let costs = provable_cli::costs::of_check(&state, runs, &check);
+            say(json, &costs, || provable_cli::costs::check_said(&costs, &state));
+            done
         }
-        request @ (Request::Costs { .. } | Request::Keys { .. }) => {
-            let lines = match request {
-                Request::Costs {
-                    state,
-                    runs,
-                    json,
-                    check: Some(check),
-                } => {
-                    let costs = provable_cli::costs::of_check(&state, runs, &check);
-                    match json {
-                        true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
-                        false => provable_cli::costs::check_said(&costs, &state),
-                    }
-                }
-                Request::Costs { state, runs, json, .. } => {
-                    let costs = provable_cli::costs::costs(&state, runs);
-                    match json {
-                        true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
-                        false => provable_cli::costs::said(&costs, &state),
-                    }
-                }
-                Request::Keys { state, runs, json } => {
-                    let keys = provable_cli::keys::keys(&state, runs);
-                    match json {
-                        true => vec![serde_json::to_string_pretty(&keys).expect("plain data")],
-                        false => provable_cli::keys::said(&keys, &state),
-                    }
-                }
-                _ => unreachable!("matched above"),
-            };
-            // A reader that has read enough (`| head`) closes the pipe: that ends the
-            // saying, and is no failure.
-            let mut out = std::io::stdout().lock();
-            for line in lines {
-                if std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes()).is_err() {
-                    break;
-                }
-            }
-            ExitCode::SUCCESS
+        Request::Costs { state, runs, json, .. } => {
+            let costs = provable_cli::costs::costs(&state, runs);
+            say(json, &costs, || provable_cli::costs::said(&costs, &state));
+            done
         }
-        Request::Build(options) => match build(&NixCli, &options) {
-            Ok(built) => say_built(&built, &options.state),
-            Err(message) => fail("prove --builds", message),
-        },
-        Request::Evidence(options, lean, json) => match provable_cli::evidence::gather(&options) {
-            Ok(chain) => {
-                if let Some(file) = &lean
-                    && let Err(error) = std::fs::write(file, provable_cli::evidence::lean(&chain))
-                {
-                    return fail("show evidence", format!("{}: {error}", file.display()));
-                }
-                if json {
-                    let said = provable_cli::evidence::json(&chain);
-                    println!("{}", serde_json::to_string_pretty(&said).expect("JSON"));
-                    return match provable_cli::evidence::complete(&chain) {
-                        true => ExitCode::SUCCESS,
-                        false => ExitCode::from(1),
-                    };
-                }
-                say_evidence(&chain)
-            }
-            Err(message) => fail("show evidence", message),
-        },
-        Request::Ask(options, checks, withdraws) => say_asked(&options, &checks, withdraws),
-        Request::Outstanding(options) => match provable_cli::outstanding::outstanding(&NixCli, &options) {
-            Ok(outstanding) => {
-                use provable_cli::outstanding::{passed, said};
-                for line in said(&options.target, &outstanding) {
-                    println!("{line}");
-                }
-                ExitCode::from(passed(&outstanding).map_or(2, |passed| u8::from(!passed)))
-            }
-            Err(message) => fail("show due", message),
-        },
-        Request::Taking(options, waits, request) => {
-            let request = request.as_deref();
-            let (told, what) = match &waits {
-                None => (
-                    provable_cli::gate::taking(&NixCli, &options, request),
-                    "took the request",
-                ),
-                Some(on) => (
-                    provable_cli::gate::waiting(&NixCli, &options, request, on),
-                    "has the request and waits for its turn",
-                ),
-            };
-            match told {
-                Ok(true) => {
-                    println!("provable admit: said that this machine {what}, for the gate that asked");
-                    ExitCode::SUCCESS
-                }
-                Ok(false) => {
-                    println!(
-                        "provable admit: nothing to say: it was said already, or the target names no one to sign it"
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail(
-                    "admit",
-                    format!("it could not be said that this machine {what}: {message}"),
-                ),
-            }
+        Request::Keys { state, runs, json } => {
+            let keys = provable_cli::keys::keys(&state, runs);
+            say(json, &keys, || provable_cli::keys::said(&keys, &state));
+            done
         }
+        Request::Evidence(options, lean, json) => ended("show evidence", show_evidence(&options, lean, json)),
+        Request::Ask(options, checks, withdraws) => ended("ask", say_asked(&options, &checks, withdraws)),
+        Request::Outstanding(options) => ended("show due", show_due(&options)),
+        Request::Taking(options, waits, request) => ended("admit", say_taking(&options, waits, request.as_deref())),
         // A machine that was asked judges its part, and publishes nothing.
-        Request::Judge(options, request) => match match &request {
-            None => gate(&NixCli, &options),
-            Some(request) => provable_cli::gate::judge(&NixCli, &options, Some(request), Default::default()),
-        } {
-            Ok(report) => say_gated(&report, &options.state),
-            Err(message) => fail("admit", message),
-        },
-        Request::Recheck(mut options, budget, observer) => {
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("prove --recheck", format!("interrupts cannot be caught: {error}")),
-            };
-            match provable_cli::recheck::run(&NixCli, &options, budget, observer.as_ref(), &mut |report| {
-                print(report, "prove", "checks")
-            }) {
-                Ok(done) if done.another => {
-                    println!("provable prove --recheck: another recheck of this checkout is running");
-                    ExitCode::SUCCESS
-                }
-                Ok(done) => {
-                    println!(
-                        "provable prove --recheck: {} passes ran again in up to {}s, {} failed under the same key, {} passed and made other outputs; runs: {}",
-                        done.tally.rechecked,
-                        budget.as_secs(),
-                        done.tally.contradicted,
-                        done.tally.outputs_differed,
-                        done.runs.join(" ")
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail("prove --recheck", message),
+        Request::Judge(options, request) => ended(
+            "admit",
+            match &request {
+                None => gate(&NixCli, &options),
+                Some(request) => provable_cli::gate::judge(&NixCli, &options, Some(request), Default::default()),
             }
-        }
-        Request::Take(taking, mut options) => {
-            warn_if_stale(&NixCli);
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("take", format!("interrupts cannot be caught: {error}")),
-            };
-            let state = options.state.clone();
-            // The commit that moves the lock is admitted as `provable admit` admits one, in
-            // the checkout made for it, with this repository's records.
-            let mut admit_there = |checkout: &std::path::Path, attempt: &str| {
-                let there = AdmitOptions {
-                    flake: checkout.into(),
-                    state: options.state.clone(),
-                    target: options.target.clone(),
-                    cache: options.cache.clone(),
-                    binary_cache: options.binary_cache.clone(),
-                    wait: options.wait,
-                    hints: options.hints.clone(),
-                    interrupted: options.interrupted.clone(),
-                    jobs: options.jobs,
-                    of: Default::default(),
-                };
-                let mut said = |step: Step| match step {
-                    // The end of the take says it.
-                    Step::OffLine { .. } => {}
-                    Step::Checked(report) => print(report, "prove", "checks"),
-                    Step::Built(built) => {
-                        let _ = say_built(built, &state);
-                    }
-                    Step::Gated(report) => {
-                        let _ = say_gated(report, &state);
-                    }
-                };
-                let onto = provable_cli::nix::Land {
-                    remote: taking.remote.clone(),
-                    branch: taking.branch.clone(),
-                };
-                provable_cli::attempt::admit(&NixCli, &there, Some(&onto), Some(attempt), &mut said)
-            };
-            use provable_cli::take::Took;
-            // What the repository says moves with the input runs in its development shell,
-            // in the take's checkout, told the commit taken.
-            let mut also = |checkout: &std::path::Path, words: &[String], commit: &str| -> Result<(), String> {
-                let provable = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
-                let output = std::process::Command::new(provable)
-                    .args(["shell", "--flake"])
-                    .arg(checkout)
-                    .arg("--")
-                    // `{commit}` in a word is the commit taken.
-                    .args(words.iter().map(|word| word.replace("{commit}", commit)))
-                    .current_dir(checkout)
-                    .stdin(std::process::Stdio::null())
-                    .output()
-                    .map_err(|e| format!("{}: {e}", words.join(" ")))?;
-                match output.status.success() {
-                    true => Ok(()),
-                    false => {
-                        let said = String::from_utf8_lossy(&output.stderr);
-                        let last: Vec<&str> = said.lines().rev().take(8).collect();
-                        Err(format!(
-                            "{}: {}",
-                            output.status,
-                            last.into_iter().rev().collect::<Vec<_>>().join(" | ")
-                        ))
-                    }
-                }
-            };
-            let took = provable_cli::take::take(&NixCli, &taking, &mut admit_there, &mut also);
-            // The machine's status says how the take ended, and what it brought.
-            provable_cli::check::publish_status(&options.cache.root, &taking.state);
-            match took {
-                Ok(Took::NoChannel { url, reference }) => {
-                    println!(
-                        "provable take: {url} has no {reference} yet; nothing to take for {}",
-                        taking.input
-                    );
-                    ExitCode::SUCCESS
-                }
-                Ok(Took::NotYet { commit, fetches }) => {
-                    println!(
-                        "provable take: the channel of {} admitted {commit}, and the input still fetches {fetches}: \
-                         what it names has not moved yet; nothing taken, and it is looked at again",
-                        taking.input
-                    );
-                    ExitCode::SUCCESS
-                }
-                Ok(Took::Current { commit }) => {
-                    println!(
-                        "provable take: {} is at {commit}, the commit its channel admitted; nothing to take",
-                        taking.input
-                    );
-                    ExitCode::SUCCESS
-                }
-                Ok(Took::Held(before)) => {
-                    println!(
-                        "provable take: {} is held at {}: {} was tried at {} from this commit of {} ({}) and ended {}: {}. \
-                         It is tried again when the channel names another commit or {} moves",
-                        taking.input,
-                        before.from,
-                        before.commit,
-                        before.at,
-                        before.branch,
-                        before.branch_at,
-                        before.ended.name(),
-                        before.said,
-                        before.branch
-                    );
-                    ExitCode::from(1)
-                }
-                Ok(Took::Tried(record)) => {
-                    println!("provable take: {}: {}", record.ended.name(), record.said);
-                    // What it brought, one commit that claims something to a line.
-                    for line in record.span.iter().flat_map(|span| span.said()) {
-                        println!("  {line}");
-                    }
-                    if let Some(why) = &record.span_unread {
-                        println!("  what it brings could not be read: {why}");
-                    }
-                    // The input's repository, where one here admitted the commit, is told.
-                    for told in
-                        provable_cli::take::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record)
-                    {
-                        println!("  told: {}", told.display());
-                    }
-                    // And said where the repository's channel is published, for whoever
-                    // can read the repository: how it ended, in commits and check names.
-                    let said = provable_cli::gate::say_taken(
-                        &NixCli,
-                        &GateOptions {
-                            flake: taking.flake.clone(),
-                            state: taking.state.clone(),
-                            target: options.target.clone(),
-                            commit: None,
-                            cache: options.binary_cache.clone(),
-                            cache_root: options.cache.root.clone(),
-                            wait: Default::default(),
-                            wait_poll: Default::default(),
-                            publish: false,
-                            hints: vec![],
-                        },
-                        &record.took(),
-                    );
-                    match said {
-                        Ok(Some(said)) => println!(
-                            "  said: {} ({}){}{}",
-                            said.reference,
-                            said.at,
-                            if said.signed { ", signed" } else { "" },
-                            said.pushed
-                                .map(|remote| format!(", pushed to {remote}"))
-                                .unwrap_or_default()
-                        ),
-                        Ok(None) => {}
-                        // What the take did stands; that it was not said is said.
-                        Err(why) => println!("  not said where its channel is published: {why}"),
-                    }
-                    match record.ended {
-                        provable_cli::take::TakeEnded::Admitted { .. } => ExitCode::SUCCESS,
-                        _ => ExitCode::from(1),
-                    }
-                }
-                Err(message) => fail("take", message),
-            }
-        }
-        Request::Landed(looking, mut options) => {
-            use provable_cli::landed::{Asks, Looked};
-            warn_if_stale(&NixCli);
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("admit --due", format!("interrupts cannot be caught: {error}")),
-            };
-            let system = NixCli.system().unwrap_or_default();
-            let state = options.state.clone();
-            // Each target is admitted as `provable admit` admits one, in the checkout made
-            // for the look, with this repository's records.
-            let mut admit_there = |checkout: &std::path::Path, target: &str, asks: Asks| {
-                let there = AdmitOptions {
-                    flake: checkout.into(),
-                    target: target.to_owned(),
-                    state: options.state.clone(),
-                    cache: options.cache.clone(),
-                    binary_cache: options.binary_cache.clone(),
-                    wait: match asks {
-                        Asks::Others => options.wait,
-                        Asks::Nobody => Some(std::time::Duration::ZERO),
-                    },
-                    hints: options.hints.clone(),
-                    interrupted: options.interrupted.clone(),
-                    jobs: options.jobs,
-                    of: Default::default(),
-                };
-                // Whether what the gate found wanting is all another system's to make, and
-                // was waited for and did not come: a machine of that system may yet make it,
-                // with no new commit. What no machine could make (a build that reads the
-                // flake's revision), or one answered that it could not, is not waited for,
-                // and asking again would end the same.
-                // Where nobody was asked or waited for now, it may come all the same.
-                let mut elsewhere = false;
-                let mut said = |step: Step| match step {
-                    Step::OffLine { off, .. } => eprintln!("provable admit --due: {target}: {}", off.said()),
-                    Step::Checked(report) => print(report, "prove", "checks"),
-                    Step::Built(built) => {
-                        let _ = say_built(built, &state);
-                    }
-                    Step::Gated(report) => {
-                        let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
-                        let may_come = |on: &str| {
-                            asks == Asks::Nobody
-                                || report.waited.iter().any(|wait| {
-                                    wait.system == on && !wait.held && (wait.said.is_none() || wait.other_keys)
-                                })
-                        };
-                        elsewhere =
-                            !unmet.is_empty() && unmet.iter().all(|r| r.system != system && may_come(&r.system));
-                        let _ = say_gated(report, &state);
-                    }
-                };
-                let ended = provable_cli::attempt::admit(&NixCli, &there, None, None, &mut said)?;
-                let again = match ended.came {
-                    Came::Error => return Err(ended.said),
-                    // Off its line until the branch or the channel moves, which a new look sees.
-                    Came::OffLine => false,
-                    Came::Admitted | Came::BuildsFailed | Came::ChecksFailed => false,
-                    Came::NotPublished | Came::Interrupted | Came::CutShort => true,
-                    Came::Refused => elsewhere,
-                };
-                Ok(provable_cli::landed::Judged {
-                    came: ended.came,
-                    again,
-                })
-            };
-            let looked = provable_cli::landed::look(&NixCli, &looking, &mut admit_there);
-            provable_cli::check::publish_status(&options.cache.root, &options.state);
-            let branch = format!("{} of {}", looking.branch, looking.remote);
-            match looked {
-                Ok(Looked::Settled { commit }) => {
-                    if !brief() {
-                        println!(
-                            "provable admit --due: {branch} names {commit}, which every target that judges it has judged"
-                        );
-                    }
-                    ExitCode::SUCCESS
-                }
-                Ok(Looked::Waiting { commit, seconds }) => {
-                    if !brief() {
-                        println!(
-                            "provable admit --due: {branch} names {commit}; what is not admitted there yet is asked again in {seconds}s"
-                        );
-                    }
-                    ExitCode::SUCCESS
-                }
-                Ok(Looked::NoTarget { commit }) => {
-                    if !brief() {
-                        println!("provable admit --due: no target of {commit} judges {branch} (on.branch)");
-                    }
-                    ExitCode::SUCCESS
-                }
-                Ok(Looked::Admitted {
-                    commit,
-                    targets,
-                    earlier,
-                }) => {
-                    // One still waiting there is no failure of this look: it is the newer
-                    // commit that is asked for.
-                    for (commit, target, judged) in &earlier {
-                        let came = match judged {
-                            Ok(judged) if judged.came == Came::Admitted => {
-                                "admitted, on what was asked for before the branch moved on"
-                            }
-                            Ok(judged) if judged.again => "what was asked for is not there yet",
-                            Ok(_) => "not admitted; its record says why",
-                            Err(why) => why,
-                        };
-                        println!("provable admit --due: {target} at {commit} ({branch}, earlier): {came}");
-                    }
-                    let mut all = true;
-                    for (target, judged) in &targets {
-                        let came = match judged {
-                            Ok(judged) if judged.came == Came::Admitted => "admitted".to_owned(),
-                            Ok(judged) if judged.came == Came::OffLine => {
-                                "not judged: it could not land, as said above".to_owned()
-                            }
-                            Ok(judged) if judged.again => "not admitted yet; asked again at the next look".to_owned(),
-                            Ok(_) => "not admitted; its record says why".to_owned(),
-                            Err(why) => format!("could not be judged: {why}"),
-                        };
-                        all = all && matches!(judged, Ok(judged) if judged.came == Came::Admitted);
-                        println!("provable admit --due: {target} at {commit} ({branch}): {came}");
-                    }
-                    if all { ExitCode::SUCCESS } else { ExitCode::from(1) }
-                }
-                Err(message) => fail("admit --due", message),
-            }
-        }
-        Request::Admit(mut options, then_recheck, attempt) => {
-            warn_if_stale(&NixCli);
-            let began = std::time::Instant::now();
-            // What is admitted, taken once, first: its checks, builds and judgement, and the
-            // recheck behind it, are all of this commit (docs/design.md, A run's subject).
-            let asked = match &options.of {
-                provable_cli::subject::Of::Rev(rev) => rev.clone(),
-                _ => "HEAD".to_owned(),
-            };
-            let subject = match provable_cli::subject::take(&options.flake, &provable_cli::subject::Of::Rev(asked)) {
-                Ok(Some(subject)) => subject,
-                Ok(None) => {
-                    eprintln!(
-                        "provable admit: {} is not in a Git repository, so it has no commit to admit",
-                        options.flake.display()
-                    );
-                    return ExitCode::from(2);
-                }
-                Err(why) => return fail("admit", why),
-            };
-            // Said first as well as by the gate: until it lands, the message can be amended.
-            if let Ok(Some(said)) = provable_cli::claims::unread_of(&options.flake, &subject.commit) {
-                println!("claims: warning: {said}");
-            }
-            options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
-            options.interrupted = match provable_supervise::interrupt_flag() {
-                Ok(flag) => flag,
-                Err(error) => return fail("admit", format!("interrupts cannot be caught: {error}")),
-            };
-            let state = options.state.clone();
-            // The target may ask for the recheck itself (`recheckAfter`).
-            let asked = std::cell::Cell::new(then_recheck);
-            // What the gate spent waiting for another machine is none of this run's work: the
-            // recheck's time is a share of the work.
-            let waited = std::cell::Cell::new(0u64);
-            let mut said = |step: Step| match step {
-                // The last line says it.
-                Step::OffLine { ends: true, .. } => {}
-                Step::OffLine { off, ends: false } => eprintln!(
-                    "provable admit: warning: {}, or the channel stays where it is",
-                    off.said()
-                ),
-                Step::Checked(report) => print(report, "prove", "checks"),
-                Step::Built(built) => {
-                    let _ = say_built(built, &state);
-                }
-                Step::Gated(report) => {
-                    asked.set(asked.get() || report.recheck_after);
-                    waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
-                    let _ = say_gated(report, &state);
-                }
-            };
-            let ended = provable_cli::attempt::admit(&NixCli, &options, None, attempt.as_deref(), &mut said);
-            // The machine's status says what the gate decided, after the checks' run said
-            // what they found.
-            provable_cli::check::publish_status(&options.cache.root, &options.state);
-            if ended
-                .as_ref()
-                .is_ok_and(|ended| !matches!(ended.came, Came::OffLine | Came::Interrupted | Came::Error))
-                && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
-            {
-                let checked = Options {
-                    flake: options.flake.clone(),
-                    state: options.state.clone(),
-                    only: vec![],
-                    cache: options.cache.clone(),
-                    interrupted: Default::default(),
-                    recheck: false,
-                    jobs: 1,
-                    select: Default::default(),
-                    of: provable_cli::subject::Of::Rev(subject.commit.clone()),
-                };
-                let worked = began
-                    .elapsed()
-                    .saturating_sub(std::time::Duration::from_secs(waited.get()));
-                recheck_behind(&checked, worked);
-            }
-            match ended {
-                Ok(ended) => match ended.came {
-                    Came::Admitted => ExitCode::SUCCESS,
-                    Came::Interrupted => ExitCode::from(130),
-                    Came::Error => fail("admit", ended.said),
-                    _ => {
-                        println!("provable admit: {}", ended.said);
-                        ExitCode::from(1)
-                    }
-                },
-                Err(message) => fail("admit", message),
-            }
-        }
+            .map(|report| say_gated(&report, &options.state)),
+        ),
+        Request::Take(taking, options) => ended("take", take(&taking, options)),
+        Request::Landed(looking, options) => ended("admit --due", admit_due(&looking, options)),
+        Request::Admit(options, then_recheck, attempt) => ended("admit", admit(options, then_recheck, attempt)),
         Request::Attempt {
             flake,
             state,
             target,
             name,
             json,
-        } => match provable_cli::attempt::show(&flake, &state, &target, name.as_deref()) {
-            Ok(Some(shown)) => {
-                match json {
-                    true => println!(
-                        "{}",
-                        String::from_utf8_lossy(&provable_records::encode(&shown).expect("JSON"))
-                    ),
-                    false => println!("provable show attempt: {}", shown.said()),
-                }
-                ExitCode::SUCCESS
-            }
-            Ok(None) => {
-                println!("provable show attempt: no such attempt on {target} is recorded here");
-                ExitCode::from(1)
-            }
-            Err(why) => fail("show attempt", why),
-        },
-        Request::Run(options) => {
-            warn_if_stale(&NixCli);
-            let prepared = match prepare_run(&NixCli, &options) {
-                Ok(prepared) => prepared,
-                Err(message) => return fail("run", message),
-            };
-            eprintln!(
-                "provable run: {} in {} (scratch {}, kept until its next run)",
-                options.check,
-                prepared.directory.display(),
-                prepared.scratch.display()
-            );
-            match start(&prepared) {
-                Ok(status) => {
-                    eprintln!(
-                        "provable run: {status}; scratch kept until its next run at {}",
-                        prepared.scratch.display()
-                    );
-                    // A signal has no exit code; 128 + its number is what a shell reports.
-                    use std::os::unix::process::ExitStatusExt;
-                    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
-                    ExitCode::from(u8::try_from(code).unwrap_or(1))
-                }
-                Err(error) => fail("run", format!("{} could not be started: {error}", prepared.program)),
-            }
-        }
-        Request::Update(options, only) => {
-            warn_if_stale(&NixCli);
-            match update(&NixCli, &options, &only) {
-                Ok(updated) => {
-                    for check in &updated {
-                        for (path, written) in &check.files {
-                            let what = if *written { "written" } else { "already up to date" };
-                            println!("provable update: {}: {path} {what}", check.check);
-                        }
-                    }
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail("update", message),
-            }
-        }
+        } => ended(
+            "show attempt",
+            show_attempt(&flake, &state, &target, name.as_deref(), json),
+        ),
+        Request::Run(options) => ended("run", run_check(&options)),
+        Request::Update(options, only) => ended("update", update_files(&options, &only)),
         Request::ShellEnv {
-            flake: _,
             attribute,
             cache,
             format,
             within,
-            deferred: _,
-        } if !within.is_empty() => {
-            say_command_used(&cache);
-            // A prompt: where the session is decides the project, and a shell that cannot be
-            // loaded is said, never a reason for the prompt to fail.
-            let here = match std::env::current_dir() {
-                Ok(here) => here,
-                Err(error) => return fail("shell-env", format!("the current directory: {error}")),
-            };
-            let prompt = hook::prompt(
-                &NixCli,
-                &here,
-                &within,
-                attribute.as_deref(),
-                &cache,
-                format.unwrap_or(Format::Posix),
-                &|name| std::env::var(name).ok(),
-            );
-            if let Some(said) = prompt.said {
-                eprintln!("{said}");
-            }
-            print!("{}", prompt.evaluate);
-            ExitCode::SUCCESS
-        }
+            ..
+        } if !within.is_empty() => ended("shell-env", shell_prompt(&within, attribute.as_deref(), &cache, format)),
         Request::ShellEnv {
             flake,
             attribute,
             cache,
             format,
-            within: _,
             deferred,
-        } => {
-            let lines = if deferred {
-                std::env::current_exe()
-                    .map_err(|error| format!("provable's own path: {error}"))
-                    .and_then(|provable| hook::deferred(&NixCli, &provable, &flake, attribute.as_deref(), &cache))
-            } else {
-                say_command_used(&cache);
-                match format {
-                    None => shell_env(&NixCli, &flake, attribute.as_deref(), &cache),
-                    Some(format) => session(&NixCli, &flake, attribute.as_deref(), &cache)
-                        .map(|session| hook::exports(&session, format, |name| std::env::var(name).ok())),
-                }
-            };
-            match lines {
-                Ok(lines) => {
-                    print!("{lines}");
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail("shell-env", message),
-            }
-        }
-        Request::ShellHook { shell, within, cache } => {
-            let script = std::env::current_exe()
-                .map_err(|error| format!("provable's own path: {error}"))
-                .and_then(|provable| {
-                    let mut folders = vec![];
-                    for dir in &within {
-                        folders.push(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
-                    }
-                    let attribute = provable_cli::run::default_shell(&NixCli.system()?);
-                    hook::hold_command(&NixCli, &provable, &cache)?;
-                    Ok(hook::script(shell, &provable, &folders, &attribute, &cache))
-                });
-            match script {
-                Ok(script) => {
-                    print!("{script}");
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail("shell-hook", message),
-            }
-        }
+            ..
+        } => ended(
+            "shell-env",
+            shell_lines(&flake, attribute.as_deref(), &cache, format, deferred),
+        ),
+        Request::ShellHook { shell, within, cache } => ended("shell-hook", shell_hook(shell, &within, &cache)),
         Request::Shell {
             flake,
             attribute,
             cache,
-            mut command,
-        } => {
-            let session = match session(&NixCli, &flake, attribute.as_deref(), &cache) {
-                Ok(session) => session,
-                Err(message) => return fail("shell", message),
-            };
-            if command.is_empty() {
-                // The caller's own interactive shell, as the system names it.
-                command.push(
-                    std::env::var("SHELL")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("/bin/sh".into()),
-                );
-            }
-            match start_session(&session, &command) {
-                Ok(status) => {
-                    use std::os::unix::process::ExitStatusExt;
-                    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
-                    ExitCode::from(u8::try_from(code).unwrap_or(1))
-                }
-                Err(error) => fail("shell", format!("{} could not be started: {error}", command[0])),
+            command,
+        } => ended("shell", shell(&flake, attribute.as_deref(), &cache, command)),
+    }
+}
+
+fn show_signal(state: &Path, runs: usize, json: bool) -> Done {
+    let (signals, unread) = provable_cli::signal::runs(state, runs)?;
+    let report = provable_cli::signal::json(state, &signals, &unread);
+    say(json, &report, || vec![provable_cli::signal::said(&report)]);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> ExitCode {
+    use provable_cli::status::Level;
+    let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
+    let now = provable_observe::now_ms();
+    let deploy = deploy::default_root();
+    let status = provable_cli::status::status_with(folders, cache.as_deref(), deploy.as_deref(), now);
+    say(json, &status, || provable_cli::status::said(&status));
+    match status.level {
+        Level::Ok => ExitCode::SUCCESS,
+        Level::Attention => ExitCode::from(NOT_NOW),
+        Level::Failing => ExitCode::from(1),
+    }
+}
+
+fn show_taken(input: &str, folders: &[PathBuf], json: bool) -> ExitCode {
+    use provable_cli::take::{Stands, stands_said, taken, taken_json};
+    let (newest, stands) = taken(input, folders);
+    say(json, &taken_json(input, newest.as_deref(), &stands), || {
+        let first = match &newest {
+            Some(commit) => format!("the newest commit of {input} a take here is of is {commit}"),
+            None => format!("no take of {input} is recorded here"),
+        };
+        let each = stands
+            .iter()
+            .map(|(folder, stands)| format!("  {}", stands_said(folder, stands)));
+        std::iter::once(format!("provable show taken: {first}"))
+            .chain(each)
+            .collect()
+    });
+    zero_if(stands.iter().all(|(_, stands)| matches!(stands, Stands::At(_))))
+}
+
+fn say_sample(found: Result<serde_json::Value, String>) -> ExitCode {
+    match found {
+        Ok(found) => {
+            eprintln!("{}", provable_cli::sample::first_line(&found));
+            say(true, &found, Vec::new);
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("provable sample: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn sample_there(machine: &str, words: &[String]) -> ExitCode {
+    use provable_cli::reach::{NOT_REACHED, command};
+    let ended = command(machine, words)
+        .and_then(|mut command| command.status().map_err(|error| format!("ssh {machine}: {error}")));
+    match ended.map(|status| status.code()) {
+        // What it printed is that machine's answer, and so is how it ended.
+        Ok(Some(code)) if code != NOT_REACHED => return ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Ok(_) => eprintln!(
+            "provable sample: {machine} was not reached, or was lost before it answered: this says nothing of the run"
+        ),
+        Err(why) => eprintln!("provable sample: {machine} could not be asked: {why}"),
+    }
+    ExitCode::from(NOT_REACHED as u8)
+}
+
+fn hint_send(to: &[String]) -> ExitCode {
+    let mut reached = true;
+    for (machine, told) in provable_cli::hint::send(to) {
+        match told {
+            Ok(()) => println!("{machine} was told to look"),
+            Err(why) => {
+                reached = false;
+                println!("{machine} could not be told to look: {why}");
             }
         }
     }
+    zero_if(reached)
+}
+
+fn hint_drain() -> ExitCode {
+    match provable_cli::hint::drain_standard_input() {
+        0 => {}
+        1 => println!("provable machine hint: told to look"),
+        hints => println!("provable machine hint: told to look, {hints} times"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Nothing on standard output, which may be the turn's file; and whoever would read
+/// standard error may be gone, which is no reason to stop.
+fn service_return(name: &str, holding: bool) -> ExitCode {
+    use std::io::Write as _;
+    let mut said = std::io::stderr();
+    match provable_effect::service::return_when_left(name, holding) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(settled)) => {
+            let _ = writeln!(said, "provable machine service: {settled}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            let _ = writeln!(said, "provable machine service: {why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn service(asked: ServiceAsked) -> Done {
+    use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart, restarting};
+    // A person's agents are loaded into their own session, and kept where launchd
+    // looks for them.
+    let own = |domain: Option<String>| domain.unwrap_or_else(|| format!("gui/{}", rustix::process::getuid().as_raw()));
+    let kept = |installed: Option<PathBuf>, label: &str| {
+        installed.unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join("Library/LaunchAgents")
+                .join(format!("{label}.plist"))
+        })
+    };
+    let pause = |long: std::time::Duration| std::thread::sleep(long);
+    // The command to run while an agent is stopped: its own output is its own.
+    let run = |command: &[String]| -> Result<(), String> {
+        let status = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .status()
+            .map_err(|error| format!("{} could not be started: {error}", command[0]))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{} ended with {status}", command[0]))
+        }
+    };
+    let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
+    let end = |process: u32| {
+        if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
+        }
+    };
+    let hands = Hands {
+        pause: &pause,
+        run: &run,
+        running: &provable_effect::service::running_as,
+        end: &end,
+    };
+    // One restart of a label at a time, unless whoever calls already holds its turn
+    // (a check that borrowed the service, which stops and starts it through here).
+    let ServiceAsked { request, holding } = asked;
+    let name = match &request {
+        ServiceRequest::Restart { label, .. }
+        | ServiceRequest::Remove { label, .. }
+        | ServiceRequest::Stop { label, .. } => label.clone(),
+    };
+    let _turn = provable_effect::service::turn(&name, holding, "provable machine service")?;
+    let outcome = match request {
+        ServiceRequest::Restart {
+            label,
+            plist,
+            installed,
+            domain,
+            running,
+            if_running,
+            while_stopped,
+            program,
+            within,
+        } => {
+            let agent = Agent {
+                installed: kept(installed, &label),
+                domain: own(domain),
+                label: label.clone(),
+                plist,
+                running,
+                if_running,
+                while_stopped,
+                program,
+                within,
+            };
+            let change = || restart(&Launchctl, &agent, &hands);
+            let done = match holding {
+                true => change(),
+                false => restarting(&label, "provable machine service", change)?,
+            };
+            done.map(|did| {
+                let took: Vec<String> = did
+                    .took
+                    .iter()
+                    .map(|(stage, long)| format!("{} {:.1}s", stage.said(), long.as_secs_f64()))
+                    .collect();
+                match did.did {
+                    Did::Left => format!("{label}: left as it is: loaded, unchanged and not running"),
+                    done => format!(
+                        "{label}: {}{}; it ran as {}, and now runs as {} ({})",
+                        match done {
+                            Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
+                            Did::Replaced => "installed and loaded",
+                            Did::Restarted => "restarted in place",
+                            _ => "found unloaded, loaded",
+                        },
+                        match did.outside.as_slice() {
+                            [] => String::new(),
+                            outside => format!(", after ending process {outside:?}, which ran it outside its agent"),
+                        },
+                        process(did.before),
+                        process(did.now),
+                        took.join(", ")
+                    ),
+                }
+            })
+        }
+        ServiceRequest::Stop {
+            label,
+            domain,
+            program,
+            within,
+        } => provable_effect::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands).map(
+            |outside| match outside.as_slice() {
+                [] => format!("{label}: stopped"),
+                outside => {
+                    format!("{label}: stopped, and process {outside:?}, which ran it outside its agent, ended")
+                }
+            },
+        ),
+        ServiceRequest::Remove {
+            label,
+            installed,
+            domain,
+            within,
+        } => remove(
+            &Launchctl,
+            &own(domain),
+            &label,
+            &kept(installed, &label),
+            within,
+            &pause,
+        )
+        .map(|there| match there {
+            true => format!("{label}: unloaded, and its property list removed"),
+            false => format!("{label}: nothing to take away: launchd did not have it, and no property list was there"),
+        }),
+    };
+    match outcome {
+        Ok(said) => {
+            println!("provable machine service: {said}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(failed) => {
+            eprintln!(
+                "provable machine service: it failed to {}: {}",
+                failed.stage.said(),
+                failed.why
+            );
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
+fn mark(what: &str, marks: PathBuf, planted: Option<String>, files: Vec<PathBuf>) -> Done {
+    use provable_cli::marks;
+    let short = |marker: &str| marker.chars().take(12).collect::<String>();
+    let done = match what {
+        // The marker is printed once, here, for whoever plants it; what is kept is
+        // its hash and where they said it went.
+        "new" => marks::new().and_then(|marker| {
+            let said = planted.as_deref().unwrap_or("not said");
+            let written = marks::register(&marks, &marker, said, None)?;
+            println!("{marker}");
+            eprintln!(
+                "provable mark: marker {} written down as planted: {said}",
+                short(&written.marker)
+            );
+            Ok(0)
+        }),
+        "plant" => marks::plant(&marks, &files[0], planted.as_deref()).map(|written| {
+            println!(
+                "provable mark: marker {} planted: {}",
+                short(&written.marker),
+                written.planted
+            );
+            0
+        }),
+        "list" => {
+            let registered = marks::registered(&marks);
+            for marker in &registered {
+                println!(
+                    "{} planted {}: {}{}",
+                    short(&marker.marker),
+                    marker.at,
+                    marker.planted,
+                    match marks::in_place(marker) {
+                        Some(true) => "; in place",
+                        Some(false) => "; no longer in its file",
+                        None => "",
+                    }
+                );
+            }
+            if registered.is_empty() {
+                println!("provable mark: none written down in {}", marks.display());
+            }
+            Ok(0)
+        }
+        _ if files.iter().any(|file| !file.is_file()) => Err(format!(
+            "{} is not a file",
+            files.iter().find(|file| !file.is_file()).expect("one is not").display()
+        )),
+        _ => {
+            // Each file by its own path; what is seen is said with where this
+            // machine wrote down that it was planted, when it did.
+            let named: Vec<(String, &PathBuf)> = files.iter().map(|file| (file.display().to_string(), file)).collect();
+            let asked: Vec<(&str, &std::path::Path)> = named
+                .iter()
+                .map(|(name, file)| (name.as_str(), file.as_path()))
+                .collect();
+            let scanned = marks::scan(&asked);
+            let seen: Vec<serde_json::Value> = scanned
+                .seen
+                .iter()
+                .map(|seen| {
+                    let mut said = serde_json::to_value(seen).unwrap_or_default();
+                    said["planted"] = marks::planted(&marks, &seen.marker).into();
+                    said
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({ "scanned": scanned.scanned, "bytes": scanned.bytes, "seen": seen, "unread": scanned.unread })
+            );
+            match (scanned.unread.is_empty(), scanned.seen.is_empty()) {
+                (false, _) => Ok(2),
+                (true, false) => Ok(1),
+                (true, true) => Ok(0),
+            }
+        }
+    };
+    done.map(ExitCode::from)
+}
+
+/// One turn of the repository's gate, each part by its own command and in this order: a
+/// take may move the branch, which the admissions then judge. A part that could not be done
+/// does not stop the rest: each says what it found, and the turn ends as the worst of them
+/// did.
+fn gate_turn(turn: &GateTurn) -> Done {
+    let provable = this_program()?;
+    let flake = turn.flake.display().to_string();
+    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
+    let wait = turn.wait.map_or(vec![], |wait| words(&["--wait", &wait.to_string()]));
+    let mut parts: Vec<Vec<String>> = vec![];
+    for input in &turn.inputs {
+        let mut part = words(&["take", "--brief", "--flake", &flake]);
+        part.extend(words(&["--branch", &turn.branch, "--remote", &turn.remote]));
+        part.extend(words(&["--channel", &input.channel, "--project", &input.project]));
+        part.extend(wait.clone());
+        for key in &input.signed_by {
+            part.extend(words(&["--signed-by", key]));
+        }
+        part.extend(words(&[&input.name, &turn.target]));
+        parts.push(part);
+    }
+    parts.push(words(&["prove", "--due", "--brief", "--flake", &flake]));
+    let mut admit = words(&["admit", "--due", "--brief", "--flake", &flake]);
+    admit.extend(words(&["--remote", &turn.remote, "--branch", &turn.branch]));
+    admit.extend(wait);
+    parts.push(admit);
+    let mut worst = 0u8;
+    for part in &parts {
+        // 0: done, or nothing to do. 1: held or not admitted, which its records
+        // say. Anything else: it could not be tried, which is said here.
+        let ended = match std::process::Command::new(&provable).args(part).status() {
+            Ok(status) => status.code().map_or(2, |code| code.clamp(0, 255) as u8),
+            Err(error) => {
+                eprintln!("provable gate: {}: {error}", provable.display());
+                2
+            }
+        };
+        if ended > 1 {
+            // A take is named by its input, which is the word before its target.
+            let named = match part[0].as_str() {
+                "take" => format!("take {}", part[part.len() - 2]),
+                _ => part[..2].join(" "),
+            };
+            eprintln!("provable gate: provable {named} could not be done (exit {ended})");
+        }
+        worst = worst.max(ended.min(2));
+    }
+    Ok(ExitCode::from(worst))
+}
+
+fn machine_answer(proves: &provable_cli::answer::Proves) -> Done {
+    use provable_cli::answer::Came;
+    let say = |what: &str| {
+        let now = provable_steps::timestamp(std::time::SystemTime::now());
+        println!("{now} provable machine answer {}: {what}", proves.name);
+    };
+    // What a request came to is said to the gate that made it, and here: it is no failure of
+    // this job.
+    match provable_cli::answer::answer(proves, say)? {
+        Came::Nothing | Came::Waits { .. } => {}
+        Came::Proved(commit) => say(&format!("proved {commit}")),
+        Came::Refused(why) => say(&why),
+        Came::Later(why) => say(&format!("{why}; next time")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn machine_turn(asked: &provable_cli::turn::Asked, command: &[String]) -> Done {
+    let turn = provable_cli::turn::turn_soon(
+        asked,
+        |asked, wait| {
+            eprintln!(
+                "provable machine turn: {} waits: {}",
+                asked.name,
+                provable_cli::turn::said(asked, wait)
+            );
+        },
+        |seconds| {
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            provable_observe::now_ms() as u64 / 1000
+        },
+    )?;
+    // Not its turn, as was said: it asks again at its next interval.
+    let Ok(turn) = turn else {
+        return Ok(ExitCode::from(NOT_NOW));
+    };
+    let status = std::process::Command::new(&command[0]).args(&command[1..]).status();
+    turn.end();
+    let status = status.map_err(|error| format!("{}: {error}", command[0]))?;
+    Ok(ExitCode::from(status.code().map_or(1, |code| code.clamp(0, 255) as u8)))
+}
+
+fn authority_sync(flake: &Path, routes: Option<&str>, machine: &str, keys_only: bool) -> Done {
+    let reference = NixCli.resolve(flake)?.reference;
+    let declared = provable_cli::authorities::declared(&NixCli, &reference)?;
+    let routes = machine_routes(routes)?;
+    let synced = match keys_only {
+        true => provable_cli::authorities::make_keys(flake, &declared, machine, &routes),
+        false => provable_cli::authorities::sync(flake, &declared, machine, &routes),
+    }?;
+    for one in &synced {
+        println!(
+            "provable authority sync: {} {}: {}",
+            one.authority, one.what, one.public
+        );
+    }
+    Ok(zero_if(synced.iter().all(|one| one.what != "differs")))
+}
+
+fn prove(mut options: Options, target: Option<String>, then_recheck: bool, observer: Option<Observer>) -> Done {
+    warn_if_stale(&NixCli);
+    let began = std::time::Instant::now();
+    // A target's checks: the ones it requires of this machine's system, as `admit` runs, as
+    // the run's subject declares them: taken once here, and the run is of it.
+    let mut offered: Option<Vec<String>> = None;
+    if let Some(target) = &target {
+        let reference = match provable_cli::subject::take(&options.flake, &options.of)? {
+            Some(subject) => {
+                let reference = subject.reference.clone();
+                options.of = provable_cli::subject::Of::Taken(Box::new(subject));
+                reference
+            }
+            None => NixCli.resolve(&options.flake)?.reference,
+        };
+        let mut required = provable_cli::admit::required_checks(&NixCli, &reference, target)?;
+        let none_of = |what: String| {
+            println!(
+                "provable prove: the target {target} requires {what} of {}",
+                required.system
+            );
+            Ok(ExitCode::SUCCESS)
+        };
+        if required.checks.is_empty() {
+            return none_of("no check".into());
+        }
+        if !options.only.is_empty() {
+            required.checks.retain(|check| options.only.contains(check));
+        }
+        if required.checks.is_empty() {
+            return none_of(format!("none of {}", options.only.join(", ")));
+        }
+        options.only = required.checks;
+        offered = Some(required.offered);
+    }
+    options.interrupted = interrupts()?;
+    let report = match &offered {
+        Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref()),
+        None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
+    }?;
+    print(&report, "prove", "checks");
+    // Asked for here, or by the flake for every run; a run that was itself a recheck has
+    // done it.
+    if !report.interrupted
+        && !options.recheck
+        && (then_recheck || flake_rechecks(&options.flake, report.subject.as_ref()))
+    {
+        recheck_behind(&of_the_run(&options, report.subject.as_ref()), began.elapsed());
+    }
+    say_short(&report, "prove");
+    Ok(match () {
+        () if report.interrupted => ExitCode::from(130),
+        () if report.all_passed() => ExitCode::SUCCESS,
+        // Nothing failed, and not everything was observed.
+        () if report.only_not_now() => ExitCode::from(NOT_NOW),
+        () => ExitCode::from(1),
+    })
+}
+
+fn prove_due(mut options: Options) -> Done {
+    options.interrupted = interrupts()?;
+    // The checks that are due, then a reading on a parent's code for a claim short of
+    // them there, then the store's collection, as the scheduler runs them.
+    let provable_cli::due::Looked {
+        checks: looked,
+        readings,
+        collection,
+    } = provable_cli::due::look(&NixCli, &options);
+    for run in readings {
+        let parent = provable_cli::git::short(&run.parent);
+        match &run.ran {
+            Ok(report) => println!(
+                "provable prove --due: {} on the parent's code ({parent}) for a claim's readings: {}",
+                run.check,
+                report
+                    .outcomes
+                    .iter()
+                    .map(|o| format!("{} {:?}", o.name, o.record.state))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Err(error) => {
+                eprintln!(
+                    "provable prove --due: {} could not run on the parent's code ({parent}): {error}",
+                    run.check
+                )
+            }
+        }
+    }
+    // What the collection came to fails nothing of the checks'.
+    if let Some(collection) = collection {
+        let _ = say_collection(collection, "prove --due");
+    }
+    // Each look publishes the machine's status, so what depends on the time (a
+    // scheduled check overdue) is said as the time passes, by the machine's own clock.
+    if matches!(looked, Ok(provable_cli::due::Due::Nothing(_))) {
+        provable_cli::check::publish_status(&options.cache.root, &options.state);
+    }
+    match looked? {
+        provable_cli::due::Due::Nothing(scheduled) => {
+            let said: Vec<String> = scheduled
+                .iter()
+                .map(|(name, until)| format!("{name} in {}", short_duration(*until)))
+                .collect();
+            match said.is_empty() {
+                true => println!("provable prove --due: no check runs of itself (`on.every`)"),
+                false => println!("provable prove --due: nothing is due; next: {}", said.join(", ")),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        provable_cli::due::Due::Ran(report) => {
+            print(&report, "due", "checks");
+            say_short(&report, "prove --due");
+            Ok(match report.interrupted {
+                true => ExitCode::from(130),
+                // What could not observe now is due again at the next look, which is
+                // what `due` is for: no failure.
+                false => zero_if(report.all_passed() || report.only_not_now()),
+            })
+        }
+    }
+}
+
+/// The target a change is read of when none is said: the one judged here, or published by a
+/// remote.
+fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -> Result<String, String> {
+    let judged = std::fs::read_dir(state.join("admissions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok());
+    let published = channels
+        .iter()
+        .filter_map(|published| published.channels.as_ref().ok())
+        .flatten()
+        .map(|(target, _)| target.clone());
+    let mut targets: std::collections::BTreeSet<String> = judged.chain(published).collect();
+    match targets.len() {
+        0 | 1 => Ok(targets.pop_first().unwrap_or_else(|| "main".into())),
+        _ => Err(format!(
+            "this repository's targets are {}: say which with --target",
+            targets.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Where one change stands, waited for when asked; or the board of the newest ones.
+fn show_change(asked: ChangeAsked) -> Done {
+    use provable_cli::brought::Fetched;
+    use provable_cli::change::{Asked, Change, Published, State, board, change, moved, published, recent, said};
+    let flake = &asked.flake;
+    let named = format!("{}^{{commit}}", asked.commit);
+    let whole = provable_cli::git::git(flake, &["rev-parse", "--verify", "--quiet", &named])
+        .map_err(|_| format!("{:?} names no commit of {}", asked.commit, flake.display()))?;
+    let mut channels = published(flake);
+    let target = match &asked.target {
+        Some(target) => target.clone(),
+        None => only_target(&asked.state, &channels)?,
+    };
+    let cache = asked
+        .cache
+        .clone()
+        .or_else(provable_cli::cache::CacheConfig::default_root);
+    let deploy = deploy::default_root();
+    // Who takes this repository, and by which keys, as the machine's file says.
+    let declared = provable_cli::machine::known().followers(flake);
+    // Another machine's word for what it deploys and takes: its own status.
+    type Said = Vec<(String, Result<serde_json::Value, String>)>;
+    let ask = || -> Said {
+        let machines = asked.machines.iter();
+        machines
+            .map(|machine| (machine.clone(), provable_cli::reach::status(machine)))
+            .collect()
+    };
+    let read = |commit: &str, channels: &[Published], said_by: &Said, fetched: &Fetched| -> Change {
+        change(&Asked {
+            repository: flake,
+            state: &asked.state,
+            target: &target,
+            commit,
+            cache: cache.as_deref(),
+            deploy: deploy.as_deref(),
+            machines: said_by,
+            takers: &asked.takers,
+            signed_by: &asked.signed_by,
+            declared: &declared,
+            channels,
+            fetched,
+        })
+    };
+    let now = || provable_steps::timestamp(std::time::SystemTime::now());
+    // The board: the newest changes, each read as one is, with every machine asked once for
+    // all of them; as a page, or as the documents it is drawn from.
+    if let Some(count) = asked.board {
+        let (said_by, fetched) = (ask(), Fetched::default());
+        let changes: Vec<Change> = recent(flake, count)
+            .iter()
+            .map(|commit| read(commit, &channels, &said_by, &fetched))
+            .collect();
+        let of = flake
+            .canonicalize()
+            .ok()
+            .and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| flake.display().to_string());
+        say(asked.json, &changes, || {
+            vec![board(&changes, &format!("{of}, target {target}"), &now())]
+        });
+        return Ok(ExitCode::SUCCESS);
+    }
+    let began = std::time::Instant::now();
+    let mut before: Option<Change> = None;
+    let found = loop {
+        let found = read(&whole, &channels, &ask(), &Fetched::default());
+        // A change that waits may yet move, and one that could not be looked at may yet be;
+        // one that is done or held will not.
+        if !found.stands.unsettled() || began.elapsed().as_secs() >= asked.wait {
+            break found;
+        }
+        // What the wait sees, on standard error as it sees it: all of it at first, then what
+        // changed.
+        let news = match &before {
+            None => said(&found),
+            Some(before) => moved(before, &found),
+        };
+        if !news.is_empty() {
+            eprintln!("at {}:", now());
+            news.iter().for_each(|line| eprintln!("{line}"));
+        }
+        before = Some(found);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        channels = published(flake);
+    };
+    say(asked.json, &found, || said(&found));
+    Ok(zero_if(matches!(found.stands, State::Done)))
+}
+
+fn converge(cache: Option<PathBuf>, machines: Vec<String>, hints: Vec<String>, wait: u64, json: bool) -> Done {
+    use provable_cli::change::State;
+    use provable_cli::converge;
+    let options = converge::Options {
+        cache: cache
+            .or_else(provable_cli::cache::CacheConfig::default_root)
+            .ok_or("this machine has no cache folder: say where with --cache")?,
+        deploy: deploy::default_root(),
+        machines,
+        hints: match hints.is_empty() {
+            true => told_to_look(),
+            false => hints,
+        },
+        wait: std::time::Duration::from_secs(wait),
+    };
+    let found = converge::wait(&options, &mut |line| eprintln!("{line}"));
+    say(json, &found, || converge::said(&found));
+    Ok(match found.stands {
+        State::Done => ExitCode::SUCCESS,
+        State::Held => ExitCode::from(1),
+        State::Waiting => ExitCode::from(NOT_NOW),
+        State::Unread | State::NotSeen => ExitCode::from(2),
+    })
+}
+
+fn show_evidence(options: &provable_cli::evidence::Options, lean: Option<PathBuf>, json: bool) -> Done {
+    use provable_cli::evidence;
+    let chain = evidence::gather(options)?;
+    if let Some(file) = &lean {
+        std::fs::write(file, evidence::lean(&chain)).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    if !json {
+        return Ok(say_evidence(&chain));
+    }
+    say(true, &evidence::json(&chain), Vec::new);
+    Ok(zero_if(evidence::complete(&chain)))
+}
+
+fn show_due(options: &GateOptions) -> Done {
+    use provable_cli::outstanding::{outstanding, passed, said};
+    let outstanding = outstanding(&NixCli, options)?;
+    for line in said(&options.target, &outstanding) {
+        println!("{line}");
+    }
+    Ok(passed(&outstanding).map_or(ExitCode::from(2), zero_if))
+}
+
+/// Say, for the gate that asked, that this machine took its request, or has it and waits.
+fn say_taking(options: &GateOptions, waits: Option<String>, request: Option<&str>) -> Done {
+    let (told, what) = match &waits {
+        None => (
+            provable_cli::gate::taking(&NixCli, options, request),
+            "took the request",
+        ),
+        Some(on) => (
+            provable_cli::gate::waiting(&NixCli, options, request, on),
+            "has the request and waits for its turn",
+        ),
+    };
+    match told.map_err(|why| format!("it could not be said that this machine {what}: {why}"))? {
+        true => println!("provable admit: said that this machine {what}, for the gate that asked"),
+        false => {
+            println!("provable admit: nothing to say: it was said already, or the target names no one to sign it")
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn prove_recheck(mut options: Options, budget: std::time::Duration, observer: Option<Observer>) -> Done {
+    options.interrupted = interrupts()?;
+    let done = provable_cli::recheck::run(&NixCli, &options, budget, observer.as_ref(), &mut |report| {
+        print(report, "prove", "checks")
+    })?;
+    match done.another {
+        true => println!("provable prove --recheck: another recheck of this checkout is running"),
+        false => println!(
+            "provable prove --recheck: {} passes ran again in up to {}s, {} failed under the same key, {} passed and made other outputs; runs: {}",
+            done.tally.rechecked,
+            budget.as_secs(),
+            done.tally.contradicted,
+            done.tally.outputs_differed,
+            done.runs.join(" ")
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Say what one step of an admission came to, as it ends.
+fn say_step(step: Step, state: &Path) {
+    match step {
+        // Each admission says this in its own words.
+        Step::OffLine { .. } => {}
+        Step::Checked(report) => print(report, "prove", "checks"),
+        Step::Built(built) => {
+            let _ = say_built(built, state);
+        }
+        Step::Gated(report) => {
+            let _ = say_gated(report, state);
+        }
+    }
+}
+
+/// Run what the repository says moves with an input, in its development shell, in the take's
+/// checkout. `{commit}` in a word is the commit taken.
+fn move_with_input(checkout: &Path, words: &[String], commit: &str) -> Result<(), String> {
+    let output = std::process::Command::new(this_program()?)
+        .args(["shell", "--flake"])
+        .arg(checkout)
+        .arg("--")
+        .args(words.iter().map(|word| word.replace("{commit}", commit)))
+        .current_dir(checkout)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", words.join(" ")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let last: Vec<&str> = said.lines().rev().take(8).collect();
+    Err(format!(
+        "{}: {}",
+        output.status,
+        last.into_iter().rev().collect::<Vec<_>>().join(" | ")
+    ))
+}
+
+fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions) -> Done {
+    use provable_cli::take::{TakeEnded, Took};
+    warn_if_stale(&NixCli);
+    options.interrupted = interrupts()?;
+    // The commit that moves the lock is admitted as `provable admit` admits one, in the
+    // checkout made for it, with this repository's records.
+    let mut admit_there = |checkout: &Path, attempt: &str| {
+        let there = AdmitOptions {
+            flake: checkout.into(),
+            of: Default::default(),
+            ..options.clone()
+        };
+        let onto = provable_cli::nix::Land {
+            remote: taking.remote.clone(),
+            branch: taking.branch.clone(),
+        };
+        let mut said = |step: Step| say_step(step, &options.state);
+        provable_cli::attempt::admit(&NixCli, &there, Some(&onto), Some(attempt), &mut said)
+    };
+    let took = provable_cli::take::take(&NixCli, taking, &mut admit_there, &mut move_with_input);
+    // The machine's status says how the take ended, and what it brought.
+    provable_cli::check::publish_status(&options.cache.root, &taking.state);
+    match took? {
+        Took::NoChannel { url, reference } => {
+            println!(
+                "provable take: {url} has no {reference} yet; nothing to take for {}",
+                taking.input
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Took::NotYet { commit, fetches } => {
+            println!(
+                "provable take: the channel of {} admitted {commit}, and the input still fetches {fetches}: \
+                         what it names has not moved yet; nothing taken, and it is looked at again",
+                taking.input
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Took::Current { commit } => {
+            println!(
+                "provable take: {} is at {commit}, the commit its channel admitted; nothing to take",
+                taking.input
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Took::Held(before) => {
+            println!(
+                "provable take: {} is held at {}: {} was tried at {} from this commit of {} ({}) and ended {}: {}. \
+                         It is tried again when the channel names another commit or {} moves",
+                taking.input,
+                before.from,
+                before.commit,
+                before.at,
+                before.branch,
+                before.branch_at,
+                before.ended.name(),
+                before.said,
+                before.branch
+            );
+            Ok(ExitCode::from(1))
+        }
+        Took::Tried(record) => {
+            println!("provable take: {}: {}", record.ended.name(), record.said);
+            // What it brought, one commit that claims something to a line.
+            for line in record.span.iter().flat_map(|span| span.said()) {
+                println!("  {line}");
+            }
+            if let Some(why) = &record.span_unread {
+                println!("  what it brings could not be read: {why}");
+            }
+            // The input's repository, where one here admitted the commit, is told.
+            for told in provable_cli::take::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record) {
+                println!("  told: {}", told.display());
+            }
+            // And said where the repository's channel is published, for whoever
+            // can read the repository: how it ended, in commits and check names.
+            let said = provable_cli::gate::say_taken(
+                &NixCli,
+                &GateOptions {
+                    flake: taking.flake.clone(),
+                    state: taking.state.clone(),
+                    target: options.target.clone(),
+                    commit: None,
+                    cache: options.binary_cache.clone(),
+                    cache_root: options.cache.root.clone(),
+                    wait: Default::default(),
+                    wait_poll: Default::default(),
+                    publish: false,
+                    hints: vec![],
+                },
+                &record.took(),
+            );
+            match said {
+                Ok(Some(said)) => println!(
+                    "  said: {} ({}){}{}",
+                    said.reference,
+                    said.at,
+                    if said.signed { ", signed" } else { "" },
+                    said.pushed
+                        .map(|remote| format!(", pushed to {remote}"))
+                        .unwrap_or_default()
+                ),
+                Ok(None) => {}
+                // What the take did stands; that it was not said is said.
+                Err(why) => println!("  not said where its channel is published: {why}"),
+            }
+            Ok(zero_if(matches!(record.ended, TakeEnded::Admitted { .. })))
+        }
+    }
+}
+
+fn admit_due(looking: &provable_cli::landed::Options, mut options: AdmitOptions) -> Done {
+    use provable_cli::landed::{Asks, Looked};
+    warn_if_stale(&NixCli);
+    options.interrupted = interrupts()?;
+    let system = NixCli.system().unwrap_or_default();
+    // Each target is admitted as `provable admit` admits one, in the checkout made
+    // for the look, with this repository's records.
+    let mut admit_there = |checkout: &Path, target: &str, asks: Asks| {
+        let there = AdmitOptions {
+            flake: checkout.into(),
+            target: target.to_owned(),
+            wait: match asks {
+                Asks::Others => options.wait,
+                Asks::Nobody => Some(std::time::Duration::ZERO),
+            },
+            of: Default::default(),
+            ..options.clone()
+        };
+        // Whether what the gate found wanting is all another system's to make, and
+        // was waited for and did not come: a machine of that system may yet make it,
+        // with no new commit. What no machine could make (a build that reads the
+        // flake's revision), or one answered that it could not, is not waited for,
+        // and asking again would end the same.
+        // Where nobody was asked or waited for now, it may come all the same.
+        let mut elsewhere = false;
+        let mut said = |step: Step| {
+            match &step {
+                Step::OffLine { off, .. } => eprintln!("provable admit --due: {target}: {}", off.said()),
+                Step::Gated(report) => {
+                    let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
+                    let may_come = |on: &str| {
+                        asks == Asks::Nobody
+                            || report
+                                .waited
+                                .iter()
+                                .any(|wait| wait.system == on && !wait.held && (wait.said.is_none() || wait.other_keys))
+                    };
+                    elsewhere = !unmet.is_empty() && unmet.iter().all(|r| r.system != system && may_come(&r.system));
+                }
+                Step::Checked(_) | Step::Built(_) => {}
+            }
+            say_step(step, &options.state);
+        };
+        let ended = provable_cli::attempt::admit(&NixCli, &there, None, None, &mut said)?;
+        let again = match ended.came {
+            Came::Error => return Err(ended.said),
+            // Off its line until the branch or the channel moves, which a new look sees.
+            Came::OffLine => false,
+            Came::Admitted | Came::BuildsFailed | Came::ChecksFailed => false,
+            Came::NotPublished | Came::Interrupted | Came::CutShort => true,
+            Came::Refused => elsewhere,
+        };
+        Ok(provable_cli::landed::Judged {
+            came: ended.came,
+            again,
+        })
+    };
+    let looked = provable_cli::landed::look(&NixCli, looking, &mut admit_there);
+    provable_cli::check::publish_status(&options.cache.root, &options.state);
+    let branch = format!("{} of {}", looking.branch, looking.remote);
+    // What asks for nothing is said unless only what needs attention is.
+    let quiet = |what: String| {
+        if !brief() {
+            println!("provable admit --due: {what}");
+        }
+        Ok(ExitCode::SUCCESS)
+    };
+    match looked? {
+        Looked::Settled { commit } => quiet(format!(
+            "{branch} names {commit}, which every target that judges it has judged"
+        )),
+        Looked::Waiting { commit, seconds } => quiet(format!(
+            "{branch} names {commit}; what is not admitted there yet is asked again in {seconds}s"
+        )),
+        Looked::NoTarget { commit } => quiet(format!("no target of {commit} judges {branch} (on.branch)")),
+        Looked::Admitted {
+            commit,
+            targets,
+            earlier,
+        } => {
+            // One still waiting there is no failure of this look: it is the newer
+            // commit that is asked for.
+            for (commit, target, judged) in &earlier {
+                let came = match judged {
+                    Ok(judged) if judged.came == Came::Admitted => {
+                        "admitted, on what was asked for before the branch moved on"
+                    }
+                    Ok(judged) if judged.again => "what was asked for is not there yet",
+                    Ok(_) => "not admitted; its record says why",
+                    Err(why) => why,
+                };
+                println!("provable admit --due: {target} at {commit} ({branch}, earlier): {came}");
+            }
+            let mut all = true;
+            for (target, judged) in &targets {
+                let came = match judged {
+                    Ok(judged) if judged.came == Came::Admitted => "admitted".to_owned(),
+                    Ok(judged) if judged.came == Came::OffLine => {
+                        "not judged: it could not land, as said above".to_owned()
+                    }
+                    Ok(judged) if judged.again => "not admitted yet; asked again at the next look".to_owned(),
+                    Ok(_) => "not admitted; its record says why".to_owned(),
+                    Err(why) => format!("could not be judged: {why}"),
+                };
+                all = all && matches!(judged, Ok(judged) if judged.came == Came::Admitted);
+                println!("provable admit --due: {target} at {commit} ({branch}): {came}");
+            }
+            Ok(zero_if(all))
+        }
+    }
+}
+
+fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<String>) -> Done {
+    warn_if_stale(&NixCli);
+    let began = std::time::Instant::now();
+    // What is admitted, taken once, first: its checks, builds and judgement, and the
+    // recheck behind it, are all of this commit (docs/design.md, A run's subject).
+    let asked = match &options.of {
+        provable_cli::subject::Of::Rev(rev) => rev.clone(),
+        _ => "HEAD".to_owned(),
+    };
+    let subject =
+        provable_cli::subject::take(&options.flake, &provable_cli::subject::Of::Rev(asked))?.ok_or_else(|| {
+            format!(
+                "{} is not in a Git repository, so it has no commit to admit",
+                options.flake.display()
+            )
+        })?;
+    // Said first as well as by the gate: until it lands, the message can be amended.
+    if let Ok(Some(said)) = provable_cli::claims::unread_of(&options.flake, &subject.commit) {
+        println!("claims: warning: {said}");
+    }
+    options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
+    options.interrupted = interrupts()?;
+    // The target may ask for the recheck itself (`recheckAfter`).
+    let asked = std::cell::Cell::new(then_recheck);
+    // What the gate spent waiting for another machine is none of this run's work: the
+    // recheck's time is a share of the work.
+    let waited = std::cell::Cell::new(0u64);
+    let mut said = |step: Step| {
+        match &step {
+            // The last line says it.
+            Step::OffLine { ends: true, .. } => {}
+            Step::OffLine { off, ends: false } => eprintln!(
+                "provable admit: warning: {}, or the channel stays where it is",
+                off.said()
+            ),
+            Step::Gated(report) => {
+                asked.set(asked.get() || report.recheck_after);
+                waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
+            }
+            Step::Checked(_) | Step::Built(_) => {}
+        }
+        say_step(step, &options.state);
+    };
+    let ended = provable_cli::attempt::admit(&NixCli, &options, None, attempt.as_deref(), &mut said);
+    // The machine's status says what the gate decided, after the checks' run said
+    // what they found.
+    provable_cli::check::publish_status(&options.cache.root, &options.state);
+    if ended
+        .as_ref()
+        .is_ok_and(|ended| !matches!(ended.came, Came::OffLine | Came::Interrupted | Came::Error))
+        && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
+    {
+        let checked = Options {
+            flake: options.flake.clone(),
+            state: options.state.clone(),
+            only: vec![],
+            cache: options.cache.clone(),
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+            select: Default::default(),
+            of: provable_cli::subject::Of::Rev(subject.commit.clone()),
+        };
+        let worked = began
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_secs(waited.get()));
+        recheck_behind(&checked, worked);
+    }
+    let ended = ended?;
+    match ended.came {
+        Came::Admitted => Ok(ExitCode::SUCCESS),
+        Came::Interrupted => Ok(ExitCode::from(130)),
+        Came::Error => Err(ended.said),
+        _ => {
+            println!("provable admit: {}", ended.said);
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
+fn show_attempt(flake: &Path, state: &Path, target: &str, name: Option<&str>, json: bool) -> Done {
+    let Some(shown) = provable_cli::attempt::show(flake, state, target, name)? else {
+        println!("provable show attempt: no such attempt on {target} is recorded here");
+        return Ok(ExitCode::from(1));
+    };
+    match json {
+        true => {
+            let record = provable_records::encode(&shown).map_err(|error| error.to_string())?;
+            println!("{}", String::from_utf8_lossy(&record));
+        }
+        false => println!("provable show attempt: {}", shown.said()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_check(options: &provable_cli::run::RunOptions) -> Done {
+    warn_if_stale(&NixCli);
+    let prepared = prepare_run(&NixCli, options)?;
+    eprintln!(
+        "provable run: {} in {} (scratch {}, kept until its next run)",
+        options.check,
+        prepared.directory.display(),
+        prepared.scratch.display()
+    );
+    let status = start(&prepared).map_err(|error| format!("{} could not be started: {error}", prepared.program))?;
+    eprintln!(
+        "provable run: {status}; scratch kept until its next run at {}",
+        prepared.scratch.display()
+    );
+    Ok(status_of(status))
+}
+
+fn update_files(options: &provable_cli::run::RunOptions, only: &[String]) -> Done {
+    warn_if_stale(&NixCli);
+    for check in &update(&NixCli, options, only)? {
+        for (path, written) in &check.files {
+            let what = if *written { "written" } else { "already up to date" };
+            println!("provable update: {}: {path} {what}", check.check);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A prompt: where the session is decides the project, and a shell that cannot be loaded is
+/// said, never a reason for the prompt to fail.
+fn shell_prompt(within: &[PathBuf], attribute: Option<&str>, cache: &Path, format: Option<Format>) -> Done {
+    say_command_used(cache);
+    let here = std::env::current_dir().map_err(|error| format!("the current directory: {error}"))?;
+    let format = format.unwrap_or(Format::Posix);
+    let prompt = hook::prompt(&NixCli, &here, within, attribute, cache, format, &|name| {
+        std::env::var(name).ok()
+    });
+    if let Some(said) = prompt.said {
+        eprintln!("{said}");
+    }
+    print!("{}", prompt.evaluate);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shell_lines(flake: &Path, attribute: Option<&str>, cache: &Path, format: Option<Format>, deferred: bool) -> Done {
+    let lines = if deferred {
+        hook::deferred(&NixCli, &this_program()?, flake, attribute, cache)?
+    } else {
+        say_command_used(cache);
+        match format {
+            None => shell_env(&NixCli, flake, attribute, cache)?,
+            Some(format) => {
+                let session = session(&NixCli, flake, attribute, cache)?;
+                hook::exports(&session, format, |name| std::env::var(name).ok())
+            }
+        }
+    };
+    print!("{lines}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shell_hook(shell: hook::Shell, within: &[PathBuf], cache: &Path) -> Done {
+    let provable = this_program()?;
+    let mut folders = vec![];
+    for dir in within {
+        folders.push(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
+    }
+    let attribute = provable_cli::run::default_shell(&NixCli.system()?);
+    hook::hold_command(&NixCli, &provable, cache)?;
+    print!("{}", hook::script(shell, &provable, &folders, &attribute, cache));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shell(flake: &Path, attribute: Option<&str>, cache: &Path, mut command: Vec<String>) -> Done {
+    let session = session(&NixCli, flake, attribute, cache)?;
+    if command.is_empty() {
+        // The caller's own interactive shell, as the system names it.
+        let own = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty());
+        command.push(own.unwrap_or("/bin/sh".into()));
+    }
+    start_session(&session, &command)
+        .map(status_of)
+        .map_err(|error| format!("{} could not be started: {error}", command[0]))
 }
 
 /// Mark this `provable` used by the session that called it. A mark that cannot be made is
 /// said and stops nothing: the command still gets its shell.
 fn say_command_used(cache: &std::path::Path) {
-    let marked = std::env::current_exe()
-        .map_err(|error| format!("provable's own path: {error}"))
-        .and_then(|provable| hook::command_used(&NixCli, &provable, cache));
+    let marked = this_program().and_then(|provable| hook::command_used(&NixCli, &provable, cache));
     if let Err(error) = marked {
         eprintln!("provable shell-env: this provable could not be marked used: {error}");
     }
 }
 
-/// Call the deployment's verify command, say what it answered, and return whether the deployed
-/// path is verified. `asked`: say also why nothing was verified. The agent's output is its log:
-/// there only what changed.
 /// The deployment's log, when what a run says goes there as well as to standard output: a
 /// run by hand, or by a configuration's activation, of a deployment that has a log. The
 /// agent's own standard output is that log already.
@@ -2885,7 +2675,10 @@ fn run_when_due(root: &std::path::Path, name: &str, options: &DeployRunOptions) 
     deploy::run(root, name, options)
 }
 
-fn verify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
+/// Call the deployment's verify command, say what it answered, and return whether the deployed
+/// path is verified. `asked`: say also why nothing was verified. The agent's output is its log:
+/// there only what changed.
+fn verify_and_say(root: &Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
     match deploy::verify(root, name, agent)? {
         deploy::Verified::Nothing(why) => {
             if asked && !agent {
@@ -2934,11 +2727,8 @@ fn verify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) 
     }
 }
 
-fn deploy_main(request: DeployRequest) -> ExitCode {
-    let Some(root) = deploy::default_root() else {
-        return fail("deploy", "HOME is not set");
-    };
-    let fail = |message: String| fail("deploy", message);
+fn deploy_main(request: DeployRequest) -> Done {
+    let root = deploy::default_root().ok_or("HOME is not set")?;
     let now = || provable_steps::timestamp(std::time::SystemTime::now());
     // What a channel offers is read first, and is then wanted as if it had been told.
     let request = match request {
@@ -2948,13 +2738,11 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                 Ok(_) => None,
                 Err(why) => Some(why.as_str()),
             };
-            if let Err(message) = deploy::refused(&root, &wanted.name, said) {
-                return fail(message);
-            }
+            deploy::refused(&root, &wanted.name, said)?;
             match read {
                 Err(why) => {
                     eprintln!("{} provable deploy {}: {why}", now(), wanted.name);
-                    return ExitCode::from(1);
+                    return Ok(ExitCode::from(1));
                 }
                 Ok(None) => {
                     println!(
@@ -2964,7 +2752,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                         provable_cli::channel::reference(&from.target),
                         from.url
                     );
-                    return ExitCode::SUCCESS;
+                    return Ok(ExitCode::SUCCESS);
                 }
                 Ok(Some(offered)) => {
                     wanted.commit = offered.commit;
@@ -2979,8 +2767,8 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
     };
     match request {
         DeployRequest::WantOffered(..) => unreachable!("read above"),
-        DeployRequest::Want(wanted) => match deploy::want(&root, &wanted) {
-            Ok(true) => {
+        DeployRequest::Want(wanted) => {
+            if deploy::want(&root, &wanted)? {
                 println!(
                     "{} provable deploy {}: wants {} ({}); pending",
                     now(),
@@ -2988,42 +2776,38 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     wanted.path,
                     wanted.commit
                 );
-                ExitCode::SUCCESS
             }
-            Ok(false) => ExitCode::SUCCESS,
-            Err(message) => fail(message),
-        },
-        DeployRequest::Run(name, options) => match run_when_due(&root, &name, &options) {
-            Ok(Ran::NothingWanted) => {
+            Ok(ExitCode::SUCCESS)
+        }
+        DeployRequest::Run(name, options) => match run_when_due(&root, &name, &options)? {
+            Ran::NothingWanted => {
                 if !options.agent {
                     println!("provable deploy {name}: nothing wanted yet");
                 }
-                ExitCode::SUCCESS
+                Ok(ExitCode::SUCCESS)
             }
-            Ok(Ran::AlreadyDeployed) => {
+            Ran::AlreadyDeployed => {
                 if !options.agent {
                     println!("provable deploy {name}: already deployed");
                 }
                 // Deployed is `run`'s answer; what the verify command says is told and recorded.
-                match verify_and_say(&root, &name, options.agent, false) {
-                    Ok(_) => ExitCode::SUCCESS,
-                    Err(message) => fail(message),
-                }
+                verify_and_say(&root, &name, options.agent, false)?;
+                Ok(ExitCode::SUCCESS)
             }
-            Ok(Ran::Held(held, not)) => {
+            Ran::Held(held, not) => {
                 if !options.agent {
                     println!("provable deploy {name}: {}", deploy::said_held(&name, &held, &not));
                 }
-                ExitCode::SUCCESS
+                Ok(ExitCode::SUCCESS)
             }
-            Ok(Ran::Attempted {
+            Ran::Attempted {
                 outcome,
                 exit,
                 record,
                 output,
                 held,
                 authorized,
-            }) => {
+            } => {
                 // The agent's output is its log: there only what changed, never every retry.
                 if !options.agent || record.is_some() {
                     said(&output);
@@ -3057,25 +2841,14 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                         ));
                     }
                 }
-                if outcome == deploy::Outcome::Deployed
-                    && let Err(message) = verify_and_say(&root, &name, options.agent, false)
-                {
-                    return fail(message);
+                let deployed = outcome == deploy::Outcome::Deployed;
+                if deployed {
+                    verify_and_say(&root, &name, options.agent, false)?;
                 }
-                match outcome {
-                    _ if options.agent => ExitCode::SUCCESS,
-                    deploy::Outcome::Deployed => ExitCode::SUCCESS,
-                    _ => ExitCode::from(1),
-                }
+                Ok(zero_if(deployed || options.agent))
             }
-            Err(message) => fail(message),
         },
-        DeployRequest::Verify(name, agent) => match verify_and_say(&root, &name, agent, true) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) if agent => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::from(1),
-            Err(message) => fail(message),
-        },
+        DeployRequest::Verify(name, agent) => Ok(zero_if(verify_and_say(&root, &name, agent, true)? || agent)),
         DeployRequest::Authorize {
             name,
             blessing,
@@ -3102,80 +2875,56 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     )
                 })
             };
-            match made {
-                Ok(said) => {
-                    println!("{} provable deploy {name}: {said}", now());
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail(message),
-            }
+            println!("{} provable deploy {name}: {}", now(), made?);
+            Ok(ExitCode::SUCCESS)
         }
         DeployRequest::Confirm { name, id, by } => {
-            let by = by
-                .or_else(|| std::env::var("USER").ok())
-                .unwrap_or_else(|| "someone".into());
-            match deploy::confirm(&root, &name, &id, &by) {
-                Ok((file, held)) => {
-                    println!(
-                        "{} provable deploy {name}: {by} confirmed {id} ({}); confirmations/{file}",
-                        now(),
-                        held.hold.summary
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail(message),
-            }
+            let by = or_user(by);
+            let (file, held) = deploy::confirm(&root, &name, &id, &by)?;
+            println!(
+                "{} provable deploy {name}: {by} confirmed {id} ({}); confirmations/{file}",
+                now(),
+                held.hold.summary
+            );
+            Ok(ExitCode::SUCCESS)
         }
         DeployRequest::Revoke(name, by) => {
-            let by = by
-                .or_else(|| std::env::var("USER").ok())
-                .unwrap_or_else(|| "someone".into());
-            match deploy::revoke(&root, &name, &by) {
-                Ok(live) => {
-                    println!(
-                        "{} provable deploy {name}: revoked: {live} approval(s) or blessing(s) were in force, and none is now",
-                        now()
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(message) => fail(message),
-            }
+            let live = deploy::revoke(&root, &name, &or_user(by))?;
+            println!(
+                "{} provable deploy {name}: revoked: {live} approval(s) or blessing(s) were in force, and none is now",
+                now()
+            );
+            Ok(ExitCode::SUCCESS)
         }
-        DeployRequest::Status(name) => match deploy::status(&root, &name) {
-            Ok(status) => {
-                println!("{}", serde_json::to_string(&status).unwrap_or_default());
-                if status.done {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
+        DeployRequest::Status(name) => {
+            let status = deploy::status(&root, &name)?;
+            println!("{}", serde_json::to_string(&status).unwrap_or_default());
+            Ok(zero_if(status.done))
+        }
+        DeployRequest::Wait(name, options) => {
+            let status = match deploy::wait(&root, &name, &options)? {
+                Ok(status) => status,
+                Err(why) => {
+                    eprintln!("provable deploy {name}: {why}");
+                    return Ok(ExitCode::from(1));
                 }
-            }
-            Err(message) => fail(message),
-        },
-        DeployRequest::Wait(name, options) => match deploy::wait(&root, &name, &options) {
-            Ok(Ok(status)) => {
-                // The wanted commit is the one waited for; the path may have been put into
-                // place for an earlier commit that offered the same path.
-                match (&status.wanted, &status.deployed) {
-                    (Some(w), Some(d)) if w.commit == d.commit => {
-                        println!("provable deploy {name}: deployed {}: wanted by {}", d.path, w.commit);
-                    }
-                    (Some(w), Some(d)) => println!(
-                        "provable deploy {name}: deployed {}: wanted by {}, put into place for {}, which offered the same path",
-                        d.path, w.commit, d.commit
-                    ),
-                    _ => unreachable!("done means wanted and deployed"),
+            };
+            // The wanted commit is the one waited for; the path may have been put into place
+            // for an earlier commit that offered the same path.
+            match (&status.wanted, &status.deployed) {
+                (Some(w), Some(d)) if w.commit == d.commit => {
+                    println!("provable deploy {name}: deployed {}: wanted by {}", d.path, w.commit);
                 }
-                if let Some(q) = status.verification.filter(|_| status.verified) {
-                    println!("provable deploy {name}: verified; see verifications/{}", q.record);
-                }
-                ExitCode::SUCCESS
+                (Some(w), Some(d)) => println!(
+                    "provable deploy {name}: deployed {}: wanted by {}, put into place for {}, which offered the same path",
+                    d.path, w.commit, d.commit
+                ),
+                _ => unreachable!("done means wanted and deployed"),
             }
-            Ok(Err(why)) => {
-                eprintln!("provable deploy {name}: {why}");
-                ExitCode::from(1)
+            if let Some(q) = status.verification.filter(|_| status.verified) {
+                println!("provable deploy {name}: verified; see verifications/{}", q.record);
             }
-            Err(message) => fail(message),
-        },
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }

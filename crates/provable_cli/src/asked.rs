@@ -167,20 +167,7 @@ pub enum Request {
         binary_cache: Option<CollectedCache>,
     },
     /// Where one change stands: `show change`.
-    Change {
-        flake: PathBuf,
-        state: PathBuf,
-        cache: Option<PathBuf>,
-        target: Option<String>,
-        commit: String,
-        /// For `show board`: how many of the newest changes the page shows.
-        board: Option<usize>,
-        machines: Vec<String>,
-        takers: Vec<String>,
-        signed_by: Vec<String>,
-        wait: u64,
-        json: bool,
-    },
+    Change(ChangeAsked),
     Converge {
         cache: Option<PathBuf>,
         machines: Vec<String>,
@@ -311,6 +298,23 @@ pub enum Request {
         name: String,
         holding: bool,
     },
+}
+
+/// `show change`, and `show board`.
+pub struct ChangeAsked {
+    pub flake: PathBuf,
+    pub state: PathBuf,
+    pub cache: Option<PathBuf>,
+    pub target: Option<String>,
+    pub commit: String,
+    /// For `show board`: how many of the newest changes the page shows.
+    pub board: Option<usize>,
+    pub machines: Vec<String>,
+    pub takers: Vec<String>,
+    pub signed_by: Vec<String>,
+    /// How many seconds a change that waits is waited for.
+    pub wait: u64,
+    pub json: bool,
 }
 
 /// A service request, and whether whoever asks already holds the service's turn.
@@ -878,7 +882,7 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
         "change" | "board" => {
             let board = view == "board";
             let flake = flake(&mut given)?;
-            Ok(Request::Change {
+            Ok(Request::Change(ChangeAsked {
                 state: state(&mut given, &flake)?,
                 flake,
                 cache: given.path("--cache")?,
@@ -901,7 +905,7 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
                     false => given.at_most_one("commit")?,
                 }
                 .unwrap_or_else(|| "HEAD".into()),
-            })
+            }))
         }
         "due" => {
             let (flake, state) = place(&mut given)?;

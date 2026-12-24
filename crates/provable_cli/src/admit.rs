@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 pub struct AdmitOptions {
     pub flake: PathBuf,
     pub state: PathBuf,
