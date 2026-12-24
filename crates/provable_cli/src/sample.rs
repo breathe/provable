@@ -213,7 +213,10 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
             }
         }
         // And how long each of its tests took, where it said: the longest of each.
-        for (test, seconds) in crate::events::tests(&said).map(|tests| tests.took).unwrap_or_default() {
+        for (test, seconds) in provable_observation::events::tests(&said)
+            .map(|tests| tests.took)
+            .unwrap_or_default()
+        {
             let (runs, longest) = found.tests.entry(test).or_insert((0, 0.0));
             (*runs, *longest) = (*runs + 1, longest.max(seconds));
         }
@@ -635,7 +638,7 @@ struct Read {
     log: String,
     events: Vec<Event>,
     /// What its command said of its tests, when it said anything of any.
-    tests: Option<crate::events::Tests>,
+    tests: Option<provable_observation::events::Tests>,
     step_state: Option<String>,
 }
 
@@ -655,7 +658,7 @@ fn read(located: &Located) -> Result<Read, String> {
         .map_err(|error| format!("{}: {error}", located.events.display()))?;
     Ok(Read {
         log,
-        tests: crate::events::tests(&entries),
+        tests: provable_observation::events::tests(&entries),
         events: told(entries),
         step_state,
     })

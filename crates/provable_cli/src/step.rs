@@ -968,7 +968,7 @@ impl Step<'_> {
         };
         // What the command said of its tests before it ended or was stopped: which failed,
         // and which had started and never finished.
-        let tests = said::tests(self.run_dir, &spec.name);
+        let tests = provable_observation::events::said(self.run_dir, &spec.name);
         let and_tests = tests.as_ref().map(|(_, said)| format!("; {said}")).unwrap_or_default();
         let mut details = json!({
             "log_tail": said::tail(&log_path, 20),

@@ -46,54 +46,6 @@ pub fn say(run_dir: &Path, check: &str, event: Value) -> std::io::Result<()> {
     record(run_dir, check, &entry)
 }
 
-/// What a step's command said of its tests, each event read into the type it was sent as
-/// (`provable_events::testing`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Tests {
-    /// How many tests ended, and which of them failed.
-    pub ended: usize,
-    pub failed: Vec<String>,
-    /// The tests that started and have not ended, in the order they started, each with
-    /// when: running now, or never finished if the step is over.
-    pub running: Vec<(String, String)>,
-    /// How long each test that passed took, in seconds.
-    pub took: Vec<(String, f64)>,
-    /// How many events said they were a test's and do not read as one.
-    pub unread: usize,
-}
-
-/// What `entries` say of a step's tests; none when its command said nothing of any.
-pub fn tests(entries: &[Entry]) -> Option<Tests> {
-    use provable_events::testing::{KINDS, Outcome, TestEvent};
-    let mut found = Tests::default();
-    let mut any = false;
-    for entry in entries.iter().filter(|entry| entry.by == "command") {
-        let Some(event) = &entry.event else { continue };
-        if !event["kind"].as_str().is_some_and(|kind| KINDS.contains(&kind)) {
-            continue;
-        }
-        any = true;
-        match serde_json::from_value::<TestEvent>(event.clone()) {
-            Ok(TestEvent::TestStarted { name }) => found.running.push((name, entry.at.clone())),
-            Ok(TestEvent::Test { name, outcome, seconds }) => {
-                // It ended: the earliest start of that name is the one that did.
-                if let Some(started) = found.running.iter().position(|(running, _)| *running == name) {
-                    found.running.remove(started);
-                }
-                found.ended += 1;
-                match (outcome, seconds) {
-                    (Outcome::Failed, _) => found.failed.push(name),
-                    (Outcome::Passed, Some(seconds)) => found.took.push((name, seconds)),
-                    _ => {}
-                }
-            }
-            Ok(TestEvent::Tests { .. }) => {}
-            Err(_) => found.unread += 1,
-        }
-    }
-    any.then_some(found)
-}
-
 /// How each test ended, by its runner's name for it, from a step's events as they are kept
 /// (`file`); a test that ended twice is said to have ended as it did when it did not pass.
 pub fn outcomes(events: &str) -> std::collections::BTreeMap<String, String> {

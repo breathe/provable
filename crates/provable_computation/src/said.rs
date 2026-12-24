@@ -2,7 +2,6 @@
 //! network or a file it was not shown, and the tests it named.
 
 use crate::confine::{Confinement, shows};
-use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -138,39 +137,4 @@ pub fn hidden(
         .flatten()
         .or_else(|| home.filter(|_| named).and_then(in_home))
         .or_else(|| named.then(elsewhere).flatten())
-}
-
-/// What a step's command said of its tests, for the cause of a step that did not pass: the
-/// tests that failed and the ones that started and never finished, as details and as
-/// words. None when it said nothing of any, or none failed and all finished.
-pub fn tests(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> {
-    let said = provable_steps::events::read(&crate::events::file(run_dir, check)).ok()?;
-    let tests = crate::events::tests(&said)?;
-    let unfinished: Vec<&String> = tests.running.iter().map(|(test, _)| test).collect();
-    if tests.failed.is_empty() && unfinished.is_empty() {
-        return None;
-    }
-    let some = |names: &[&String]| {
-        let named: Vec<&str> = names.iter().take(3).map(|name| name.as_str()).collect();
-        match names.len().saturating_sub(3) {
-            0 => named.join(", "),
-            more => format!("{} and {more} more", named.join(", ")),
-        }
-    };
-    let mut words = vec![];
-    if !tests.failed.is_empty() {
-        let failed: Vec<&String> = tests.failed.iter().collect();
-        words.push(format!("{} tests failed: {}", failed.len(), some(&failed)));
-    }
-    if !unfinished.is_empty() {
-        words.push(format!(
-            "{} tests did not finish: {}",
-            unfinished.len(),
-            some(&unfinished)
-        ));
-    }
-    Some((
-        json!({ "failed": tests.failed, "unfinished": unfinished }),
-        words.join("; "),
-    ))
 }

@@ -272,7 +272,7 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
         // that does not read as one was sent wrongly, and is counted, never passed over.
         // And a test that started and never ended, where the step was stopped, is named.
         let said = provable_steps::events::read(&run.events(name)).unwrap_or_default();
-        if let Some(tests) = crate::events::tests(&said)
+        if let Some(tests) = provable_observation::events::tests(&said)
             && (!tests.failed.is_empty() || !tests.running.is_empty() || tests.unread > 0)
         {
             let some = |names: Vec<&String>| {

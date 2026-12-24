@@ -160,7 +160,10 @@ fn run_signal(run: &Run, unread: &mut Unread) -> Option<RunSignal> {
         // Its tests, where its command said them as events: the slowest of them is the
         // least the step can take.
         let said = provable_steps::events::read(&run.events(&step.step)).unwrap_or_default();
-        for (test, took) in crate::events::tests(&said).map(|found| found.took).unwrap_or_default() {
+        for (test, took) in provable_observation::events::tests(&said)
+            .map(|found| found.took)
+            .unwrap_or_default()
+        {
             tests.insert((step.step.clone(), test), took);
         }
         let output = |name: &str| step.output.get(name).and_then(Value::as_f64).unwrap_or(0.0);
