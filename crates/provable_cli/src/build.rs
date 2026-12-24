@@ -11,6 +11,7 @@ use crate::check::{Outcome, Phases, Report};
 use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
 use crate::step::Ended;
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
+use provable_steps::runs::OfAttempt;
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -81,13 +82,16 @@ pub struct BuildReport {
 }
 
 pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, String> {
+    build_for(nix, options, None)
+}
+
+/// [`build`], as a part of `attempt`, when it is of one.
+pub fn build_for(nix: &dyn Nix, options: &BuildOptions, attempt: Option<&OfAttempt>) -> Result<BuildReport, String> {
     // The run says that it began before it evaluates the flake, as a check's does: what a
     // build takes is counted from what was asked for.
-    let (state, run) = crate::sample::begin_as(&options.state, "build")?;
+    let (state, run) = crate::sample::begin_as(&options.state, "build", attempt)?;
     let built = build_begun(nix, options, &state, run.clone());
-    if let Err(why) = &built {
-        crate::sample::stopped(&state, &run, why);
-    }
+    crate::sample::ended(&state, &run, &built);
     crate::check::let_old_runs_go(&state);
     built
 }

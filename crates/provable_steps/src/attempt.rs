@@ -5,7 +5,11 @@
 //! proved or judged, one once it ended. While its process lives it holds the lock beside
 //! them, and so does a push it began, until that push is over. So an attempt with no end is
 //! **running** while its lock is held, and was **cut short** when it is not.
+//!
+//! Each run that proves or builds for it names it as it begins ([`runs::RunBeginning`]), so
+//! its runs are known while it goes on, and of one that was cut short.
 
+use crate::runs::{self, OfAttempt, Run, Unread};
 use provable_records::{DirectoryStore, Error, Name, Schema, Store as _};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -25,6 +29,16 @@ pub struct Began {
     /// The branch the commit lands on, when the target names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<Branch>,
+}
+
+impl Began {
+    /// What its runs call it.
+    pub fn of(&self) -> OfAttempt {
+        OfAttempt {
+            target: self.target.clone(),
+            name: self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +110,8 @@ pub struct Ended {
     /// The admission's record, in the state folder, when the commit was judged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<String>,
-    /// The runs that proved and built for it, in the state folder's `runs`.
+    /// The runs that proved and built for it, in the state folder's `runs`, in the order
+    /// they began.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
     pub ended: String,
@@ -152,6 +167,19 @@ fn held(lock: &Path) -> Result<bool, String> {
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(why(error)),
     }
+}
+
+/// The runs in `state` that are a part of `attempt`, in the order they began, and what of
+/// the state folder's runs could not be read: any of those may be one.
+pub fn runs(state: &Path, attempt: &OfAttempt) -> Result<(Vec<Run>, Unread), Error> {
+    let mut unread = Unread::default();
+    let mut all = runs::newest(state)?;
+    all.reverse();
+    all.retain(|run| {
+        let beginning = unread.or_count(&run.folder, run.beginning()).flatten();
+        beginning.is_some_and(|beginning| beginning.attempt.as_ref() == Some(attempt))
+    });
+    Ok((all, unread))
 }
 
 /// Every attempt on `target` recorded in `state`, oldest first.

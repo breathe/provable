@@ -450,6 +450,8 @@ struct Manner<'a> {
     /// The checks whose outputs the run is to leave in the store; the checks named, when
     /// nothing says.
     kept: Option<&'a [String]>,
+    /// The attempt the run is a part of.
+    attempt: Option<&'a runs::OfAttempt>,
 }
 
 /// [`check`], with an observer of the machine's asked to watch what the run's processes do
@@ -469,16 +471,19 @@ pub fn check_observed(
 
 /// [`check_observed`], of the checks a target requires (`options.only`). A target requires
 /// that they passed, so only the outputs its channel offers (`offered`) are made again for
-/// being gone; the others' are when a check that may run consumes them.
+/// being gone; the others' are when a check that may run consumes them. `attempt` is the one
+/// to admit a commit to it that the run is a part of.
 pub fn check_required(
     nix: &dyn Nix,
     options: &Options,
     offered: &[String],
     observer: Option<&provable_observation::observer::Asked>,
+    attempt: Option<&runs::OfAttempt>,
 ) -> Result<Report, String> {
     let manner = Manner {
         observer,
         kept: Some(offered),
+        attempt,
         ..Default::default()
     };
     check_ahead(nix, options, manner)
@@ -495,7 +500,7 @@ fn check_ahead(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Repor
 }
 
 fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report, String> {
-    let (state, run) = crate::sample::begin(&options.state)?;
+    let (state, run) = crate::sample::begin_as(&options.state, &crate::sample::made(), manner.attempt)?;
     // The store, held shared from before the flake is evaluated (which writes derivations
     // nothing roots) until every output is held: no collection runs meanwhile.
     let store = held_store(
@@ -506,9 +511,7 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     let mut publishing = None;
     let collected = store.as_ref().and_then(|store| store.waited);
     let report = check_begun(nix, options, manner, (&state, &run), collected, &mut publishing);
-    if let Err(why) = &report {
-        crate::sample::stopped(&state, &run, why);
-    }
+    crate::sample::ended(&state, &run, &report);
     // The machine's status says the run ended, and what it found: after the one that said
     // it began, so that is never the last word.
     if let Some(publishing) = publishing {

@@ -2,15 +2,16 @@
 //! came of it though both processes ended meanwhile (docs/design.md, The gate). The records
 //! are `provable_steps::attempt`'s.
 
-use crate::admit::{AdmitOptions, Step};
+use crate::admit::{AdmitOptions, Begun, Step};
 use crate::channel::Published;
 use crate::nix::{Land, Nix, Target, Turn};
 use provable_records::{Created, DirectoryStore, Error, Schema};
 use provable_steps::attempt::{self, Attempt, Began, Branch, Came, Channel, Ended, Has};
-use provable_steps::timestamp;
+use provable_steps::runs::{Run, Standing};
+use provable_steps::{State, timestamp};
 use serde::Serialize;
 use std::fs::TryLockError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -36,8 +37,9 @@ pub fn admit(
             if let Err(why) = settle(&options.flake, state, &options.target, &began.name) {
                 eprintln!("provable admit: an earlier attempt could not be settled: {why}");
             }
+            let attempt = began.of();
             open = Some((began, turn.clone()));
-            Ok(Some(turn))
+            Ok(Some(Begun { turn, attempt }))
         },
         &mut |step| {
             heard.step(&step);
@@ -48,7 +50,7 @@ pub fn admit(
     let Some((began, _turn)) = open else {
         return Err(came.err().unwrap_or_else(|| "no attempt began".into()));
     };
-    let ended = heard.end(came, &options.flake, &began);
+    let ended = heard.end(came, &options.flake, state, &began);
     if let Err(why) = end(state, &began, &ended) {
         eprintln!(
             "provable admit: how the attempt {:?} ended is not recorded: {why}",
@@ -143,7 +145,6 @@ fn end(state: &Path, began: &Began, ended: &Ended) -> Result<Created, Error> {
 /// What an attempt's steps said, gathered as each ends.
 #[derive(Default)]
 struct Heard {
-    runs: Vec<String>,
     /// What it fell short of, by name.
     short: Option<String>,
     admission: Option<String>,
@@ -156,13 +157,9 @@ impl Heard {
     fn step(&mut self, step: &Step) {
         match step {
             Step::OffLine { off, ends } => self.short = ends.then(|| off.said()),
-            Step::Checked(report) => {
-                self.runs.push(report.run.clone());
-                // The builds may have ended first, and said what they fell short of.
-                self.short = report.short_of().or(self.short.take());
-            }
+            // The builds may have ended first, and said what they fell short of.
+            Step::Checked(report) => self.short = report.short_of().or(self.short.take()),
             Step::Built(built) => {
-                self.runs.push(built.report.run.clone());
                 self.short = self.short.take().or(built.report.short_of());
             }
             Step::Gated(report) => {
@@ -180,7 +177,7 @@ impl Heard {
 
     /// How the attempt ended, by what it heard and what `came` of it. Where one that would
     /// publish did not hear that a ref has the commit, the ref is looked at.
-    fn end(self, came: Result<Came, String>, flake: &Path, began: &Began) -> Ended {
+    fn end(self, came: Result<Came, String>, flake: &Path, state: &Path, began: &Began) -> Ended {
         let (came, said) = match came {
             Ok(came) => (came, words(came).to_owned()),
             Err(why) => (Came::Error, why),
@@ -200,9 +197,23 @@ impl Heard {
             channel,
             branch,
             admission: self.admission,
-            runs: self.runs,
+            runs: runs_of(state, began),
             ended: timestamp(SystemTime::now()),
             settled_by: None,
+        }
+    }
+}
+
+/// The runs that name the attempt `began`, by their ids.
+fn runs_of(state: &Path, began: &Began) -> Vec<String> {
+    match attempt::runs(state, &began.of()) {
+        Ok((runs, _)) => runs.into_iter().map(|run| run.id).collect(),
+        Err(why) => {
+            eprintln!(
+                "provable: the runs of the attempt {:?} cannot be told: {why}",
+                began.name
+            );
+            vec![]
         }
     }
 }
@@ -253,7 +264,7 @@ fn seen(began: &Began, what: &str, asked: Result<bool, String>) -> Has {
 }
 
 /// How an attempt that was cut short ended, by what its channel and its branch have now.
-fn cut_short(flake: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
+fn cut_short(flake: &Path, state: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
     let (channel, branch) = (has_channel(flake, began), has_branch(flake, began));
     let mut said = words(Came::CutShort).to_owned();
     for (what, has) in [("the channel", channel), ("the branch", branch)] {
@@ -270,7 +281,7 @@ fn cut_short(flake: &Path, began: &Began, settled_by: Option<&str>) -> Ended {
         channel,
         branch,
         admission: None,
-        runs: vec![],
+        runs: runs_of(state, began),
         ended: timestamp(SystemTime::now()),
         settled_by: settled_by.map(str::to_owned),
     }
@@ -303,7 +314,7 @@ fn settle_one(flake: &Path, state: &Path, open: &Attempt, by: &str) -> Result<En
     if open.running.clone()? {
         return Err(format!("it goes on (process {})", open.began.pid));
     }
-    let ended = cut_short(flake, &open.began, Some(by));
+    let ended = cut_short(flake, state, &open.began, Some(by));
     if [ended.channel, ended.branch].contains(&Some(Has::Unknown)) {
         return Err(ended.said);
     }
@@ -347,6 +358,14 @@ pub fn settled(flake: &Path, state: &Path, target: &str, name: &str, by: &str) -
 pub struct Shown {
     pub began: Began,
     pub state: Stands,
+    /// The state folder its runs are in, whole: `provable sample --state FOLDER --run RUN
+    /// STEP` reads one of their steps.
+    pub folder: PathBuf,
+    /// The runs that prove and build for it, in the order they began, however it stands.
+    pub runs: Vec<Part>,
+    /// Why some runs in the folder could not be read, any of which may be one of its.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
     /// How it ended, whichever way. Of one cut short, what its channel and branch have now:
     /// looked for by this command, and not recorded by it.
     pub end: Option<Ended>,
@@ -362,7 +381,102 @@ pub enum Stands {
 }
 
 impl Schema for Shown {
-    const SCHEMA: &'static str = "provable.attempt_shown.v1";
+    const SCHEMA: &'static str = "provable.attempt_shown.v2";
+}
+
+/// One run of an attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Part {
+    pub run: String,
+    /// What kind it is: `admit` for one of checks, `build` for one of builds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    pub state: RunStands,
+    /// Why it stopped with no report, or could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The checks or builds it means to run, a family by its own name; none while it begins.
+    pub checks: Vec<String>,
+    /// The steps that have begun, by the names `provable sample` takes.
+    pub steps: Vec<StepShown>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStands {
+    /// It has not said yet what it runs.
+    Beginning,
+    Running,
+    /// With a report: what it came to is in its steps.
+    Ended,
+    /// With no report: `why` says why.
+    Stopped,
+    CutShort,
+    /// Its records cannot be read, or are gone.
+    Unread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepShown {
+    pub step: String,
+    /// How it ended; none while no record of its end is there or can be read.
+    pub state: Option<State>,
+}
+
+impl Part {
+    /// `run`, of an attempt that is `running` or not. Where it is not, nor is any run of it,
+    /// whichever process has its process id now.
+    fn of(run: &Run, running: bool) -> Part {
+        Part::read(run, running).unwrap_or_else(|why| Part {
+            run: run.id.clone(),
+            command: None,
+            started: None,
+            state: RunStands::Unread,
+            why: Some(why),
+            checks: vec![],
+            steps: vec![],
+        })
+    }
+
+    fn read(run: &Run, running: bool) -> Result<Part, String> {
+        let why = |error: Error| error.to_string();
+        let standing = run.standing().map_err(why)?.ok_or("its records are not there")?;
+        let (beginning, record) = (run.beginning().map_err(why)?, run.record().map_err(why)?);
+        let ended = run.steps().map_err(why)?;
+        let mut steps = run.begun().map_err(why)?;
+        // What was seen of an old run is let go, and its steps' records are kept.
+        steps.extend(ended.iter().map(|step| step.step.clone()));
+        steps.sort();
+        steps.dedup();
+        let state = |name: &String| Some(ended.iter().find(|step| &step.step == name)?.read().ok()?.state);
+        Ok(Part {
+            run: run.id.clone(),
+            command: beginning.as_ref().map(|beginning| beginning.command.clone()),
+            started: beginning.map(|beginning| beginning.started),
+            state: match &standing {
+                Standing::GoingOn if !running => RunStands::CutShort,
+                Standing::GoingOn if record.is_none() => RunStands::Beginning,
+                Standing::GoingOn => RunStands::Running,
+                Standing::Ended => RunStands::Ended,
+                Standing::Stopped(_) => RunStands::Stopped,
+                Standing::CutShort => RunStands::CutShort,
+            },
+            why: match standing {
+                Standing::Stopped(stopped) => Some(stopped.why),
+                _ => None,
+            },
+            checks: record.map(|record| record.checks).unwrap_or_default(),
+            steps: steps
+                .into_iter()
+                .map(|step| StepShown {
+                    state: state(&step),
+                    step,
+                })
+                .collect(),
+        })
+    }
 }
 
 impl Shown {
@@ -376,10 +490,14 @@ impl Shown {
             (Some(end), _) => format!("was {}", end.said),
             (None, _) => format!("goes on (process {})", self.began.pid),
         };
-        format!(
+        let mut said = format!(
             "{name} on {target}, of {commit}, began at {} and {stands}",
             self.began.began
-        )
+        );
+        for part in &self.runs {
+            said.push_str(&format!("\n  run {}", part.run));
+        }
+        said
     }
 }
 
@@ -392,11 +510,28 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
     let Some(Attempt { began, ended, running }) = found.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let (state, end) = match (ended, running) {
+    let (stands, end) = match (ended, running) {
         (Some(ended), _) => (Stands::Ended, Some(ended)),
         (None, Ok(true)) => (Stands::Running, None),
-        (None, Ok(false)) => (Stands::CutShort, Some(cut_short(flake, &began, None))),
+        (None, Ok(false)) => (Stands::CutShort, Some(cut_short(flake, state, &began, None))),
         (None, Err(why)) => return Err(format!("{} on {target} has no end on record, and {why}", began.name)),
     };
-    Ok(Some(Shown { began, state, end }))
+    let folder = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?;
+    let (mut runs, unread) = attempt::runs(&folder, &began.of()).map_err(|e| e.to_string())?;
+    // Runs did not name their attempt at first: then its end alone says which they were.
+    for id in end.iter().flat_map(|end| &end.runs) {
+        if !runs.iter().any(|run| &run.id == id) {
+            runs.push(Run::of(&folder, id));
+        }
+    }
+    runs.sort_by(|a, b| a.id.cmp(&b.id));
+    let running = stands == Stands::Running;
+    Ok(Some(Shown {
+        began,
+        state: stands,
+        runs: runs.iter().map(|run| Part::of(run, running)).collect(),
+        folder,
+        unread: unread.said(),
+        end,
+    }))
 }

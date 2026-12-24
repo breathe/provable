@@ -84,14 +84,31 @@ fn a_run_goes_on_ended_stopped_or_was_cut_short() {
     assert_eq!(standing("failed"), Some(Standing::Stopped(stopped)));
 
     // One that never came to say what it runs.
-    let beginning = RunBeginning {
-        run: "early".into(),
+    let beginning = |run: &str, says_end| RunBeginning {
+        run: run.into(),
         pid: GONE,
         started: timestamp(SystemTime::now()),
         command: "prove".into(),
+        attempt: None,
+        says_end,
     };
-    said(state, "runs/early/beginning.json", &beginning);
+    said(state, "runs/early/beginning.json", &beginning("early", false));
     assert_eq!(standing("early"), Some(Standing::CutShort));
+
+    // One that records its end has ended when it did so, and not when its steps have: this
+    // one was killed between two members of a family.
+    begin(state, "between", GONE, &["family"]);
+    end(state, "between", 1, "family.one");
+    assert_eq!(standing("between"), Some(Standing::Ended), "as far as its steps say");
+    said(state, "runs/between/beginning.json", &beginning("between", true));
+    assert_eq!(standing("between"), Some(Standing::CutShort));
+    // And one whose process goes on to make another run has ended all the same.
+    let ended = RunEnded {
+        run: "on".into(),
+        at: timestamp(SystemTime::now()),
+    };
+    said(state, "runs/on/ended.json", &ended);
+    assert_eq!(standing("on"), Some(Standing::Ended));
 }
 
 #[test]

@@ -1900,7 +1900,7 @@ fn prove(mut options: Options, target: Option<String>, then_recheck: bool, obser
     }
     options.interrupted = interrupts()?;
     let report = match &offered {
-        Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref()),
+        Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref(), None),
         None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
     }?;
     print(&report, "prove", "checks");

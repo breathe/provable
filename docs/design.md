@@ -722,10 +722,11 @@ declared: the wait, the recheck, where it lands.
   nowhere, it is a warning and the commit is judged.
 - **Each try is on record from its start.** An admission says what is true of a commit; an
   attempt says what became of trying: that it goes on, how it ended, or that it was cut
-  short. Whoever starts one names it, and can ask by that name when both programs have
-  stopped since. An attempt that was killed cannot say whether it published, so the channel
-  and the branch are asked where they are kept, and are said to have the commit or not, never
-  that this attempt put it there.
+  short. Each run made for it names it as the run begins, so its work can be followed while
+  it goes on and is not lost with it. Whoever starts one names it, and can ask by that name
+  when both programs have stopped since. An attempt that was killed cannot say whether it
+  published, so the channel and the branch are asked where they are kept, and are said to
+  have the commit or not, never that this attempt put it there.
 
 ### A target's channel
 

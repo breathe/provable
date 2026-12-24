@@ -9,7 +9,7 @@
 //! be judged later from records alone.
 
 use provable_records::{DirectoryStore, Name, Schema, files};
-use provable_steps::runs::{self, Run, RunBeginning, RunRecord, RunStopped, alive};
+use provable_steps::runs::{self, OfAttempt, Run, RunBeginning, RunEnded, RunRecord, RunStopped, alive};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -362,12 +362,12 @@ pub fn made() -> String {
 /// Begin a run in `state`: make the folder, which is never anyone's source, name the run,
 /// and say that it is beginning. The state folder as resolved, and the run's id.
 pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
-    begin_as(state, &made())
+    begin_as(state, &made(), None)
 }
 
 /// [`begin`], for a run of the kind `command` inside a process that makes others: the builds
-/// of an `admit` are a `build` run.
-pub fn begin_as(state: &Path, command: &str) -> Result<(PathBuf, String), String> {
+/// of an `admit` are a `build` run. And of the `attempt` it is a part of, when it is of one.
+pub fn begin_as(state: &Path, command: &str, attempt: Option<&OfAttempt>) -> Result<(PathBuf, String), String> {
     fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
     // names the same place after the check changes directory.
@@ -382,15 +382,32 @@ pub fn begin_as(state: &Path, command: &str) -> Result<(PathBuf, String), String
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
         command: command.to_owned(),
+        attempt: attempt.cloned(),
+        says_end: true,
     };
     let name = Name::new(format!("runs/{run}/beginning.json")).map_err(|e| e.to_string())?;
     provable_records::create(&DirectoryStore::new(&state), &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
     Ok((state, run))
 }
 
+/// Say how the run ended: that it did, or `why` with no report. That it could not be said
+/// changes nothing but what a reader makes of it: the run looks cut short.
+pub fn ended<T>(state: &Path, run: &str, came: &Result<T, String>) {
+    if let Err(why) = came {
+        return stopped(state, run, why);
+    }
+    let record = RunEnded {
+        run: run.to_owned(),
+        at: provable_steps::timestamp(SystemTime::now()),
+    };
+    if let Ok(name) = Name::new(format!("runs/{run}/ended.json")) {
+        let _ = provable_records::create(&DirectoryStore::new(state), &name, &record);
+    }
+}
+
 /// Say why the run ended without a report. That it could not be said changes nothing: the
 /// run's own error is what its caller is given.
-pub fn stopped(state: &Path, run: &str, why: &str) {
+fn stopped(state: &Path, run: &str, why: &str) {
     let record = RunStopped {
         run: run.to_owned(),
         at: provable_steps::timestamp(SystemTime::now()),
@@ -1311,6 +1328,8 @@ mod which_run {
             pid,
             started: provable_steps::timestamp(SystemTime::now() - ago),
             command: command.into(),
+            attempt: None,
+            says_end: true,
         };
         fs::write(dir.join("beginning.json"), provable_records::encode(&record).unwrap()).unwrap();
     }
@@ -1405,6 +1424,8 @@ mod which_run {
             pid: u32::MAX,
             started: "2026-12-06T03:59:58.000Z".into(),
             command: "check".into(),
+            attempt: None,
+            says_end: true,
         };
         fs::write(
             state.path().join("runs").join(earlier).join("beginning.json"),

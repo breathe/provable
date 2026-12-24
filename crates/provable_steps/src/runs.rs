@@ -93,10 +93,39 @@ pub struct RunBeginning {
     pub pid: u32,
     pub started: String,
     pub command: String,
+    /// The attempt to admit a commit that the run is a part of. It is said here, as the run
+    /// begins, so there is no run of an attempt that does not name it. None for a run made
+    /// for itself, and in the first version, which did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<OfAttempt>,
+    /// Whether the run records its end ([`RunEnded`]): not in the first version, so that a
+    /// run of it with no such record may have ended all the same.
+    #[serde(default)]
+    pub says_end: bool,
 }
 
 impl Schema for RunBeginning {
-    const SCHEMA: &'static str = "provable.run_beginning.v1";
+    const SCHEMA: &'static str = "provable.run_beginning.v2";
+    const BEFORE: &'static [&'static str] = &["provable.run_beginning.v1"];
+}
+
+/// An attempt, as a run that is a part of it names it ([`crate::attempt`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfAttempt {
+    pub target: String,
+    pub name: String,
+}
+
+/// That a run ended with a report (`runs/<run>/ended.json`), written once all its steps
+/// are. What it came to is in those. The process may go on: an `admit` makes several runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnded {
+    pub run: String,
+    pub at: String,
+}
+
+impl Schema for RunEnded {
+    const SCHEMA: &'static str = "provable.run_ended.v1";
 }
 
 /// What a run says of itself when it starts (`runs/<run>/run.json`): which process runs it,
@@ -218,14 +247,13 @@ pub struct Run {
 /// How a run stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
-    /// Its process is there, and it has not said that it stopped. An `admit` goes on after
-    /// its last step ended.
+    /// Its process is there, and it has not said that it ended or stopped.
     GoingOn,
-    /// Each check it meant to run has a step's record: what it came to is in those.
+    /// It ended with a report: what it came to is in its steps' records.
     Ended,
     /// It ended with no report, and said why.
     Stopped(RunStopped),
-    /// Its process is gone, it did not say why, and a check it meant to run has no record.
+    /// Its process is gone, and it said neither.
     CutShort,
 }
 
@@ -239,6 +267,10 @@ impl Run {
 
     pub fn beginning(&self) -> Result<Option<RunBeginning>, Error> {
         read(&self.folder.join("beginning.json"))
+    }
+
+    pub fn ended(&self) -> Result<Option<RunEnded>, Error> {
+        read(&self.folder.join("ended.json"))
     }
 
     pub fn record(&self) -> Result<Option<RunRecord>, Error> {
@@ -299,36 +331,41 @@ impl Run {
 
     /// How the run stands, or none when it has said nothing of itself.
     ///
-    /// Two things it cannot tell, since a run does not record that it ended. A run killed
-    /// between two members of a family looks ended. A run cut short whose process id another
-    /// process has now looks as if it goes on, which only a recent one can be taken for.
+    /// One thing it cannot tell: a run cut short whose process id another process has now
+    /// looks as if it goes on, which only a recent one can be taken for. And a run of a
+    /// provable that did not record ends has ended when each check it meant to run has a
+    /// record, so one killed between two members of a family looks ended.
     pub fn standing(&self) -> Result<Option<Standing>, Error> {
         if let Some(stopped) = self.stopped()? {
             return Ok(Some(Standing::Stopped(stopped)));
         }
+        let beginning = self.beginning()?;
         let (pid, planned) = match self.record()? {
             Some(record) => (record.pid, Some(record.checks)),
-            None => match self.beginning()? {
+            None => match &beginning {
                 Some(beginning) => (beginning.pid, None),
                 None => return Ok(None),
             },
         };
-        // Asked before the steps are listed: a run that ended has written them by then.
-        if alive(pid) {
-            return Ok(Some(Standing::GoingOn));
-        }
-        let steps = self.steps()?;
-        let ended = match planned {
-            Some(checks) => checks
-                .iter()
-                .all(|check| steps.iter().any(|step| is_of(&step.step, check))),
-            // One that never said what it runs, as a collection of the store does not.
-            None => !steps.is_empty(),
+        // Asked before its end is looked for: a run that ended has written that by then.
+        let alive = alive(pid);
+        let ended = self.ended()?.is_some() || {
+            let says = beginning.is_some_and(|beginning| beginning.says_end);
+            !alive && !says && self.each_has_a_step(planned)?
         };
-        Ok(Some(match ended {
-            true => Standing::Ended,
-            false => Standing::CutShort,
+        Ok(Some(match (ended, alive) {
+            (true, _) => Standing::Ended,
+            (false, true) => Standing::GoingOn,
+            (false, false) => Standing::CutShort,
         }))
+    }
+
+    /// Whether each check of `planned` has a step's record; without any said, whether the
+    /// run has one at all, as a collection of the store does.
+    fn each_has_a_step(&self, planned: Option<Vec<String>>) -> Result<bool, Error> {
+        let steps = self.steps()?;
+        let has = |check: &String| steps.iter().any(|step| is_of(&step.step, check));
+        Ok(planned.map_or(!steps.is_empty(), |checks| checks.iter().all(has)))
     }
 }
 

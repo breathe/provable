@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::admit::AdmitOptions;
-use crate::attempt::{Shown, Stands, admit, show};
+use crate::attempt::{RunStands, Shown, Stands, StepShown, admit, show};
 use crate::nix::{Land, Offered, Target};
 use provable_steps::attempt::{Attempt, Began, Branch, Came, Channel, Ended, Has, all, lock, read, record};
+use provable_steps::runs::OfAttempt;
 
 /// A repository with commits `one`, `two` and `three`, whose channel is published to one
 /// remote and whose commits land on another.
@@ -234,6 +235,86 @@ fn an_attempt_told_to_stop_ends_as_interrupted() {
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let ended = place.admit("told", 0).unwrap();
     assert_eq!((ended.came, ended.channel), (Came::Interrupted, None), "{ended:#?}");
+}
+
+/// The runs of an attempt are known by its name while it goes on, each from its beginning,
+/// and a run made for something else is none of them.
+#[test]
+fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
+    let place = Place::new();
+    let store = PathBuf::from(place.nix.store());
+    let source = store.join("source");
+    fs::create_dir(&source).unwrap();
+    let unit = spec("unit", &acts(&store, "pass", &[]), &source);
+    *place.nix.specs.borrow_mut() = vec![unit];
+    place.nix.targets.borrow_mut().get_mut("main").unwrap().checks =
+        [("test-system".to_owned(), vec!["unit".to_owned()])].into();
+    *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
+    place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
+    // One beside it, by hand.
+    crate::sample::begin_as(&place.state, "check", None).unwrap();
+
+    let mut seen = vec![];
+    let ended = admit(&place.nix, &place.options, None, Some("live"), &mut |_| {
+        let shown = place.show(Some("live")).unwrap();
+        assert_eq!((shown.state, &shown.end), (Stands::Running, &None));
+        seen.push(shown.runs);
+    });
+    let ended = ended.unwrap();
+    assert_eq!(ended.came, Came::Admitted, "{ended:#?}");
+    // The checks had ended, though the process went on; then the builds had too.
+    let step = |step: &str, state| StepShown {
+        step: step.into(),
+        state: Some(state),
+    };
+    let checks = &seen[0][0];
+    assert_eq!((seen[0].len(), checks.state), (1, RunStands::Ended));
+    assert_eq!(checks.checks, ["unit"]);
+    assert_eq!(checks.steps, [step("unit", State::Succeeded)]);
+    let builds = &seen[1][1];
+    assert_eq!((seen[1].len(), builds.state), (2, RunStands::Ended));
+    assert_eq!(builds.command.as_deref(), Some("build"));
+    assert_eq!(builds.steps[0].step, "tool");
+    // Its end names the same.
+    let shown = place.show(Some("live")).unwrap();
+    assert_eq!(&shown.runs, seen.last().unwrap());
+    let runs: Vec<&String> = shown.runs.iter().map(|part| &part.run).collect();
+    assert_eq!(ended.runs.iter().collect::<Vec<_>>(), runs);
+}
+
+/// An attempt that was killed, or whose run stopped with no report, has the runs it began:
+/// none of a killed one goes on, whichever process has its id now.
+#[test]
+fn an_attempt_that_was_cut_short_keeps_its_runs() {
+    let place = Place::new();
+    place.killed("cut", 0, "channels");
+    let cut = OfAttempt {
+        target: "main".into(),
+        name: "cut".into(),
+    };
+    // This test's process is there, as another's would be that was given the id since.
+    let (state, run) = crate::sample::begin_as(&place.state, "admit", Some(&cut)).unwrap();
+    let events = provable_steps::runs::Run::of(&state, &run).events("unit");
+    fs::create_dir_all(events.parent().unwrap()).unwrap();
+    fs::write(&events, "").unwrap();
+    let shown = place.show(Some("cut")).unwrap();
+    let part = &shown.runs[0];
+    assert_eq!((shown.state, part.state), (Stands::CutShort, RunStands::CutShort));
+    let begun = StepShown {
+        step: "unit".into(),
+        state: None,
+    };
+    assert_eq!((&part.run, &part.steps), (&run, &vec![begun]));
+
+    // Whoever settles it says so. That attempt's own run stops: its builds cannot be had.
+    *place.nix.builds.borrow_mut() = None;
+    let ended = place.admit("next", 0).unwrap();
+    assert_eq!(ended.came, Came::Error, "{ended:#?}");
+    assert_eq!(place.read("cut").ended.unwrap().runs, [run]);
+    let shown = place.show(Some("next")).unwrap();
+    assert_eq!((shown.runs.len(), shown.runs[0].state), (1, RunStands::Stopped));
+    assert!(shown.runs[0].why.is_some());
+    assert_eq!(ended.runs, [shown.runs[0].run.clone()]);
 }
 
 /// A killed attempt says nothing of its end, so its remotes are asked. Whether it had moved

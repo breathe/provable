@@ -974,7 +974,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         serde_json::from_slice(&fs::read(report.run_dir.join(file)).unwrap()).unwrap()
     };
     let (beginning, begun) = (said("beginning.json"), said("run.json"));
-    assert_eq!(beginning["schema"], "provable.run_beginning.v1");
+    assert_eq!(beginning["schema"], "provable.run_beginning.v2");
     assert_eq!(beginning["pid"], std::process::id());
     assert!(beginning["started"].as_str().unwrap() <= begun["started"].as_str().unwrap());
     assert!(!report.run_dir.join("stopped.json").exists());
@@ -6126,7 +6126,7 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
         // As `prove --target` runs what a target requires, when checks are given.
         match only {
             [] => check(&NixCli, &options),
-            _ => check_required(&NixCli, &options, &[], None),
+            _ => check_required(&NixCli, &options, &[], None, None),
         }
         .unwrap()
     };
@@ -6949,7 +6949,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         select: Default::default(),
         of: Default::default(),
     };
-    let required = crate::check::check_required(&NixCli, &named, &[], None).unwrap();
+    let required = crate::check::check_required(&NixCli, &named, &[], None, None).unwrap();
     assert_eq!(states(&required), [("answer".into(), State::Reused)], "{required:#?}");
     assert!(!path.exists());
 

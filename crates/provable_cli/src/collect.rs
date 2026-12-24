@@ -302,6 +302,7 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
     let name = provable_records::Name::new(format!("runs/{run}/steps/01_gc.json")).map_err(|e| e.to_string())?;
     provable_records::create(&provable_records::DirectoryStore::new(&state), &name, &record)
         .map_err(|e| format!("{name}: {e}"))?;
+    crate::sample::ended(&state, &run, &Ok(()));
     Ok(looked)
 }
 

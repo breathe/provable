@@ -7,8 +7,17 @@ the time the take began, and `provable admit --due` makes one for each commit it
   NAME         The attempt, as `provable admit --attempt` named it. Default: the newest
   --flake DIR  The repository it was made in. Default: .
   --state DIR  Where the records are. Default: .provable in the flake
-  --json       Print one JSON document (provable.attempt_shown.v1): `began`, `state`
-               (`running`, `ended` or `cut_short`), and `end`, null while it goes on
+  --json       Print one JSON document (provable.attempt_shown.v2): `began`, `state`
+               (`running`, `ended` or `cut_short`), `runs`, and `end`, null while it goes on
+
+`runs` are those that prove and build for it, from the moment each begins: `run`, `state`
+(`beginning`, `running`, `ended`, `stopped`, `cut_short`, or `unread` when its records
+cannot be read), `why` for one that stopped or cannot be read, the `checks` it means to
+run, and the `steps` that have begun, each with the `state` its record says, null until it
+has ended. `provable sample --state FOLDER --run RUN STEP` reads one, with the `folder`
+given here. `unread` is said when a run in the folder could not be read, which may be one of
+them. The run of a fix's test on its parent's code is not among them. An attempt made before
+runs named theirs has those its end names.
 
 An attempt whose process was killed says nothing of its end. The remotes of its channel and
 its branch are then asked whether they have the commit, which says whether it was published

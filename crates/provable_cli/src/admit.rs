@@ -9,7 +9,7 @@
 //! What the target requires on another system is not made here: a machine of that system
 //! runs its checks and builds, and the gate says what is missing.
 
-use crate::build::{BuildOptions, BuildReport, LockOutcome, build};
+use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
 use crate::check::{Options, Report, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
@@ -17,6 +17,7 @@ use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
 use crate::schedule::Task;
 use crate::subject::Of;
 use provable_steps::attempt::Came;
+use provable_steps::runs::OfAttempt;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -140,9 +141,16 @@ fn red_first_wanted(report: &GateReport, system: &str) -> bool {
 }
 
 /// Called once what is to be admitted is known, and before anything is done for it: the
-/// target, the branch it lands on and the commit. The turn its pushes are made in, when the
-/// caller has one; an error ends it there.
-pub type Begin<'a> = dyn FnMut(&Target, Option<&crate::nix::Land>, &str) -> Result<Option<Turn>, String> + 'a;
+/// target, the branch it lands on and the commit. What was begun, when the caller keeps an
+/// attempt; an error ends it there.
+pub type Begin<'a> = dyn FnMut(&Target, Option<&crate::nix::Land>, &str) -> Result<Option<Begun>, String> + 'a;
+
+/// An attempt that has begun: the turn its pushes are made in, and what each of its runs
+/// calls it.
+pub struct Begun {
+    pub turn: Turn,
+    pub attempt: OfAttempt,
+}
 
 /// Admit, for a caller that says when it begins, and may push the admitted commit to `onto`
 /// itself (`gate::Caller`): what it came to.
@@ -190,10 +198,11 @@ pub fn admit(
     // published however its checks end (docs/design.md, The gate). Where it is to land, that
     // is the answer; where it lands nowhere, the judgement is still worth having.
     let onto = onto.or(target.land.as_ref());
-    let turn = begin(target, onto, &head)?;
+    let begun = begin(target, onto, &head)?;
+    let attempt = begun.as_ref().map(|begun| &begun.attempt);
     let caller = Caller {
         onto,
-        turn: turn.as_ref(),
+        turn: begun.as_ref().map(|begun| &begun.turn),
         stop: Some(&options.interrupted),
     };
     if let Some(off) = crate::channel::off_line(&options.flake, &options.target, target, onto, &head) {
@@ -298,8 +307,9 @@ pub fn admit(
                 },
                 &required.offered,
                 None,
+                attempt,
             )),
-            "builds" => Done::Built(build(
+            "builds" => Done::Built(build_for(
                 nix,
                 &BuildOptions {
                     flake: options.flake.clone(),
@@ -309,6 +319,7 @@ pub fn admit(
                     roots: Some(options.cache.root.clone()),
                     of: Of::Rev(head.clone()),
                 },
+                attempt,
             )),
             "look" => Done::Then(judge(false)),
             "gate" => Done::Then(judge(true)),
