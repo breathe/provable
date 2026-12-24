@@ -370,6 +370,34 @@ fn what_a_command_used_holds_what_its_children_did() {
     );
 }
 
+/// Whether a command has ended is asked twice, and the second time reaps it. One that ends
+/// between the two is not reaped there: it is read first, at the next look. Here the first
+/// answer is of a command that still runs, and the second would be of one that has ended.
+#[test]
+fn a_command_that_ends_between_two_questions_is_read_before_it_is_reaped() {
+    let own_group = |script: &str| {
+        use std::os::unix::process::CommandExt;
+        sh(script).process_group(0).spawn().unwrap()
+    };
+    let id = |child: &Child| i32::try_from(child.id()).unwrap();
+    let (mut runs, mut ended) = (own_group("exec sleep 60"), own_group("exit 0"));
+    let there = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    waitid(WaitId::Pid(Pid::from_raw(id(&ended)).unwrap()), there).unwrap();
+    let mut tracked = Tracked {
+        meter: Meter::of(id(&ended)).unwrap(),
+        group: id(&runs),
+        outside: BTreeMap::new(),
+    };
+    let first = tracked.reaped(&mut ended).unwrap();
+    tracked.group = id(&ended);
+    let next = tracked.reaped(&mut ended).unwrap();
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    assert_eq!(first, None);
+    assert!(next.unwrap().success());
+    assert!(tracked.meter.usage().unwrap().whole);
+}
+
 /// What a command used holds the work of a process that its parent did not wait for: the
 /// system adds a process's time to whoever waits for it, and a program that confines a
 /// command ends without. On Linux it is waited for here, so all of it is known.

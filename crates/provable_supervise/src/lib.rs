@@ -210,9 +210,14 @@ impl Tracked {
     fn reaped(&mut self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
         let leader = Pid::from_raw(self.group).expect("a process id is positive");
         let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-        if matches!(waitid(WaitId::Pid(leader), ended), Ok(Some(_))) {
-            self.meter.follower.wait(Duration::ZERO);
-            self.meter.last_of_leader();
+        match waitid(WaitId::Pid(leader), ended) {
+            // It may end from here on: then it is read, and reaped, at the next look.
+            Ok(None) => return Ok(None),
+            Ok(Some(_)) => {
+                self.meter.follower.wait(Duration::ZERO);
+                self.meter.last_of_leader();
+            }
+            Err(_) => {}
         }
         child.try_wait()
     }
