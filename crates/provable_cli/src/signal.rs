@@ -12,7 +12,7 @@
 //! unfinished steps record nothing), and rechecks, which run behind and are waited for by no
 //! one.
 
-use crate::sample::millis;
+use provable_steps::millis;
 use provable_steps::runs::{self, Run, Unread};
 use provable_steps::{State, StepRecord};
 use serde::Serialize;

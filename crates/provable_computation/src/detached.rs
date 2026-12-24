@@ -40,8 +40,8 @@ pub struct Job<'a> {
     pub scratch: &'a Path,
 }
 
-/// `text` for a property list.
-fn escaped(text: &str) -> String {
+/// `text` as XML and HTML write it.
+pub fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

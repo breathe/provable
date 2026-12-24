@@ -321,7 +321,7 @@ impl Objects {
                         ) else {
                             continue;
                         };
-                        let written = crate::sample::millis(&written)
+                        let written = provable_steps::millis(&written)
                             .and_then(|ms| u64::try_from(ms).ok())
                             .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
                             .ok_or(format!(

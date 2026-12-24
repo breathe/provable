@@ -20,7 +20,7 @@ use crate::project::{self, OfProject};
 use crate::roots::{Released, mark_used};
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
 use provable_records::{Schema, digest, hash};
-use provable_trust::algorithms::COSIGN;
+use provable_trust::algorithms::{COSIGN, bare};
 use provable_trust::base64::{base64, unbase64};
 use provable_trust::hardware::Key;
 use serde::{Deserialize, Serialize};
@@ -1032,11 +1032,6 @@ pub fn sign_for_git(routes: &provable_trust::Routes, name: &str, asked: &[String
     let signed = format!("{file}.sig");
     fs::write(&signed, signature).map_err(|e| format!("{signed}: {e}"))?;
     Ok(0)
-}
-
-/// The type and key of an SSH public key line, without its comment.
-fn bare(public: &str) -> String {
-    public.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
 }
 
 /// The public key of the SSH secret key in `key`, as `<type> <base64>`.

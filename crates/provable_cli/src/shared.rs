@@ -23,7 +23,7 @@ use crate::project::{self, OfProject};
 use provable_judgement::{Pass, Recheck, Since, rechecks, since};
 use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
-use provable_trust::algorithms::COSIGN;
+use provable_trust::algorithms::{COSIGN, cosign_key};
 use provable_trust::base64::{base64, unbase64};
 use provable_trust::hardware::Key;
 use serde::{Deserialize, Serialize};
@@ -120,10 +120,7 @@ impl Place {
 
     /// The pinned key that is `public`, when one is.
     fn pinned(&self, public: &str) -> bool {
-        self.keys.iter().any(|line| {
-            let mut words = line.split_whitespace();
-            words.next() == Some(COSIGN) && words.next() == Some(public)
-        })
+        self.keys.iter().any(|line| cosign_key(line) == Some(public))
     }
 
     /// Whether what is at `at` is signed as it says, by a key that is pinned; the error is

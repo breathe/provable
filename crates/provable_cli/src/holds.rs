@@ -257,7 +257,7 @@ fn read_memo(folder: &Path) -> Memo {
 }
 
 fn at(text: &str) -> Option<SystemTime> {
-    let millis = u64::try_from(crate::sample::millis(text)?).ok()?;
+    let millis = u64::try_from(provable_steps::millis(text)?).ok()?;
     Some(SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
 }
 

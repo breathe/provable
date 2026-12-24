@@ -21,7 +21,7 @@ pub fn last_ran(state: &Path, check: &str) -> Option<i64> {
             .filter(|step| runs::is_of(&step.step, check))
             .filter_map(|step| {
                 let record = step.read().ok().filter(|record| record.state.is_success())?;
-                crate::sample::millis(&record.ended?)
+                provable_steps::millis(&record.ended?)
             })
             .max()
     })

@@ -6,7 +6,6 @@
 use crate::nix::Spec;
 use provable_steps::{State, runs};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 /// The producer check name and optional folder inside its outputs named by an `each`
@@ -85,18 +84,12 @@ pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSe
             if found.contains(name) {
                 continue;
             }
-            let observed = fs::read_to_string(run.events(&step))
-                .unwrap_or_default()
-                .lines()
-                .any(|line| {
-                    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|sent| {
-                        let event = &sent["event"];
-                        let kind = event["kind"].as_str();
-                        (kind == Some("test") || crate::measured::is_reading(kind))
-                            && event["name"].as_str().is_some_and(matches)
-                    })
-                });
-            if observed {
+            let sent = crate::events::read(&run.events(&step)).unwrap_or_default();
+            let observes = |entry: &crate::events::Entry| {
+                let name = entry.event.as_ref().and_then(|event| event["name"].as_str());
+                (entry.kind() == Some("test") || crate::measured::is_reading(entry.kind())) && name.is_some_and(matches)
+            };
+            if sent.iter().any(observes) {
                 found.insert(name.clone());
             }
         }

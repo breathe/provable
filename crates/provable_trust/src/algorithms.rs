@@ -53,6 +53,18 @@ pub const SSH_POST_QUANTUM: &str = "ssh-mldsa44-ed25519";
 /// that cannot be read and on one that a quantum computer cannot forge, at once.
 pub const COSIGN: &str = "mldsa65";
 
+/// The key of a [`COSIGN`] line (`mldsa65 <base64>`), in base64; none for any other line.
+pub fn cosign_key(line: &str) -> Option<&str> {
+    let mut words = line.split_whitespace();
+    words.next().filter(|algorithm| *algorithm == COSIGN)?;
+    words.next()
+}
+
+/// A public key line without its comment: its algorithm and its key.
+pub fn bare(line: &str) -> String {
+    line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+}
+
 /// Where `algorithm` stands: a key type as an SSH public key line names it, or what
 /// provable calls a Nix signing key.
 pub fn standing(algorithm: &str) -> Standing {

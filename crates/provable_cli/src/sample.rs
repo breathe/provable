@@ -9,6 +9,7 @@
 //! be judged later from records alone.
 
 use provable_records::{DirectoryStore, Name, Schema, files};
+use provable_steps::millis;
 use provable_steps::runs::{self, OfAttempt, Run, RunBeginning, RunEnded, RunRecord, RunStopped, alive};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1763,26 +1764,6 @@ mod which_run {
     }
 }
 
-/// Milliseconds since 1970 of a timestamp as provable writes them
-/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`); none for anything else.
-pub(crate) fn millis(at: &str) -> Option<i64> {
-    let b = at.as_bytes();
-    if b.len() != 24 || b[4] != b'-' || b[10] != b'T' || b[19] != b'.' || b[23] != b'Z' {
-        return None;
-    }
-    let n = |from: usize, to: usize| at.get(from..to)?.parse::<i64>().ok();
-    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
-    let (hh, mm, ss, ms) = (n(11, 13)?, n(14, 16)?, n(17, 19)?, n(20, 23)?);
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + ms)
-}
-
 /// How well a step was looked at, from its events and the samples taken of it: which events
 /// a reader asked for were seen (recall), which samples found something (precision), and how
 /// long each seen event waited to be seen (staleness). From records alone.
@@ -1924,17 +1905,6 @@ fn wakes(located: &Located, found: &Read, samples: &[(String, Value)]) -> Vec<Va
 #[cfg(test)]
 mod reports {
     use super::*;
-
-    #[test]
-    fn timestamps_read_back_as_milliseconds() {
-        assert_eq!(millis("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(millis("1970-01-02T00:00:01.250Z"), Some(86_401_250));
-        assert_eq!(
-            millis("2026-12-06T04:26:49.077Z").unwrap() - millis("2026-12-06T04:26:48.000Z").unwrap(),
-            1_077
-        );
-        assert_eq!(millis("not a time"), None);
-    }
 
     #[test]
     fn a_report_says_what_was_seen_missed_and_how_late() {

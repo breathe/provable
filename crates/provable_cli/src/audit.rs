@@ -10,7 +10,7 @@
 //! route names. Under them, the findings: each line something to act on.
 
 use provable_steps::runs::{self, Unread};
-use provable_trust::algorithms::{Surface, migration, standing};
+use provable_trust::algorithms::{Surface, bare, migration, standing};
 use provable_trust::{FAMILIES, Form, Had, Refusal, Route, Routes};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -104,11 +104,6 @@ pub fn algorithm_of(key: &str) -> String {
     } else {
         "unknown".to_owned()
     }
-}
-
-/// An SSH public key line without its comment, or the key as it is.
-fn bare(key: &str) -> String {
-    key.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
 }
 
 /// When each authority was last used by a step recorded under `state`, and by which step:
