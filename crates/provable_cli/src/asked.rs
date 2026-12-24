@@ -957,7 +957,7 @@ fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
         "keys" => {
             let request = ShowAsked::Keys {
                 state: state(&mut given, Path::new(""))?,
-                runs: given.above_zero("--runs")?.unwrap_or(crate::keys::RUNS),
+                runs: given.above_zero("--runs")?.unwrap_or(provable_observation::keys::RUNS),
                 json: given.flag("--json"),
             };
             given.nothing_more()?;

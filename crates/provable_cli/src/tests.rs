@@ -2532,7 +2532,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests inputs
-        keys landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
+        landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -2610,6 +2610,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_judgement/src/recheck.rs",
             include_str!("../../provable_judgement/src/recheck.rs"),
+        ),
+        (
+            "crates/provable_observation/src/keys.rs",
+            include_str!("../../provable_observation/src/keys.rs"),
         ),
         (
             "crates/provable_observation/src/marks.rs",
@@ -2888,7 +2892,7 @@ fn a_commands_help_describes_every_option_of_its_usage() {
     assert_eq!(listed, rows, "the commands against docs/reference.md");
     for (command, runs) in [
         ("show costs", crate::costs::RUNS),
-        ("show keys", crate::keys::RUNS),
+        ("show keys", provable_observation::keys::RUNS),
         ("show signal", crate::signal::RUNS),
     ] {
         let help = crate::help::asked(&typed(&format!("{command} --help")), usage).unwrap();
@@ -20421,7 +20425,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     assert_eq!((&seen.paths, seen.refused), (&paths, usize::from(named)), "{seen:?}");
     // `provable show keys` counts it: of the two steps one was watched, and it reached outside
     // what its key holds, by the folders the files are in.
-    let keys = crate::keys::keys(state.path(), 50);
+    let keys = provable_observation::keys::keys(state.path(), 50);
     let of = |name: &str| keys.checks.iter().find(|c| c.check == name).unwrap().seen.clone();
     assert_eq!((of("later").watched, of("later").reached_outside), (0, 0));
     let unit_keys = of("unit");
@@ -20431,7 +20435,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     assert!(unit_keys.outside_opens > 0 && unit_keys.outside == seen.outside);
     assert!(
-        crate::keys::said(&keys, state.path())
+        provable_observation::keys::said(&keys, state.path())
             .iter()
             .any(|l| l.contains("1 runs watched, 1 opened files outside their key")),
     );
@@ -26402,7 +26406,7 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
 /// hold what its command read, and is counted against that check and no other.
 #[test]
 fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
-    use crate::keys::{keys, said};
+    use provable_observation::keys::{keys, said};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -26424,7 +26428,7 @@ fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
     assert!(check(&nix, &options(true)).unwrap().all_passed());
     let found = keys(state.path(), 50);
     assert_eq!(found.runs, 3);
-    let of = |found: &crate::keys::Keys, name: &str| {
+    let of = |found: &provable_observation::keys::Keys, name: &str| {
         let seen = &found.checks.iter().find(|c| c.check == name).unwrap().seen;
         (seen.ran, seen.reused, seen.again, seen.ended_otherwise)
     };

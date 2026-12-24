@@ -24,9 +24,9 @@ use std::path::Path;
 /// How many of the newest runs are read when none is said.
 pub const RUNS: usize = 500;
 /// How many folders outside a key the lines for a person name, for a check and in all.
-pub const SAID_FOLDERS: usize = 5;
+const SAID_FOLDERS: usize = 5;
 
-pub const SCHEMA: &str = "provable.keys.v1";
+const SCHEMA: &str = "provable.keys.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Keys {
@@ -131,7 +131,7 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
                 seen.system_opens += observed.system.map_or(0, |system| system.opens);
                 seen.refused += observed.refused;
             }
-            if let Some(one) = provable_observation::reads::of_step(&record) {
+            if let Some(one) = crate::reads::of_step(&record) {
                 seen.predicted += one.predicted;
                 seen.predicted_otherwise += one.ended_otherwise;
                 seen.predicted_seconds += one.seconds;

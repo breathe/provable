@@ -5,7 +5,8 @@ use provable_cli::asked::{ChangeAsked, ShowAsked, told_to_look};
 use provable_cli::deploy;
 use provable_cli::gate::GateOptions;
 use provable_cli::nix::NixCli;
-use provable_cli::{costs, eprintln, evidence, keys, println};
+use provable_cli::{costs, eprintln, evidence, println};
+use provable_observation::keys;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
