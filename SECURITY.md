@@ -1,103 +1,109 @@
 # Security
 
-This says what provable holds a check to, what its records prove and to whom, and what
-neither does. [docs/design.md](docs/design.md) holds the reasoning. A test holds the three
-lists of record values below (`output.confined`, `output.network`, `output.reads`) to the
-ones the code writes; the rest is prose, true when it was written.
+This document describes what provable enforces when running checks, what its records and
+signatures prove (and to whom), and the limits of both. See [docs/design.md](docs/design.md)
+for the underlying rationale. Automated tests verify that the three record-value lists below
+(`output.confined`, `output.network`, `output.reads`) match what the code actually writes;
+the rest is prose, accurate when it was written.
 
 ## Reporting a vulnerability
 
-Report it privately to the repository's maintainers, through its hosting service's private
-vulnerability report, and not in a public issue. Say which commit you used, on which
-system, and how to reproduce it. There is no bounty, and no promised response time.
+Report security issues privately to the repository maintainers using the hosting platform's
+private vulnerability reporting feature rather than opening a public issue. Include the
+commit hash, operating system, and reproduction steps. There is no bug bounty and no
+promised response time.
 
 ## What provable runs
 
-`provable prove`, `run`, `admit` and `take` execute the commands a flake declares, and
-evaluating a flake runs its Nix code. Running provable on a flake is running that
-repository's code as you. Check only what you would build.
+`provable prove`, `run`, `admit`, and `take` execute commands declared in a flake, and
+evaluating a flake executes its Nix expressions. Running provable against a repository runs
+that repository's code under your user account—only run it on repositories you trust enough
+to build.
 
-## What a check is held to
+## Check confinement
 
-A check's command is given an empty environment (or its declared shell's), a scratch
-folder as its home folder, and a copy of its inputs. On top of that provable confines it,
-by a sandbox profile on macOS and by namespaces on Linux:
+Each check command runs with an empty environment (or only its declared shell's variables), a
+fresh scratch directory as `HOME`, and a copy of its declared inputs. On top of that,
+provable confines the process using a sandbox profile on macOS and namespaces on Linux:
 
-| | macOS | Linux |
+| Boundary | macOS | Linux |
 |---|---|---|
-| Writes | Only its scratch and kept folders. | Only those; the rest of what it sees is read-only. |
-| Signals | None to a process outside the sandbox. | It is alone in a process namespace. |
-| Network, unless the check declares it | Every address but the machine's loopback is denied. | A network of its own, with a loopback that is its alone. |
-| Files of the machine, the home folder of whoever runs provable among them | Are not there, to read or to start, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. | The same, but those few files of `/etc` are provable's own, one user and one name for every machine. |
+| Writes | Restricted to the check's scratch and persistent cache folders. | Restricted to the same folders; everything else visible is read-only. |
+| Signals | Blocked for any process outside the sandbox. | Isolated inside a dedicated PID namespace. |
+| Network (unless `network = true`) | All addresses blocked except the host's loopback interface. | Isolated inside a private network namespace with its own loopback. |
+| Host files (including the caller's home directory) | Hidden from reads and execution, except for the Nix store, system binaries/libraries, and the few `/etc` files needed for user identity, loopback resolution, and Nix config. | Same, except those `/etc` files are replaced with standardized provable-provided files so user and host identity stay uniform across machines. |
 
-This is a guard against a check that depends on the machine by accident. It is not a
-boundary against a hostile check:
+Confinement is designed to catch accidental dependence on host state—it is **not** a security
+sandbox against malicious checks:
 
-- **On macOS the loopback is the machine's**, so a check reaches any service that listens
-  there, and the system's own services answer it, whatever file they read to do so.
-- **What a check declares opens more**: a network shows it how the machine looks up a name
-  and whom it trusts; a graphics processor shows it the drivers, and on Linux `/sys`.
-- **A host check** (`host = true` in the flake) is not confined at all. Only a check that
-  says so gets this.
-- **Confinement cannot always be applied.** Inside a sandbox that forbids another, the
-  check runs under that one. A provable built without the means confines nothing.
+- **Shared loopback on macOS:** checks can still reach services listening on `localhost`, and
+  macOS system daemons respond to requests using their own file access.
+- **Opt-in capabilities widen exposure:** declaring `network = true` exposes DNS resolution
+  and system trust stores; declaring `gpu = true` exposes graphics drivers (and `/sys` on
+  Linux).
+- **Host checks (`host = true`):** run completely unconfined, and only when explicitly
+  declared in the flake.
+- **Nested sandboxes and builds without confinement:** inside an outer sandbox that forbids
+  nesting (such as some agent environments), provable cannot apply its own sandbox and runs
+  under the outer one. A provable built without the means to confine performs no confinement.
 
-Each step's record, and the pass made from it, says what applied: `output.confined` is
-`provable`, `inherited` or `none`; `output.network` is `cut`, `declared` or `open`;
-`output.reads` is `named` or `open`. A flake that says `provable.requireConfined`
-has its checks run only under provable's own confinement, and a target that says
-`requireConfined` takes only passes made there.
+Every step record and pass records the exact confinement applied: `output.confined` is
+`provable`, `inherited`, or `none`; `output.network` is `cut`, `declared`, or `open`;
+`output.reads` is `named` or `open`. Setting `provable.requireConfined` in a flake refuses to
+run checks without provable's own confinement, and setting `requireConfined` on a target
+rejects passes made without it.
 
-## What was seen, apart from what was allowed
+## Auditing beyond confinement
 
-Two things record what a check did, and neither refuses anything:
+Two additional mechanisms audit what a check accessed, without blocking runs on their own:
 
-- **Marked data.** A marker planted in a file a check should never read is looked for in
-  what each step leaves (its log, its events, its outputs), and a finding is in the step's
-  record and its pass.
-- **An observer.** A run that is watched (`prove --observe`, or `--observer PROGRAM`)
-  records, for each step, the files its processes opened outside its own folders and the
-  Nix store. The run proves the observer before it believes it, and a step says how
-  complete the observation was. On macOS the observer is a program outside provable, about
-  one open in five cannot be placed, and events can be lost on a busy machine.
+- **Markers:** a marker planted in a file a check should never read is scanned for in each
+  step's logs, events, and outputs; any match is recorded in the step and pass records.
+- **Process observation:** running with `prove --observe` (or `--observer PROGRAM`) logs
+  files opened outside the check's own folders and the Nix store. Provable validates the
+  observer before trusting its output and records observation completeness on each step. On
+  macOS, observation relies on an external tool where roughly one in five opens cannot be
+  attributed and events may drop under load.
 
-On Linux the observer is provable's collector, a service a machine turns on
-(`nixosModules.collector`). It is not root: it runs as a user of its own with `CAP_BPF` and
-`CAP_PERFMON`, which let it read anything the kernel holds and change nothing. Whoever is
-let ask it can have a process of their own watched, and no other user's.
+On Linux, the observer is provable's own collector service (`nixosModules.collector`). It
+does not run as root; it runs under a dedicated user with `CAP_BPF` and `CAP_PERFMON` so it
+can inspect kernel events read-only without modifying system state. Authorized callers can
+only observe their own processes, never another user's.
 
-## What a pass and an admission prove
+## What passes and admissions prove
 
-A pass is stored under a key that covers what the check was given. A gate reads passes and
-the binary cache and runs nothing.
+A pass is stored under a key that covers everything the check was given. A gate evaluates
+passes and binary-cache entries without executing checks.
 
-- **On one machine**, a pass is a file under `.provable/`. Whoever can write there can
-  write one. It is evidence for those who share the machine, not proof against someone who
-  controls it.
-- **Between machines**, a pass or a run of a pass again is taken only when signed by a
-  key the target pins (`passKeys`), a post-quantum key the machine's hardware holds.
-- **A channel's move** is a Git commit signed by a key the target pins and, where one is
-  pinned, co-signed by a post-quantum key. A machine that follows a channel requires the
-  keys its own configuration names, and follows forward only.
-- **A build** is installed from a binary cache only when signed by a build key the
-  machine's Nix trusts.
+- **Single machine:** local passes live as files under `.provable/`. Anyone with write access
+  to that directory can forge a pass. It is evidence for people who share the machine, not
+  proof against someone who controls it.
+- **Across machines:** remote passes and rechecks are accepted only when signed by a
+  hardware-backed post-quantum key pinned in the target's `passKeys`.
+- **Channel updates:** each channel advance is a Git commit signed by a pinned key and, when
+  configured, co-signed by a post-quantum key. Consumers enforce their own pinned keys and
+  only accept fast-forward updates.
+- **Binary cache builds:** Nix installs cached build paths only when signed by a trusted
+  build key.
 
-Each key says one thing and is useless for the others. The design's table, "Who is trusted
-with what, across machines", says what an attacker can do with each alone.
+Each key has a single, narrow purpose and cannot be substituted for another. See the
+"Who is trusted with what" table in [docs/design.md](docs/design.md) for what an attacker
+could do with each key alone.
 
 ## Keys and credentials
 
-- provable reads no ambient credentials: not a cloud provider's files in the home folder,
-  not inherited variables. A credential is an authority with a name, and a machine's routes
-  file says how the machine has it.
-- A key the hardware holds signs without leaving it, and its handle is useless on another
-  machine. Such a key does not yet ask for its holder's presence at each signature, so a
-  process in the holder's account can use it.
-- No token or key is written to a record or a log.
-- Not built: authorities minted for a short time, the broker, and the audit's events.
+- Provable never reads ambient credentials (such as cloud config files in `$HOME` or
+  inherited environment variables). Every credential is declared as a named authority and
+  resolved through the machine's routes file.
+- Hardware-backed keys sign in place without exporting private material, and their handles
+  are useless on other machines. They do not yet require user presence per signature, so any
+  process running under the same user account can invoke them.
+- Secrets and tokens are never written to records or logs.
+- Not yet built: short-lived credentials other than the app tokens a `vault` route provides,
+  the credential broker, and audit events.
 
-## The files for coding agents
+## Files for coding agents
 
-`AGENTS.md` and `.claude/settings.json` are read by coding agents working in this
-repository. The settings let a sandboxed session use Nix and Cargo and load the flake's
-development shell before each command.
+`AGENTS.md` and `.claude/settings.json` configure coding agents working in this repository.
+The settings grant sandboxed sessions access to Nix and Cargo and automatically load the
+flake's development shell before each command.

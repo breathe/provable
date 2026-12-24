@@ -1,37 +1,39 @@
-How a repository's documents are kept, for whoever changes one. It prints this text and does
-nothing else.
+Documentation guidelines for maintaining repository docs. This command only prints these
+rules and performs no other action.
 
-Each document has one job, and a fact is in one place: elsewhere there is a link to it. A
-repository has the documents it needs and no others. Most need the first two.
+Give each document a single responsibility, and record each fact in one place (link to it
+from elsewhere). Only create the documents a repository actually needs—most only need the
+first two.
 
-docs/design.md        The target: what the project is meant to do, and why where the reason
-                      is not plain. It never says what is built, what is not, or in what
-                      order to build it. A change to what the project should do changes the
-                      design first.
-docs/status.md        Only the gaps between the code and the design, each under the section
-                      of the design it belongs to. A gap is open to whoever takes it, unless
-                      it says **after** what it can be closed, or **when** it will be worth
-                      closing. Steps that must come in order are gaps that wait so. At its
-                      end, under Questions: what is undecided, and what would answer it.
-docs/how_it_works.md  A short map of what happens, in the order it happens. For a project
-                      whose code is not the easier place to start.
-docs/decisions.md     Settled choices with their dates and reasons, and what was tried and
-                      dropped. For reasons too long for the design or a comment. An entry is
-                      added and not rewritten; one that replaces another says so.
-README.md             What the project is, and how to start using it.
-AGENTS.md             The rules of working in the repository. No description of the project.
+docs/design.md        The target design: what the project is meant to do, plus the
+                      reasoning behind non-obvious choices. Never describe what is built
+                      vs. unbuilt, or implementation order. Any change to what the project
+                      should do changes the design first.
+docs/status.md        Only the gaps between the current code and docs/design.md, organized
+                      under matching design headings. Any gap is open to work on unless it
+                      says **after** which other work it can be closed, or **when** it will
+                      become worth closing. Sequencing lives here as prerequisites. End
+                      with a Questions section listing open questions and how to resolve
+                      them.
+docs/how_it_works.md  A short end-to-end walkthrough of how the system operates, in order.
+                      Add this only when the code alone is not the easier starting point.
+docs/decisions.md     Settled decisions with dates, rationale, and rejected alternatives,
+                      when too long for design.md or code comments. Append new entries
+                      instead of rewriting old ones; mark superseding entries clearly.
+README.md             What the project is and how to get started.
+AGENTS.md             Rules for working in the repository. No general project description.
 
-- Whoever closes a gap removes its entry in the same commit, once the design says what it
-  named. Whoever opens or finds one adds it. status.md is meant to shrink to nothing.
-- What is put off is written in status.md in the commit that puts it off.
-- A change to how something works changes how_it_works.md in the same commit, where that
-  says how.
-- How one part works is in its code and the comments there, and what a command, an option or
-  a setting means is described once, where the code defines it. No document repeats either.
-- Cut before moving, and move before adding. A new document has a job none of these has, and
-  removes more than it adds.
-- Write plain, short sentences for a reader who was not there. A measured result says what
-  was measured, where, and how to do it again.
+- When closing a gap, remove its entry from status.md in the same commit once the design
+  reflects the target behavior. When introducing or finding a gap, add it. status.md should
+  shrink toward empty over time.
+- Record deferred work in status.md in the same commit that defers it.
+- Update how_it_works.md in the same commit whenever behavior it describes changes.
+- Document how a component works in its code and comments, and define each command, flag,
+  or setting once alongside its implementation. Do not duplicate either in prose docs.
+- Cut before moving, and move before adding. A new document must serve a distinct role and
+  remove more duplication than it introduces.
+- Write clear, concise sentences for a reader with no prior context. Any benchmark or
+  measurement should state what was measured, where, and how to reproduce it.
 
-A repository says in its AGENTS.md where it differs, and why. For the rest one line there is
-enough: "Before changing a document, run `provable guide docs` and follow it."
+Note any repository-specific exceptions in AGENTS.md alongside why they exist. Otherwise,
+one line is enough: "Before changing a document, run `provable guide docs` and follow it."

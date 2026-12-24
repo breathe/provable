@@ -1,61 +1,68 @@
 # Prove a series once, then rewrite it
 
-A check runs again only when something it reads changes, and a commit is judged from the
-passes its tree already has. This flake is small enough to watch both.
+A check only re-runs when something it reads changes, and a commit is judged from the passes
+already recorded for its tree. This small flake demonstrates both.
 
-`render` writes the first line of each file in `src/`. `verify` is a family: one check for
-each file rendered, given that file and its own expected value, and nothing else.
+`render` writes the first line of each file in `src/` to its outputs directory. `verify` is a
+check family with one member per rendered file, taking only that rendered file and its
+matching file in `expected/`.
 
-A copy in a repository of its own keeps the exercise out of yours:
+Copy the example into a temporary repository to try it without modifying this checkout:
 
 ```sh
 repo=$(mktemp -d) && cp -R examples/reuse/. "$repo/" && cd "$repo" &&
   git init -q && git add . && provable prove --staged && git commit -qm initial
 ```
 
-The initial commit covers the first row. For each remaining row, run
-`git add src expected && provable prove --staged` after the edit. Commit each passing
-change. Leave the failing edit staged and commit it with the fix in the last row.
+The initial commit corresponds to the first row below. For each remaining row, edit the files
+and run `git add src expected && provable prove --staged`. Commit each passing change; leave
+the failing edit staged and commit it together with the fix in the final row.
 
 | Change | `render` | `verify.a` | `verify.b` |
 | --- | --- | --- | --- |
-| none, the first run | ran | ran | ran |
-| a line added below the first of `src/a` | ran | reused | reused |
-| a line added below the first of `expected/a` | reused | ran | reused |
-| the first line of `src/a` | ran | ran, and failed | reused |
-| the first line of `expected/a`, to match | reused | ran | reused |
+| None (initial run) | ran | ran | ran |
+| Append a line below the first line of `src/a` | ran | reused | reused |
+| Append a line below the first line of `expected/a` | reused | ran | reused |
+| Change the first line of `src/a` | ran | ran (failed) | reused |
+| Update the first line of `expected/a` to match | reused | ran | reused |
 
-The added line changes what `render` reads and not what it makes, so nothing after it
-runs. The new first line changes the folder `render` makes and not the file `b` in it, so
-`verify.b` is reused: had one check read the whole folder, it would have verified `b` again.
+Appending a second line to `src/a` changes `render`'s inputs without changing its output
+bytes, so early cutoff skips both downstream `verify` checks. Changing the first line of
+`src/a` updates `render`'s output directory, but leaves `b` untouched—so `verify.b` is still
+reused. (If a single check had consumed the entire output directory, it would have re-run on
+`b` unnecessarily.)
 
-## Rewriting without running anything again
+## Rewriting history without re-running checks
 
-A pass is of what a check read, and the commit is no part of that. Reword the commits, and
-each new one is admitted from the passes the old one had:
+A pass is keyed by what a check read, not by commit hash or message. Reword the commits, and
+every rewritten commit is still admitted using the passes from earlier runs:
 
 ```sh
 provable admit --only-judge --rev COMMIT x86_64-linux   # or aarch64-darwin, …
 ```
 
-The target is named for the machine's system. `--only-judge` runs no checks. It asks
-for a pass for each required key. Those passes can come from different runs.
+Here the target is named after the machine's system. `--only-judge` runs no checks—it simply
+verifies that a valid pass exists for each required key, even if those passes came from
+different runs.
 
-For example, start from the initial commit and add only the same note to `expected/a`
-as in the third row. This tree never ran through `prove`. It still passes because the
-first row covers `render` and `verify.b`, and the third covers `verify.a`. Change
-`src/b` to a new value and admission refuses the commit because `render` lacks a pass.
+For example, if you start from the initial commit and apply only the `expected/a` edit from
+row 3, that exact tree has never been passed to `provable prove`. Admission still succeeds
+because row 1 already proved `render` and `verify.b`, and row 3 proved `verify.a`. Conversely,
+changing `src/b` to a brand-new value causes admission to reject the commit because `render`
+has no pass for that input.
 
-Rewording keeps each tree. Squashing adjacent commits keeps the last tree. After
-reordering, splitting or rebasing, judge each resulting commit and prove the ones
-that are refused. A check that reads the commit ID can need a new pass even after
-a reword.
+Rewording commits preserves every tree, and squashing adjacent commits preserves the final
+tree. After reordering, splitting, or rebasing commits, judge each resulting commit and run
+`prove` only on the ones that fail admission. (Checks that explicitly read the commit ID are
+the exception and will require a new pass even after a reword.)
 
-If the rendered files leave the Nix store, the passes still admit the commit. In this
-example, `prove --target` recreates the files only when a verifier needs to read them.
-Asking for the files directly with `provable prove render` also recreates them.
+Even if `render`'s output files are later garbage-collected from the Nix store, the passes
+themselves still admit the commit. `prove --target` only rebuilds `render`'s outputs when a
+downstream verifier actually needs to read them; running `provable prove render` directly
+also recreates them.
 
-`provable show evidence` and the records in `.provable/` say what each admission stands on.
-A run holds its outputs in the Nix store by a root under `~/.cache/provable/roots`, let go
-after 7 days unused. provable's own tests hold this page's claims to the code
+Use `provable show evidence` or inspect `.provable/` to see the exact records backing an
+admission. Check outputs are pinned in the Nix store via GC roots under
+`~/.cache/provable/roots` and released after 7 days without use. Provable's own test suite
+verifies the behavior described on this page
 (`real_nix_the_reuse_example_does_what_its_page_says`).
