@@ -84,7 +84,7 @@ pub enum Looked {
         targets: Vec<(String, Result<Judged, String>)>,
         /// Before them: each commit the branch named earlier and a target that waited there,
         /// and how it ended now.
-        earlier: Vec<(String, String, Result<Judged, String>)>,
+        earlier: Vec<Earlier>,
     },
 }
 
@@ -162,11 +162,7 @@ fn kept_as(branch: &str) -> String {
 /// Look at the branch, and admit each target that says it and is not settled at the commit
 /// it names. What was asked for at an earlier commit is looked for first. `admit` admits one
 /// target in the checkout it is given, at that commit.
-pub fn look(
-    nix: &dyn Nix,
-    options: &Options,
-    admit: &mut dyn FnMut(&Path, &str, Asks) -> Result<Judged, String>,
-) -> Result<Looked, String> {
+pub fn look(nix: &dyn Nix, options: &Options, admit: Admit) -> Result<Looked, String> {
     let folder = options.state.join("landed");
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     // One look at a time in a state folder.
@@ -186,98 +182,34 @@ pub fn look(
     if kept.all && kept.before.is_empty() {
         return Ok(Looked::Settled { commit });
     }
-    // When each one asked was asked too lately, there is nothing to do yet. One not tried
-    // since the branch moved on is due at once.
-    let due_in = |(tries, at): &Tried| match tries {
-        0 => 0,
-        tries => at + pause(*tries) - options.now,
-    };
+    // When each one asked was asked too lately, there is nothing to do yet.
     let waits = kept
         .asked
         .values()
         .chain(kept.before.iter().flat_map(|before| before.asked.values()));
-    if let Some(seconds) = waits.map(due_in).min()
+    if let Some(seconds) = waits.map(|tried| due_in(tried, options.now)).min()
         && looked_at
         && seconds > 0
     {
         return Ok(Looked::Waiting { commit, seconds });
     }
-
-    let checked_out = |commit: &str| Checkout::new(&options.flake, folder.join("checkout"), commit);
-    let keep = |kept: &Kept| files::replace_json(&file, kept);
-
-    // First what was asked for before the branch moved on, the newest first: one admitted
-    // there leaves nothing to look for at those before it.
-    let mut earlier = vec![];
-    for at in (0..kept.before.len()).rev() {
-        let before = kept.before[at].clone();
-        let due: Vec<&String> = before
-            .asked
-            .iter()
-            .filter(|(_, tried)| due_in(tried) <= 0)
-            .map(|(target, _)| target)
-            .collect();
-        if due.is_empty() {
-            continue;
-        }
-        let checkout = checked_out(&before.commit)?;
-        let judged: Vec<_> = due
-            .iter()
-            .map(|target| admit(&checkout.folder, target, Asks::Nobody))
-            .collect();
-        drop(checkout);
-        for (target, judged) in due.into_iter().zip(judged) {
-            let tries = before.asked[target].0 + 1;
-            match judged.as_ref().is_ok_and(|judged| !judged.again) || tries >= LOOKS {
-                true => drop(kept.before[at].asked.remove(target)),
-                false => drop(kept.before[at].asked.insert(target.clone(), (tries, options.now))),
-            }
-            if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
-                kept.overtaken(target, at);
-            }
-            earlier.push((before.commit.clone(), target.clone(), judged));
-        }
-    }
+    let checkout = |commit: &str| Checkout::new(&options.flake, folder.join("checkout"), commit);
+    let earlier = kept.look_before(options.now, &checkout, admit)?;
     if !earlier.is_empty() {
-        keep(&kept)?;
+        files::replace_json(&file, &kept)?;
     }
-
-    let mut says = vec![];
     let mut targets = vec![];
-    if !looked_at || kept.asked.values().any(|tried| due_in(tried) <= 0) {
-        let checkout = checked_out(&commit)?;
-        says = nix
+    if !looked_at || kept.asked.values().any(|tried| due_in(tried, options.now) <= 0) {
+        let checkout = checkout(&commit)?;
+        let says: Vec<String> = nix
             .targets(&nix.resolve(&checkout.folder)?.reference)?
             .into_iter()
             .filter(|(_, target)| target.on.as_ref().is_some_and(|on| on.branch == options.branch))
             .map(|(name, _)| name)
             .collect();
-        kept.settled.retain(|name| says.contains(name));
-        kept.asked.retain(|name, _| says.contains(name));
-        for name in &says {
-            if kept.settled.contains(name) || kept.asked.get(name).is_some_and(|tried| due_in(tried) > 0) {
-                continue;
-            }
-            let judged = admit(&checkout.folder, name, Asks::Others);
-            match judged.as_ref().is_ok_and(|judged| !judged.again) {
-                true => {
-                    kept.settled.push(name.clone());
-                    kept.asked.remove(name);
-                }
-                false => {
-                    let tries = kept.asked.get(name).map_or(0, |(tries, _)| *tries);
-                    kept.asked.insert(name.clone(), (tries + 1, options.now));
-                }
-            }
-            if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
-                kept.overtaken(name, kept.before.len());
-            }
-            targets.push((name.clone(), judged));
-        }
+        targets = kept.look_at(&says, options.now, &checkout.folder, admit);
         drop(checkout);
-        kept.all = says.iter().all(|name| kept.settled.contains(name));
-        kept.before.retain(|before| !before.asked.is_empty());
-        keep(&kept)?;
+        files::replace_json(&file, &kept)?;
         if says.is_empty() && earlier.is_empty() {
             return Ok(Looked::NoTarget { commit });
         }
@@ -287,4 +219,91 @@ pub fn look(
         targets,
         earlier,
     })
+}
+
+/// A commit the branch named before, a target due there, and what became of it.
+pub type Earlier = (String, String, Result<Judged, String>);
+
+/// Admits a target in a checkout, asking others for their part or nobody.
+pub type Admit<'a> = &'a mut dyn FnMut(&Path, &str, Asks) -> Result<Judged, String>;
+
+/// How long until something tried is tried again. One not tried since the branch moved on is
+/// due at once.
+fn due_in((tries, at): &Tried, now: i64) -> i64 {
+    match tries {
+        0 => 0,
+        tries => at + pause(*tries) - now,
+    }
+}
+
+impl Kept {
+    /// Ask again for what was asked for before the branch moved on, the newest commit first:
+    /// one admitted there leaves nothing to look for at those before it.
+    fn look_before(
+        &mut self,
+        now: i64,
+        checkout: &dyn Fn(&str) -> Result<Checkout, String>,
+        admit: Admit,
+    ) -> Result<Vec<Earlier>, String> {
+        let mut earlier = vec![];
+        for at in (0..self.before.len()).rev() {
+            let before = self.before[at].clone();
+            let due = before.asked.iter().filter(|(_, tried)| due_in(tried, now) <= 0);
+            let due: Vec<(&String, u32)> = due.map(|(target, (tries, _))| (target, tries + 1)).collect();
+            if due.is_empty() {
+                continue;
+            }
+            let checkout = checkout(&before.commit)?;
+            for (target, tries) in due {
+                let judged = admit(&checkout.folder, target, Asks::Nobody);
+                match judged.as_ref().is_ok_and(|judged| !judged.again) || tries >= LOOKS {
+                    true => drop(self.before[at].asked.remove(target)),
+                    false => drop(self.before[at].asked.insert(target.clone(), (tries, now))),
+                }
+                if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
+                    self.overtaken(target, at);
+                }
+                earlier.push((before.commit.clone(), target.clone(), judged));
+            }
+        }
+        Ok(earlier)
+    }
+
+    /// Admit each target of `says`, those that say the branch, that is due at the commit
+    /// checked out in `folder`.
+    fn look_at(
+        &mut self,
+        says: &[String],
+        now: i64,
+        folder: &Path,
+        admit: Admit,
+    ) -> Vec<(String, Result<Judged, String>)> {
+        self.settled.retain(|name| says.contains(name));
+        self.asked.retain(|name, _| says.contains(name));
+        let mut targets = vec![];
+        for name in says {
+            let tried = self.asked.get(name).copied();
+            if self.settled.contains(name) || tried.is_some_and(|tried| due_in(&tried, now) > 0) {
+                continue;
+            }
+            let judged = admit(folder, name, Asks::Others);
+            match judged.as_ref().is_ok_and(|judged| !judged.again) {
+                true => {
+                    self.settled.push(name.clone());
+                    self.asked.remove(name);
+                }
+                false => {
+                    let tries = tried.map_or(0, |(tries, _)| tries);
+                    self.asked.insert(name.clone(), (tries + 1, now));
+                }
+            }
+            if judged.as_ref().is_ok_and(|judged| judged.came == Came::Admitted) {
+                self.overtaken(name, self.before.len());
+            }
+            targets.push((name.clone(), judged));
+        }
+        self.all = says.iter().all(|name| self.settled.contains(name));
+        self.before.retain(|before| !before.asked.is_empty());
+        targets
+    }
 }

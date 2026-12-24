@@ -85,19 +85,6 @@ pub enum Kind {
     Target,
 }
 
-impl Kind {
-    fn of_machine(self) -> bool {
-        match self {
-            Kind::RootPending
-            | Kind::OutsideCollector
-            | Kind::AuthorityDrift
-            | Kind::Collection
-            | Kind::ExclusiveWaiting => true,
-            Kind::Repository | Kind::Check | Kind::Take | Kind::Target => false,
-        }
-    }
-}
-
 /// A line worth knowing, and the log that holds all of what it is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
@@ -170,7 +157,7 @@ impl Noise {
 }
 
 /// Who holds the machine: each as it wrote itself (its run, check and checkout).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Machine {
     pub held: Vec<String>,
     /// Exclusive checks waiting for the steps that hold it.
@@ -450,40 +437,7 @@ pub fn status_of(
     root: Option<&Path>,
     now: i64,
 ) -> Status {
-    let mut machine = match cache {
-        Some(cache) => Machine {
-            held: crate::roots::notes_in(&cache.join("machine").join("held")),
-            waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
-            deploying: vec![],
-            noise: vec![],
-            collection: Some(Collection::of(cache)),
-            outside_collectors: vec![],
-            authority_drift: vec![],
-            root_pending: crate::root::pending_seen(cache, (now.max(0) / 1000) as u64)
-                .into_iter()
-                .map(|(host, request)| RootPending {
-                    approve: format!("provable root approve {host} {}", request.id),
-                    command: request.said(),
-                    asked_by: request.asked_by,
-                    expires: provable_steps::timestamp(
-                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(request.expires),
-                    ),
-                    id: request.id,
-                    host,
-                })
-                .collect(),
-        },
-        None => Machine {
-            held: vec![],
-            waiting: vec![],
-            deploying: vec![],
-            noise: vec![],
-            collection: None,
-            outside_collectors: vec![],
-            authority_drift: vec![],
-            root_pending: vec![],
-        },
-    };
+    let mut machine = cache.map_or_else(Machine::default, |cache| Machine::of(cache, now));
     if let Some(root) = root {
         machine.outside_collectors = crate::collect::outside_collectors(root);
         // The keys this machine holds against each repository's lock, as its own routes have
@@ -501,49 +455,99 @@ pub fn status_of(
         }
         machine.deploying = deploying;
     }
-    let mut reasons = vec![];
-    let mut wants = |kind: Kind, text: String| reasons.push(Reason { kind, text });
-    for outside in &machine.outside_collectors {
-        wants(Kind::OutsideCollector, format!("machine: {outside}"));
+    // What the machine itself wants of a person is attention, and never a check's failure.
+    let mut reasons = machine.wants();
+    let mut level = match reasons.is_empty() {
+        true => Level::Ok,
+        false => Level::Attention,
+    };
+    let mut notices: Vec<Notice> = machine.notices().collect();
+    for repository in &repositories {
+        reasons.extend(repository.wants());
+        notices.extend(repository.notices());
+        level = level.max(repository.level);
     }
-    for drift in &machine.authority_drift {
-        wants(Kind::AuthorityDrift, format!("machine: {drift}"));
+    Status {
+        schema: SCHEMA,
+        at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
+        level,
+        reasons,
+        notices,
+        machine,
+        repositories,
     }
-    if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
-        wants(
-            Kind::Collection,
-            format!("machine: the newest garbage collection failed: {error}"),
-        );
+}
+
+impl Machine {
+    /// Who holds the machine, its collection and what waits for its owner, from its `cache`.
+    fn of(cache: &Path, now: i64) -> Machine {
+        let root_pending = crate::root::pending_seen(cache, (now.max(0) / 1000) as u64);
+        let ends = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        Machine {
+            held: crate::roots::notes_in(&cache.join("machine").join("held")),
+            waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
+            collection: Some(Collection::of(cache)),
+            root_pending: root_pending
+                .into_iter()
+                .map(|(host, request)| RootPending {
+                    approve: format!("provable root approve {host} {}", request.id),
+                    command: request.said(),
+                    asked_by: request.asked_by,
+                    expires: provable_steps::timestamp(ends(request.expires)),
+                    id: request.id,
+                    host,
+                })
+                .collect(),
+            ..Machine::default()
+        }
     }
-    // An exclusive check that waits holds every step that starts after it, on the whole machine,
-    // for as long as what it waits for runs: the one state in which nothing of provable's
-    // starts, and it looks like nothing at all. It wants a look while it lasts.
-    for waiting in &machine.waiting {
-        wants(
-            Kind::ExclusiveWaiting,
-            format!(
-                "machine: an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
-                match machine.held.is_empty() {
-                    true => "nothing that says so".to_owned(),
-                    false => machine.held.join("; "),
-                }
-            ),
-        );
+
+    /// What of the machine wants a look.
+    fn wants(&self) -> Vec<Reason> {
+        let wants = |kind: Kind, text: String| Reason {
+            kind,
+            text: format!("machine: {text}"),
+        };
+        let outside = self.outside_collectors.iter();
+        let mut reasons: Vec<Reason> = outside.map(|it| wants(Kind::OutsideCollector, it.clone())).collect();
+        let drift = self.authority_drift.iter();
+        reasons.extend(drift.map(|it| wants(Kind::AuthorityDrift, it.clone())));
+        if let Some(error) = self.collection.as_ref().and_then(|c| c.error.as_ref()) {
+            reasons.push(wants(
+                Kind::Collection,
+                format!("the newest garbage collection failed: {error}"),
+            ));
+        }
+        // An exclusive check that waits holds every step that starts after it, on the whole
+        // machine, for as long as what it waits for runs: the one state in which nothing of
+        // provable's starts, and it looks like nothing at all. It wants a look while it lasts.
+        let held = match self.held.is_empty() {
+            true => "nothing that says so".to_owned(),
+            false => self.held.join("; "),
+        };
+        reasons.extend(self.waiting.iter().map(|waiting| {
+            wants(
+                Kind::ExclusiveWaiting,
+                format!(
+                    "an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {held}"
+                ),
+            )
+        }));
+        reasons.extend(self.root_pending.iter().map(|pending| {
+            wants(
+                Kind::RootPending,
+                format!(
+                    "root on {}: `{}`, asked by {}, waits for approval until {} ({})",
+                    pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
+                ),
+            )
+        }));
+        reasons
     }
-    for pending in &machine.root_pending {
-        wants(
-            Kind::RootPending,
-            format!(
-                "machine: root on {}: `{}`, asked by {}, waits for approval until {} ({})",
-                pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
-            ),
-        );
-    }
-    // What passed and wrote to its standard error: said, and never judged.
-    let mut notices: Vec<Notice> = machine
-        .noise
-        .iter()
-        .map(|noise| Notice {
+
+    /// What passed here and wrote to its standard error: said, and never judged.
+    fn notices(&self) -> impl Iterator<Item = Notice> {
+        self.noise.iter().map(|noise| Notice {
             text: format!(
                 "{}: verify {}",
                 noise.deployment.as_deref().unwrap_or_default(),
@@ -551,53 +555,46 @@ pub fn status_of(
             ),
             log: noise.log.clone(),
         })
-        .collect();
-    for repository in &repositories {
-        let name = Path::new(&repository.folder)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| repository.folder.clone());
-        for check in &repository.checks {
-            if let Some(noise) = &check.noise {
-                notices.push(Notice {
-                    text: format!("{name}: {} {}", check.check, noise.said()),
-                    log: noise.log.clone(),
-                });
-            }
-        }
-        if let Some(why) = &repository.unread {
-            wants(Kind::Repository, format!("{name}: {why}"));
-        }
-        for check in repository.checks.iter().filter(|c| c.level != Level::Ok) {
-            let why = check.why.as_deref().unwrap_or_default();
-            wants(Kind::Check, format!("{name}: {} {why}", check.check));
-        }
-        for take in repository.takes.iter().filter(|t| t.level != Level::Ok) {
-            wants(Kind::Take, format!("{name}: take of {} {}", take.input, take.ended));
-        }
-        for target in repository.targets.iter().filter(|t| t.level != Level::Ok) {
-            let why = target.why.as_deref().unwrap_or_default();
-            wants(Kind::Target, format!("{name}: {} {why}", target.target));
-        }
     }
-    // What the machine itself wants of a person is attention, and never a check's failure.
-    let machine_level = match reasons.iter().any(|reason| reason.kind.of_machine()) {
-        true => Level::Attention,
-        false => Level::Ok,
-    };
-    Status {
-        schema: SCHEMA,
-        at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
-        level: repositories
-            .iter()
-            .map(|r| r.level)
-            .max()
-            .unwrap_or(Level::Ok)
-            .max(machine_level),
-        reasons,
-        notices,
-        machine,
-        repositories,
+}
+
+impl Repository {
+    /// The folder's own name, as a person knows the repository.
+    fn name(&self) -> String {
+        let name = Path::new(&self.folder).file_name();
+        name.map_or_else(|| self.folder.clone(), |name| name.to_string_lossy().into_owned())
+    }
+
+    /// What of the repository wants a look.
+    fn wants(&self) -> Vec<Reason> {
+        let name = self.name();
+        let wants = |kind: Kind, text: String| Reason {
+            kind,
+            text: format!("{name}: {text}"),
+        };
+        let unread = self.unread.iter().map(|why| wants(Kind::Repository, why.clone()));
+        let checks = self.checks.iter().filter(|c| c.level != Level::Ok).map(|check| {
+            let why = check.why.as_deref().unwrap_or_default();
+            wants(Kind::Check, format!("{} {why}", check.check))
+        });
+        let takes = self.takes.iter().filter(|t| t.level != Level::Ok);
+        let takes = takes.map(|take| wants(Kind::Take, format!("take of {} {}", take.input, take.ended)));
+        let targets = self.targets.iter().filter(|t| t.level != Level::Ok).map(|target| {
+            let why = target.why.as_deref().unwrap_or_default();
+            wants(Kind::Target, format!("{} {why}", target.target))
+        });
+        unread.chain(checks).chain(takes).chain(targets).collect()
+    }
+
+    /// What passed here and wrote to its standard error.
+    fn notices(&self) -> impl Iterator<Item = Notice> {
+        self.checks.iter().filter_map(|check| {
+            let noise = check.noise.as_ref()?;
+            Some(Notice {
+                text: format!("{}: {} {}", self.name(), check.check, noise.said()),
+                log: noise.log.clone(),
+            })
+        })
     }
 }
 

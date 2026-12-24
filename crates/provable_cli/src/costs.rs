@@ -16,7 +16,7 @@
 
 use provable_steps::State;
 use provable_steps::measurement::Measurement;
-use provable_steps::output::Said;
+use provable_steps::output::{Observed, Said, Usage};
 use provable_steps::runs::{self, Run, Unread};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,69 +133,32 @@ fn newest(state: &Path, count: usize, unread: &mut Unread) -> Vec<Run> {
 pub fn costs(state: &Path, runs: usize) -> Costs {
     let mut unread = Unread::default();
     let newest = newest(state, runs, &mut unread);
-    let mut commands: BTreeMap<String, (Sum, usize)> = BTreeMap::new();
-    // By check: each run's tests in all, and how many there were.
-    let mut suites: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
+    let mut sums: BTreeMap<String, Sums> = BTreeMap::new();
     let mut tests: BTreeMap<(String, String), Sum> = BTreeMap::new();
-    let mut used: BTreeMap<String, (Sum, u64)> = BTreeMap::new();
-    let mut energy: BTreeMap<String, Sum> = BTreeMap::new();
-    // By check: what a run received, and what it sent.
-    let mut network: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     for run in &newest {
         for record in unread.steps(run) {
             let check = &record.step;
+            let sums = sums.entry(check.to_owned()).or_default();
             if record.state == State::Reused {
-                commands.entry(check.to_owned()).or_default().1 += 1;
+                sums.reused += 1;
                 continue;
             }
             let Some(seconds) = record.command_seconds() else {
                 continue;
             };
-            commands.entry(check.to_owned()).or_default().0.add(seconds);
-            let usage = unread.or_count(&run.folder, record.usage()).and_then(Said::seen);
-            let watched = unread.or_count(&run.folder, record.seen()).and_then(Said::seen);
-            // The observer's is a part when it was not counted to the step's end.
-            let reckoned = watched.and_then(|seen| seen.used).filter(|used| used.whole);
-            if let Some(usage) = &usage {
-                let (processor, memory) = used.entry(check.to_owned()).or_default();
-                processor.add(usage.user_seconds + usage.system_seconds);
-                *memory = usage.memory_peak_bytes.max(*memory);
-            }
-            let counted = usage.and_then(|usage| usage.energy_joules);
-            if let Some(joules) = counted.or(reckoned.as_ref().and_then(|used| used.energy_joules)) {
-                energy.entry(check.to_owned()).or_default().add(joules);
-            }
-            if let Some((received, sent)) = reckoned.and_then(|used| used.received_bytes.zip(used.sent_bytes)) {
-                let sums = network.entry(check.to_owned()).or_default();
-                sums.0.add(received as f64);
-                sums.1.add(sent as f64);
-            }
-            let Ok(events) = fs::read_to_string(run.events(check)) else {
-                continue;
-            };
+            sums.ran.add(seconds);
+            sums.used(
+                unread.or_count(&run.folder, record.usage()).and_then(Said::seen),
+                unread.or_count(&run.folder, record.seen()).and_then(Said::seen),
+            );
             let mut suite = Sum::default();
-            for line in events.lines() {
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
-                    continue;
-                };
-                let event = &event["event"];
-                let (Some("test"), Some(name), Some(seconds)) = (
-                    event["kind"].as_str(),
-                    event["name"].as_str(),
-                    event["seconds"].as_f64(),
-                ) else {
-                    continue;
-                };
+            for (name, seconds) in tests_of(&fs::read_to_string(run.events(check)).unwrap_or_default()) {
                 suite.add(seconds);
-                tests
-                    .entry((check.to_owned(), name.to_owned()))
-                    .or_default()
-                    .add(seconds);
+                tests.entry((check.to_owned(), name)).or_default().add(seconds);
             }
             if suite.count > 0 {
-                let (all, count) = suites.entry(check.to_owned()).or_default();
-                all.add(suite.seconds);
-                count.add(suite.count as f64);
+                sums.tests_seconds.add(suite.seconds);
+                sums.tests_count.add(suite.count as f64);
             }
         }
     }
@@ -210,36 +173,11 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
         })
         .collect();
     tests.sort_by(|a, b| b.mean_seconds.total_cmp(&a.mean_seconds).then(a.test.cmp(&b.test)));
-    let mut checks: Vec<CheckCost> = commands
+    let mut checks: Vec<CheckCost> = sums
         .into_iter()
-        .filter(|(_, (ran, _))| ran.count > 0)
-        .map(|(check, (ran, reused))| {
-            // Sorted slowest first, so the first of the check's is its longest.
-            let longest = tests.iter().find(|test| test.check == check);
-            let tests = suites
-                .get(&check)
-                .zip(longest)
-                .map(|((all, count), longest)| TestsCost {
-                    count: count.mean(),
-                    seconds: all.mean(),
-                    longest: longest.test.clone(),
-                    longest_seconds: longest.mean_seconds,
-                });
-            CheckCost {
-                ran: ran.count,
-                reused,
-                seconds: ran.seconds,
-                mean_seconds: ran.mean(),
-                max_seconds: ran.max,
-                processor_seconds: used.get(&check).map(|(processor, _)| processor.mean()),
-                memory_peak_bytes: used.get(&check).map(|(_, memory)| *memory),
-                energy_joules: energy.get(&check).map(Sum::mean),
-                received_bytes: network.get(&check).map(|(received, _)| received.mean() as u64),
-                sent_bytes: network.get(&check).map(|(_, sent)| sent.mean() as u64),
-                tests,
-                check,
-            }
-        })
+        .filter(|(_, sums)| sums.ran.count > 0)
+        // Sorted slowest first, so the first of the check's tests is its longest.
+        .map(|(check, sums)| sums.cost(tests.iter().find(|test| test.check == check), check))
         .collect();
     checks.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then(a.check.cmp(&b.check)));
     Costs {
@@ -249,6 +187,73 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
         tests,
         unread,
     }
+}
+
+/// What the runs of one check took, summed: its commands, and of those that say so what
+/// they used, and their tests in all with how many there were.
+#[derive(Default)]
+struct Sums {
+    ran: Sum,
+    reused: usize,
+    processor: Sum,
+    memory_peak: u64,
+    energy: Sum,
+    received: Sum,
+    sent: Sum,
+    tests_seconds: Sum,
+    tests_count: Sum,
+}
+
+impl Sums {
+    /// Add what one run used, as its own step counted it and as an observer did.
+    fn used(&mut self, usage: Option<Usage>, watched: Option<Observed>) {
+        if let Some(usage) = &usage {
+            self.processor.add(usage.user_seconds + usage.system_seconds);
+            self.memory_peak = usage.memory_peak_bytes.max(self.memory_peak);
+        }
+        // The observer's is a part when it was not counted to the step's end.
+        let reckoned = watched.and_then(|seen| seen.used).filter(|used| used.whole);
+        let counted = usage.and_then(|usage| usage.energy_joules);
+        if let Some(joules) = counted.or(reckoned.as_ref().and_then(|used| used.energy_joules)) {
+            self.energy.add(joules);
+        }
+        if let Some((received, sent)) = reckoned.and_then(|used| used.received_bytes.zip(used.sent_bytes)) {
+            self.received.add(received as f64);
+            self.sent.add(sent as f64);
+        }
+    }
+
+    fn cost(self, longest: Option<&TestCost>, check: String) -> CheckCost {
+        let mean = |sum: &Sum| (sum.count > 0).then(|| sum.mean());
+        CheckCost {
+            ran: self.ran.count,
+            reused: self.reused,
+            seconds: self.ran.seconds,
+            mean_seconds: self.ran.mean(),
+            max_seconds: self.ran.max,
+            processor_seconds: mean(&self.processor),
+            memory_peak_bytes: (self.processor.count > 0).then_some(self.memory_peak),
+            energy_joules: mean(&self.energy),
+            received_bytes: mean(&self.received).map(|bytes| bytes as u64),
+            sent_bytes: mean(&self.sent).map(|bytes| bytes as u64),
+            tests: longest.map(|longest| TestsCost {
+                count: self.tests_count.mean(),
+                seconds: self.tests_seconds.mean(),
+                longest: longest.test.clone(),
+                longest_seconds: longest.mean_seconds,
+            }),
+            check,
+        }
+    }
+}
+
+/// Each test that a step's `events` say ended, and how long it took.
+fn tests_of(events: &str) -> impl Iterator<Item = (String, f64)> {
+    events.lines().filter_map(|line| {
+        let event = &serde_json::from_str::<serde_json::Value>(line).ok()?["event"];
+        let seconds = event["seconds"].as_f64()?;
+        (event["kind"] == "test").then_some((event["name"].as_str()?.to_owned(), seconds))
+    })
 }
 
 /// For a person: the checks by what they took in all, then the slowest tests.

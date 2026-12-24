@@ -120,7 +120,7 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         revision,
         dirty_revision,
         binary_cache,
-        mut entries,
+        entries,
     } = nix.builds(&reference, &system)?;
     // A snapshot's commit is a way of handing Nix a tree, not a commit anyone made.
     let (revision, dirty_revision) = match &subject {
@@ -135,35 +135,9 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
     if let Some(authority) = &applied.sign_authority {
         cache.signs = options.cache.acquire(authority).map(Some);
     }
-    if !options.only.is_empty() {
-        let unknown: Vec<_> = options
-            .only
-            .iter()
-            .filter(|n| !entries.iter().any(|e| &&e.name == n))
-            .collect();
-        if !unknown.is_empty() {
-            let known: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
-            return Err(format!(
-                "no build entry named {unknown:?}; the flake declares {known:?}"
-            ));
-        }
-        entries.retain(|e| options.only.contains(&e.name));
-    }
-    for entry in &entries {
-        if entry.name.contains('/') || Name::new(&entry.name).is_err() {
-            return Err(format!(
-                "build entry {:?}: a name is ASCII letters, digits, '.', '_' and '-', not starting with '.'",
-                entry.name
-            ));
-        }
-    }
-
+    let entries = asked_for(entries, &options.only)?;
     let evaluated = evaluation.elapsed().as_secs_f64();
     let store = DirectoryStore::new(state);
-    let run_dir = state.join("runs").join(&run);
-    // Links holding what is built until it is pushed; removed when the run ends.
-    let links = std::env::temp_dir().join(format!("provable-{run}")).join("build");
-    fs::create_dir_all(&links).map_err(|e| format!("{}: {e}", links.display()))?;
 
     // The run says what it is before any step, as a check's does, so a reader finds it
     // while it runs (`provable sample`): an entry's step is read as a check's is.
@@ -178,17 +152,13 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
     provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
 
+    let run_dir = state.join("runs").join(&run);
+    // Links holding what is built until it is pushed; removed when the run ends.
+    let links = std::env::temp_dir().join(format!("provable-{run}")).join("build");
+    fs::create_dir_all(&links).map_err(|e| format!("{}: {e}", links.display()))?;
+    let waited = held.as_ref().and_then(|store| store.waited);
     let mut outcomes = vec![];
     for (index, entry) in entries.iter().enumerate() {
-        let started = Instant::now();
-        let position = index as u32 + 1;
-        let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", entry.name))
-            .map_err(|e| format!("build entry {:?}: {e}", entry.name))?;
-        let said = |event: serde_json::Value| {
-            let _ = crate::events::say(&run_dir, &entry.name, event);
-        };
-        said(json!({ "kind": "step", "check": entry.name, "phase": "started" }));
-        let mut phases = Phases::default();
         let making = Making {
             nix,
             cache: &cache,
@@ -199,31 +169,7 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
             entry,
             outputs: entry.outputs.values().cloned().collect(),
         };
-        let mut record = making.step(position, &mut phases);
-        // Where its time went, whatever became of it, and the run's own before any step.
-        record.observe("phases", json!(&phases));
-        record.observe("evaluation_seconds", evaluated);
-        if let Some(seconds) = held.as_ref().and_then(|store| store.waited) {
-            record.observe("waited_for_collection_seconds", seconds);
-        }
-        // The step's end, among its events before its record, as a check's.
-        said(json!({
-            "kind": "step",
-            "check": entry.name,
-            "phase": "ended",
-            "state": record.state,
-            "seconds": started.elapsed().as_secs_f64(),
-        }));
-        let bytes = record.encode().map_err(|e| format!("build {}: {e}", entry.name))?;
-        store
-            .create(&record_name, &bytes)
-            .map_err(|e| format!("build {}: {e}", entry.name))?;
-        outcomes.push(Outcome {
-            name: entry.name.clone(),
-            record,
-            record_name,
-            seconds: started.elapsed().as_secs_f64(),
-        });
+        outcomes.push(making.recorded(&store, index as u32 + 1, evaluated, waited)?);
     }
     let _ = fs::remove_dir_all(links.parent().expect("provable-<run>/build"));
 
@@ -239,15 +185,14 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         subject,
         left_out: vec![],
     };
-    let revision_for_roots = revision.clone();
-    let lock = match revision {
+    let lock = match &revision {
         None => LockOutcome::NotACommit { dirty_revision },
         Some(_) if !report.all_passed() || !options.only.is_empty() => LockOutcome::Incomplete,
-        Some(commit) => write_lock(&store, &commit, &system, &source, &cache.url, &entries)?,
+        Some(commit) => write_lock(&store, commit, &system, &source, &cache.url, &entries)?,
     };
     // The newest lock's outputs are held, replacing the previous lock's, so a garbage
     // collection leaves what the lock names.
-    let held = match (&lock, &options.roots, &revision_for_roots) {
+    let held = match (&lock, &options.roots, &revision) {
         (LockOutcome::Written(_) | LockOutcome::Confirmed(_), Some(cache_root), Some(commit)) => {
             let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
             let dir = crate::roots::lock_root(cache_root, &flake, &system);
@@ -257,6 +202,72 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         _ => None,
     };
     Ok(BuildReport { report, lock, held })
+}
+
+/// The entries of `only`, or all of them when it names none, each with a name a record can
+/// have.
+fn asked_for(mut entries: Vec<Entry>, only: &[String]) -> Result<Vec<Entry>, String> {
+    let known: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+    let unknown: Vec<_> = only.iter().filter(|name| !known.contains(&name.as_str())).collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "no build entry named {unknown:?}; the flake declares {known:?}"
+        ));
+    }
+    entries.retain(|entry| only.is_empty() || only.contains(&entry.name));
+    let unnamed = |entry: &&Entry| entry.name.contains('/') || Name::new(&entry.name).is_err();
+    match entries.iter().find(unnamed) {
+        Some(entry) => Err(format!(
+            "build entry {:?}: a name is ASCII letters, digits, '.', '_' and '-', not starting with '.'",
+            entry.name
+        )),
+        None => Ok(entries),
+    }
+}
+
+impl Making<'_> {
+    /// Take the entry's step, the run's `position`th, and record it: with where its time went,
+    /// whatever became of it, and the run's own before any step.
+    fn recorded(
+        &self,
+        store: &DirectoryStore,
+        position: u32,
+        evaluated: f64,
+        waited: Option<f64>,
+    ) -> Result<Outcome, String> {
+        let started = Instant::now();
+        let name = &self.entry.name;
+        let wrong = |error: String| format!("build {name}: {error}");
+        let record_name = Name::new(format!("runs/{}/steps/{position:02}_{name}.json", self.run))
+            .map_err(|e| wrong(e.to_string()))?;
+        let said = |event: serde_json::Value| {
+            let _ = crate::events::say(self.run_dir, name, event);
+        };
+        said(json!({ "kind": "step", "check": name, "phase": "started" }));
+        let mut phases = Phases::default();
+        let mut record = self.step(position, &mut phases);
+        record.observe("phases", json!(&phases));
+        record.observe("evaluation_seconds", evaluated);
+        if let Some(seconds) = waited {
+            record.observe("waited_for_collection_seconds", seconds);
+        }
+        // The step's end, among its events before its record, as a check's.
+        said(json!({
+            "kind": "step",
+            "check": name,
+            "phase": "ended",
+            "state": record.state,
+            "seconds": started.elapsed().as_secs_f64(),
+        }));
+        let bytes = record.encode().map_err(|e| wrong(e.to_string()))?;
+        store.create(&record_name, &bytes).map_err(|e| wrong(e.to_string()))?;
+        Ok(Outcome {
+            name: name.clone(),
+            record,
+            record_name,
+            seconds: started.elapsed().as_secs_f64(),
+        })
+    }
 }
 
 /// Write the lock of `entries` for `commit` and `system`, or confirm the same one; another
