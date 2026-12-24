@@ -434,15 +434,6 @@ pub fn collect(
         &folder.join("narinfos.json"),
         serde_json::to_vec(&memo).expect("plain data"),
     )?;
-    // Numbered within the process: two collections of one process can begin in one
-    // millisecond, and a record is written create-only.
-    static RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let number = RECORDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let record = folder.join(format!("{started}-{}-{number:06}.json", std::process::id()));
-    fs::File::create_new(&record)
-        .and_then(|mut file| {
-            std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&collection).expect("plain data"))
-        })
-        .map_err(|e| format!("{}: {e}", record.display()))?;
+    files::add_json(&folder, &started, &collection)?;
     Ok(collection)
 }

@@ -224,8 +224,8 @@ impl Objects {
             Objects::Folder(folder) => {
                 let mut folders = vec![folder.join(prefix)];
                 while let Some(within) = folders.pop() {
-                    for entry in entries(&within)? {
-                        let path = entry.path();
+                    for name in files::listed(&within).map_err(|error| error.to_string())? {
+                        let path = within.join(name);
                         if path.is_dir() {
                             folders.push(path);
                         } else if let Some(name) = path.strip_prefix(folder).ok().and_then(Path::to_str) {
@@ -294,19 +294,15 @@ impl Objects {
         let mut found = vec![];
         match self {
             Objects::Folder(folder) => {
-                for entry in entries(&folder.join(prefix))? {
-                    let path = entry.path();
-                    let Ok(meta) = entry.metadata() else { continue };
-                    if !meta.is_file() {
-                        continue;
-                    }
-                    if let (Some(name), Ok(written)) =
-                        (path.strip_prefix(folder).ok().and_then(Path::to_str), meta.modified())
-                    {
-                        found.push(Listed {
-                            name: name.to_owned(),
-                            written,
-                        });
+                let within = Path::new(prefix);
+                for name in files::listed(&folder.join(within)).map_err(|error| error.to_string())? {
+                    let name = within.join(name);
+                    let file = fs::symlink_metadata(folder.join(&name))
+                        .ok()
+                        .filter(|meta| meta.is_file());
+                    if let Some(written) = file.and_then(|meta| meta.modified().ok()) {
+                        let name = name.display().to_string();
+                        found.push(Listed { name, written });
                     }
                 }
             }
@@ -364,19 +360,6 @@ impl Objects {
                 None => return Ok(()),
             }
         }
-    }
-}
-
-/// What is in a folder of objects; nothing when there is no such folder. What starts with a
-/// dot is no object: it is one being written (`provable_records::files::replace`).
-fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>, String> {
-    match fs::read_dir(folder) {
-        Ok(entries) => Ok(entries
-            .flatten()
-            .filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."))
-            .collect()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(error) => Err(format!("{}: {error}", folder.display())),
     }
 }
 

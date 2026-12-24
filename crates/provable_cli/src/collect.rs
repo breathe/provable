@@ -235,15 +235,7 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
         let line = serde_json::json!({ "at": started, "pid": collection.pid, "path": path });
         crate::roots::note(&folder(cache).join(COLLECTED), &line.to_string(), COLLECTED_LIMIT).map_err(io)?;
     }
-    // Numbered within the process: two of one process can begin in one millisecond, and a
-    // record is written create-only.
-    static RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let number = RECORDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let file = folder(cache).join(format!("{started}-{}-{number:06}.json", collection.pid));
-    let json = serde_json::to_vec_pretty(&collection).expect("plain data");
-    fs::File::create_new(&file)
-        .and_then(|mut written| std::io::Write::write_all(&mut written, &json))
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    files::add_json(&folder(cache), &started, &collection)?;
     Ok(Looked::Collected(Box::new(collection)))
 }
 

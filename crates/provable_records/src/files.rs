@@ -1,25 +1,54 @@
 //! Files as a reader of what was recorded takes them: what is there and is what it should be,
-//! and nothing for the rest. For one that must say why it could not read, there is
-//! [`Store`](crate::Store). And files that say what is so now, which are replaced as that
-//! changes.
+//! and nothing for the rest. For one that must say why it could not read, there are
+//! [`listed`], [`read`] and [`every`], and [`Store`](crate::Store). And files that say what is
+//! so now, which are replaced as that changes.
 
-use crate::{Schema, decode};
+use crate::{Error, Schema, decode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The names in `folder`, in their order; none when it is not there. What starts with a dot
 /// is no record: it is one being written, or a file of the system's.
-pub fn names(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut names: Vec<String> = entries
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
-        .collect();
+pub fn listed(folder: &Path) -> Result<Vec<String>, Error> {
+    let failed = |source| Error::Io {
+        op: "list",
+        path: folder.to_path_buf(),
+        source,
+    };
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut names = vec![];
+    for entry in entries {
+        names.extend(entry.map_err(failed)?.file_name().into_string().ok());
+    }
+    names.retain(|name| !name.starts_with('.'));
     names.sort();
-    names
+    Ok(names)
+}
+
+/// [`listed`], and none when it cannot be.
+pub fn names(folder: &Path) -> Vec<String> {
+    listed(folder).unwrap_or_default()
+}
+
+/// The record in `file`, or none when there is no such file.
+pub fn read<T: DeserializeOwned + Schema>(file: &Path) -> Result<Option<T>, Error> {
+    match fs::read(file) {
+        Ok(bytes) => decode(&bytes).map(Some),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            op: "read",
+            path: file.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// The paths of what is in `folder`, in the order of their names: of records named by when
@@ -49,24 +78,12 @@ pub fn records<T: DeserializeOwned + Schema>(folder: &Path) -> Vec<(String, T)> 
 /// Every record in `folder`, or why one cannot be read: for records that forbid something,
 /// where passing one over would allow it. A folder that is not there holds none.
 pub fn every<T: DeserializeOwned + Schema>(folder: &Path) -> Result<Vec<T>, String> {
-    let because = |path: &Path, why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(because(folder, &error)),
+    let names = listed(folder).map_err(|error| error.to_string())?;
+    let read = |name: &String| {
+        let file = folder.join(name);
+        read(&file).map_err(|error| format!("{}: {error}", file.display()))
     };
-    let mut records = vec![];
-    for entry in entries {
-        let entry = entry.map_err(|error| because(folder, &error))?;
-        // One being written, or the system's, as [`names`] has it.
-        if entry.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        let file = entry.path();
-        let bytes = fs::read(&file).map_err(|error| because(&file, &error))?;
-        records.push(decode(&bytes).map_err(|error| because(&file, &error))?);
-    }
-    Ok(records)
+    names.iter().filter_map(|name| read(name).transpose()).collect()
 }
 
 /// A name beside `file`, in its folder, for what will be given its name once it is whole:
@@ -96,4 +113,15 @@ pub fn replace_json(file: &Path, value: &impl Serialize) -> Result<(), String> {
     let mut json = serde_json::to_vec_pretty(value).map_err(|error| format!("{}: {error}", file.display()))?;
     json.push(b'\n');
     replace(file, json)
+}
+
+/// Keep `value` as JSON in a file of its own in `folder`, `<started>-<pid>-<number>.json`: two
+/// things of one process can begin in one millisecond, so they are numbered within it.
+pub fn add_json(folder: &Path, started: &str, value: &impl Serialize) -> Result<(), String> {
+    static ADDED: AtomicU64 = AtomicU64::new(0);
+    let number = ADDED.fetch_add(1, Ordering::Relaxed);
+    replace_json(
+        &folder.join(format!("{started}-{}-{number:06}.json", std::process::id())),
+        value,
+    )
 }

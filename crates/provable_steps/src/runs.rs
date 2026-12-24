@@ -11,11 +11,10 @@
 //! when all of it is written: one that cannot be decoded is damaged, never still arriving.
 
 use crate::StepRecord;
+use provable_records::files::{listed, read};
 use provable_records::{Error, Schema, decode};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// What was asked for, as a run's record says it.
@@ -185,39 +184,6 @@ pub fn alive(pid: u32) -> bool {
     !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
 }
 
-/// The record in the file at `path`, or none when there is no such file.
-fn read<T: DeserializeOwned + Schema>(path: &Path) -> Result<Option<T>, Error> {
-    match fs::read(path) {
-        Ok(bytes) => decode(&bytes).map(Some),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(Error::Io {
-            op: "read",
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
-/// The names in `folder`, in their order; none when it is not there.
-fn names(folder: &Path) -> Result<Vec<String>, Error> {
-    let io = |source| Error::Io {
-        op: "list",
-        path: folder.to_path_buf(),
-        source,
-    };
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(io(error)),
-    };
-    let mut names = vec![];
-    for entry in entries {
-        names.extend(entry.map_err(io)?.file_name().into_string().ok());
-    }
-    names.sort();
-    Ok(names)
-}
-
 /// Where the log of `step` is in the run kept in `folder`: what its command printed.
 pub fn log(folder: &Path, step: &str) -> PathBuf {
     folder.join("logs").join(format!("{step}.log"))
@@ -236,7 +202,7 @@ pub fn usage(folder: &Path, step: &str) -> PathBuf {
 /// The runs of the state folder `state`, the newest first: a run's id starts with its time.
 /// None when none has begun there.
 pub fn newest(state: &Path) -> Result<Vec<Run>, Error> {
-    let names = names(&state.join("runs"))?;
+    let names = listed(&state.join("runs"))?;
     Ok(names.iter().rev().map(|name| Run::of(state, name)).collect())
 }
 
@@ -302,7 +268,7 @@ impl Run {
     /// The steps that have begun, those that ended since among them, by name: each has its
     /// events from when it began. None for a run whose events were let go ([`Removed`]).
     pub fn begun(&self) -> Result<Vec<String>, Error> {
-        let files = names(&self.folder.join("events"))?;
+        let files = listed(&self.folder.join("events"))?;
         let step = |file: &String| Some(file.strip_suffix(".jsonl")?.to_owned());
         Ok(files.iter().filter_map(step).collect())
     }
@@ -320,7 +286,7 @@ impl Run {
                 path: folder.join(&file),
             })
         };
-        let mut steps: Vec<Step> = names(&folder)?.into_iter().filter_map(step).collect();
+        let mut steps: Vec<Step> = listed(&folder)?.into_iter().filter_map(step).collect();
         // A run of a hundred steps has names of three digits beside those of two.
         steps.sort_by_key(|step| step.position);
         Ok(steps)
