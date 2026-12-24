@@ -452,6 +452,8 @@ struct Manner<'a> {
     kept: Option<&'a [String]>,
     /// The attempt the run is a part of.
     attempt: Option<&'a runs::OfAttempt>,
+    /// What stands in for other checks' outputs (`inputs`).
+    given: Option<&'a crate::inputs::Given>,
 }
 
 /// [`check`], with an observer of the machine's asked to watch what the run's processes do
@@ -487,6 +489,26 @@ pub fn check_required(
         ..Default::default()
     };
     check_ahead(nix, options, manner)
+}
+
+/// [`check_observed`], of checks given what other checks would have made: its records are
+/// apart from those of the commit's own runs (`inputs::state`).
+pub fn check_given(
+    nix: &dyn Nix,
+    options: &Options,
+    given: &crate::inputs::Given,
+    observer: Option<&provable_observation::observer::Asked>,
+) -> Result<Report, String> {
+    let options = Options {
+        state: crate::inputs::state(&options.state),
+        ..options.clone()
+    };
+    let manner = Manner {
+        observer,
+        given: Some(given),
+        ..Default::default()
+    };
+    check_ahead(nix, &options, manner)
 }
 
 /// A run somebody waits for. A recheck running behind an earlier run of this checkout gives
@@ -623,7 +645,7 @@ impl Taken {
 }
 
 /// `wanted`, and every check that one of them follows.
-fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
+pub(crate) fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
     let mut next = 0;
     while let Some(name) = wanted.get(next).cloned() {
         for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
@@ -634,6 +656,16 @@ fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
         next += 1;
     }
     wanted
+}
+
+/// That every one of `only` is a check of `declared`, or a member of one.
+pub(crate) fn known(declared: &[Spec], only: &[String]) -> Result<(), String> {
+    let unknown: Vec<_> = only.iter().filter(|n| named(declared, n).is_none()).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<_> = declared.iter().map(|s| s.name.as_str()).collect();
+    Err(format!("no check named {unknown:?}; the flake declares {known:?}"))
 }
 
 /// The checks a run is asked for, among those declared.
@@ -653,11 +685,7 @@ impl Chosen {
         let mut whole: Vec<String> = vec![];
         let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut wanted: Vec<String> = vec![];
-        let unknown: Vec<_> = only.iter().filter(|n| named(declared, n).is_none()).collect();
-        if !unknown.is_empty() {
-            let known: Vec<_> = declared.iter().map(|s| s.name.as_str()).collect();
-            return Err(format!("no check named {unknown:?}; the flake declares {known:?}"));
-        }
+        known(declared, only)?;
         for (spec, item) in only.iter().filter_map(|name| named(declared, name)) {
             match item {
                 Some(item) => members.entry(spec.name.clone()).or_default().push(item.to_owned()),
@@ -761,11 +789,17 @@ fn check_begun(
     let evaluated = evaluation.elapsed().as_secs_f64();
     // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
-    let chosen = Chosen::of(&taken.specs, &options.only)?;
-    let specs = in_order(state, &flake, taken.commit(), &chosen.specs)?;
 
     crate::passes::settle(state)?;
     let store = Records::new(state, &options.cache.root);
+    let nothing = Default::default();
+    let given = manner.given.unwrap_or(&nothing);
+    let given = crate::inputs::take(nix, &store, &taken.specs, &options.only, given)?;
+    let chosen = Chosen::of(&crate::inputs::without_theirs(&taken.specs, &given), &options.only)?;
+    // What stands in for a check's outputs is there: the check has its place in the order,
+    // and no step.
+    let mut specs = in_order(state, &flake, taken.commit(), &chosen.specs)?;
+    specs.retain(|spec| !given.contains_key(&spec.name));
     let run_dir = state.join("runs").join(run);
     // Before anything names the run, so nothing can take the folder before it is held.
     let _folder =
@@ -790,6 +824,7 @@ fn check_begun(
         .iter()
         .map(|spec| spec.inputs.clone())
         .filter(|inputs| Path::new(inputs).starts_with(nix.store()) && Path::new(inputs).exists())
+        .chain(given.values().map(|made| made.consumed.path.clone()))
         .collect();
     let _reads = roots::hold_run(nix, &options.cache.root, run, &reads.into_iter().collect::<Vec<_>>())
         .inspect_err(|why| eprintln!("provable: what this run reads is not held from a garbage collection: {why}"));
@@ -805,11 +840,17 @@ fn check_begun(
 
     // A run that makes or reads outputs lets go of the ones a check held before, which
     // another run in this checkout may be reading: one such run at a time, held to the end.
+    // One that was given something holds what it makes apart, so that the commit's own
+    // outputs stay held, and waits only for another such.
     let outputs = |s: &Spec| s.outputs.is_some() || producers(s).next().is_some();
+    let holder = match given.is_empty() {
+        true => flake.as_path(),
+        false => state,
+    };
     let lock = match specs.iter().any(outputs) {
         false => None,
         // A cache that cannot hold the lock cannot hold outputs either: each step says so.
-        true => Some(roots::run_lock(&options.cache.root, &flake, run).map_err(|e| e.to_string())),
+        true => Some(roots::run_lock(&options.cache.root, holder, run).map_err(|e| e.to_string())),
     };
     // A run its observer watches runs one step at a time, since the observer says what a
     // step's processes did by when they did it; so does a recheck, which spends a time it is
@@ -824,6 +865,7 @@ fn check_begun(
         run_dir: &run_dir,
         store: &store,
         flake: &flake,
+        holder,
         taken: &taken,
         chosen: &chosen,
         specs: &specs,
@@ -838,7 +880,11 @@ fn check_begun(
             Err(why) => Err(why.clone()),
         }),
     };
-    let mut going = Going::default();
+    let mut going = Going {
+        complete: given.keys().cloned().collect(),
+        made: given,
+        ..Default::default()
+    };
     steps.run(&mut going, observing.as_ref())?;
     // The observer's lease ends with the run: it stops watching and says its last.
     if let Some(Ok(observer)) = observing
@@ -874,6 +920,9 @@ struct Steps<'a> {
     run_dir: &'a Path,
     store: &'a Records,
     flake: &'a Path,
+    /// Whose outputs those of the run are held as: the checkout's, or those of the state
+    /// folder of the runs that were given something.
+    holder: &'a Path,
     taken: &'a Taken,
     chosen: &'a Chosen,
     /// The checks to look at, in the order they run.
@@ -1074,19 +1123,21 @@ impl<'a> Steps<'a> {
         // Whether it runs although it has a pass, when that pass's outputs are gone. Asked
         // now that what it consumes is known: before that, a check behind one that had to run
         // could not be told from one that must run too. Behind another run none is made
-        // again: that is not what the run is for.
+        // again: that is not what the run is for. In a run that was given something every one
+        // is, since what the passes say of a check that did not run is not asked.
         let demanded = spec.outputs.is_some()
             && self.until.is_none()
-            && demanded(
-                self.nix,
-                self.store,
-                self.specs,
-                &self.taken.system,
-                self.offered,
-                &going.complete,
-                &|name| self.rechecks(name),
-            )
-            .contains(&spec.name);
+            && (self.holder != self.flake
+                || demanded(
+                    self.nix,
+                    self.store,
+                    self.specs,
+                    &self.taken.system,
+                    self.offered,
+                    &going.complete,
+                    &|name| self.rechecks(name),
+                )
+                .contains(&spec.name));
         Ok(scope.spawn(move || {
             let started = Instant::now();
             let mut phases = Phases::default();
@@ -1100,7 +1151,7 @@ impl<'a> Steps<'a> {
                 confined_only: &self.confined_only,
                 flake: self.flake,
                 root: &check_root(&options.cache.root, self.flake, &family),
-                outputs_root: &outputs_root(&options.cache.root, self.flake, &spec.name),
+                outputs_root: &outputs_root(&options.cache.root, self.holder, &spec.name),
                 demanded,
                 run: self.run,
                 run_dir: self.run_dir,
@@ -1161,7 +1212,7 @@ impl<'a> Steps<'a> {
                     path: path.into(),
                     manifest: manifest.into(),
                 },
-                step: record_name.to_string(),
+                from: Origin::Step(record_name.to_string()),
             };
             going.made.insert(spec.name.clone(), made);
         }
@@ -1436,12 +1487,31 @@ pub struct Refused {
     pub details: serde_json::Value,
 }
 
-/// What a check that passed made, as the checks that consume it take it.
+/// What a check that passed made, or what was given in its place, as the checks that consume
+/// it take it.
 #[derive(Debug, Clone)]
 pub(crate) struct Made {
     pub consumed: Consumed,
-    /// The step record that passed or reused it, so a consumer's record leads to it.
-    pub step: String,
+    pub from: Origin,
+}
+
+/// Where a run has a check's outputs from, so a consumer's record leads there.
+#[derive(Debug, Clone)]
+pub enum Origin {
+    /// The step record that made or reused them.
+    Step(String),
+    /// The folder that was given in their place.
+    Given(PathBuf),
+}
+
+impl Origin {
+    /// Say it in `named`, what a step's record says of what it was given.
+    pub(crate) fn say(&self, named: &mut serde_json::Value) {
+        match self {
+            Origin::Step(step) => named["step"] = json!(step),
+            Origin::Given(folder) => named["given"] = json!(folder),
+        }
+    }
 }
 
 /// What a step is given: the outputs it consumes, by variable, and for a member of a family
@@ -1558,7 +1628,7 @@ fn steps_of(
                         found
                             .into_iter()
                             .map(|mut member| {
-                                member.step = Some(produced.step.clone());
+                                member.origin = Some(produced.from.clone());
                                 (member_spec(family, &member), Ok((consumed.clone(), Some(member))))
                             })
                             .collect()
@@ -1590,8 +1660,8 @@ pub struct Member {
     pub item: Item,
     /// The item in the store, inside the producer's outputs.
     pub from: String,
-    /// The producer's step in this run, when a run found the member.
-    pub step: Option<String>,
+    /// Where this run has the producer's outputs from, when a run found the member.
+    pub origin: Option<Origin>,
 }
 
 /// The check a name given on the command line means, and for `<family>.<item>` the item:
@@ -1704,7 +1774,7 @@ pub fn members(
                 name: item.clone(),
             },
             from: format!("{}/{item}", produced.path),
-            step: None,
+            origin: None,
         });
     }
     Ok(found)

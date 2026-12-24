@@ -319,6 +319,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `claims/<commit>/<run>.json` | Whether the records bear out what an admitted commit claims | `provable.claims` | [claims.rs](../crates/provable_cli/src/claims.rs) |
 | `red/<commit>/<run>.json` | How a fix's test ended against its parent's code | `provable.red` | [red.rs](../crates/provable_cli/src/red.rs) |
 | `red/<commit>/state/`, `red/checkout` | The state folder of those runs, and the checkout they ran in, removed after | | [red.rs](../crates/provable_cli/src/red.rs) |
+| `given/` | The state folder of runs that were given an input | | [inputs.rs](../crates/provable_cli/src/inputs.rs) |
 | `parent/state/`, `parent/checkout` | The same, for runs of a parent's code that a claim's metrics are read from | | [due.rs](../crates/provable_cli/src/due.rs) |
 | `locks/<commit>/<system>.json` | The store paths of every build entry of a commit | `provable.lock` | [build.rs](../crates/provable_cli/src/build.rs) |
 | `holds/<target>/<commit>/<run>.json` | What came of telling the binary cache what a channel needs kept | `provable.holds_said` | [holds.rs](../crates/provable_cli/src/holds.rs) |

@@ -14,6 +14,13 @@ passes.
   --target TARGET         Only the checks this target requires on this system, as `admit`
                           runs them; with CHECK, those of them named. When it requires
                           none, nothing runs
+  --given VARIABLE=FOLDER Have the checks named, and those whose outputs they need, read
+                          FOLDER where one reads another check's outputs by VARIABLE
+                          (`consumes`, `each`). That other check does not run. The key
+                          holds the folder's content, so the same content is not run twice.
+                          FOLDER is copied to the Nix store. Records are kept in `given` in
+                          the state folder: it is no run of what the commit names, and
+                          `provable sample --state` reads it there
   --staged                Prove the index exactly, a partly staged file as it is staged
   --rev REV               Prove the commit REV names now
   --flake DIR             The flake. Default: .

@@ -39,7 +39,7 @@ pub const USAGE: &str = "usage, what a person types:
        provable shell [-- COMMAND ...]       the project's own environment
        provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET] [CHECK ...]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | --given VARIABLE=FOLDER ...] [CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -152,7 +152,8 @@ pub enum Request {
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
     /// And who watches the run, when it is to be watched.
-    Check(Options, Option<String>, bool, Option<Asked>),
+    /// And what its checks are given in place of other checks' outputs.
+    Check(Options, Option<String>, bool, Option<Asked>, crate::inputs::Given),
     /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
     /// Admit each target that judges a branch, at the commit the branch names now.
@@ -687,8 +688,14 @@ fn prove(mut given: Given, brief: &mut bool) -> Result<Request, String> {
     let observer = observer(&mut given)?;
     let target = given.text("--target")?;
     let then_recheck = given.flag("--then-recheck");
+    let inputs = given.all("--given")?;
+    let inputs = crate::inputs::read(&inputs).map_err(|why| given.wrong(format!("--given: {why}")))?;
+    if !inputs.is_empty() && target.is_some() {
+        return Err(given
+            .wrong("a --target requires what the commit names, and a run that is --given something is not of that"));
+    }
     options.only = given.words()?;
-    Ok(Request::Check(options, target, then_recheck, observer))
+    Ok(Request::Check(options, target, then_recheck, observer, inputs))
 }
 
 /// What an admission is given, but its target and the commit.

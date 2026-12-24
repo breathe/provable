@@ -1316,8 +1316,8 @@ fn main() -> ExitCode {
             "authority",
             authority(make_key, algorithm.as_deref(), presence, helper, &out).map(|()| done),
         ),
-        Request::Check(options, target, then_recheck, observer) => {
-            ended("prove", prove(options, target, then_recheck, observer))
+        Request::Check(options, target, then_recheck, observer, given) => {
+            ended("prove", prove(options, target, then_recheck, observer, &given))
         }
         Request::Due(options) => ended("prove --due", prove_due(options)),
         Request::Recheck(options, budget, observer) => {
@@ -1863,7 +1863,13 @@ fn authority_sync(flake: &Path, routes: Option<&str>, machine: &str, keys_only: 
     Ok(zero_if(synced.iter().all(|one| one.what != "differs")))
 }
 
-fn prove(mut options: Options, target: Option<String>, then_recheck: bool, observer: Option<Observer>) -> Done {
+fn prove(
+    mut options: Options,
+    target: Option<String>,
+    then_recheck: bool,
+    observer: Option<Observer>,
+    given: &provable_cli::inputs::Given,
+) -> Done {
     warn_if_stale(&NixCli);
     let began = std::time::Instant::now();
     // A target's checks: the ones it requires of this machine's system, as `admit` runs, as
@@ -1901,14 +1907,15 @@ fn prove(mut options: Options, target: Option<String>, then_recheck: bool, obser
     options.interrupted = interrupts()?;
     let report = match &offered {
         Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref(), None),
+        None if !given.is_empty() => provable_cli::check::check_given(&NixCli, &options, given, observer.as_ref()),
         None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
     }?;
     print(&report, "prove", "checks");
     // Asked for here, or by the flake for every run; a run that was itself a recheck has
-    // done it.
+    // done it. What is tried again is the commit's own passes, whatever the run was given.
     if !report.interrupted
         && !options.recheck
-        && (then_recheck || flake_rechecks(&options.flake, report.subject.as_ref()))
+        && (then_recheck || (given.is_empty() && flake_rechecks(&options.flake, report.subject.as_ref())))
     {
         recheck_behind(&of_the_run(&options, report.subject.as_ref()), began.elapsed());
     }

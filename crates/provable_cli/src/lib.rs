@@ -38,6 +38,7 @@ pub mod hold;
 pub mod holds;
 pub mod hook;
 pub mod inline_tests;
+pub mod inputs;
 pub mod keys;
 pub mod landed;
 pub mod machine;

@@ -183,7 +183,9 @@ impl Step<'_> {
         if let Some(member) = &member {
             let mut named = json!(&member.item);
             named["from"] = json!(member.from);
-            named["step"] = json!(member.step);
+            if let Some(origin) = &member.origin {
+                origin.say(&mut named);
+            }
             record.observe("item", named);
         }
         if !consumed.is_empty() {
@@ -191,7 +193,7 @@ impl Step<'_> {
                 .iter()
                 .map(|(variable, made)| {
                     let mut named = json!(&made.consumed);
-                    named["step"] = json!(made.step);
+                    made.from.say(&mut named);
                     (variable, named)
                 })
                 .collect();
@@ -1340,7 +1342,7 @@ fn store_outputs(
         });
     }
     let path = nix
-        .add_to_store(&format!("{name}-outputs"), folder)
+        .add_to_store(&crate::inputs::outputs_name(name), folder)
         .map_err(|error| Refused {
             code: "outputs_not_stored",
             summary: format!("{name} passed but its outputs could not be added to the Nix store"),

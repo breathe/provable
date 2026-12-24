@@ -158,9 +158,11 @@ pub struct StepRecord {
     ///
     /// What it was given:
     /// - `consumes`: by variable, the outputs of other checks (`check`, `path`, `manifest`,
-    ///   and `step`, the record of the step that made or reused them in this run).
+    ///   and `step`, the record of the step that made or reused them in this run, or
+    ///   `given`, the folder that was given in their place).
     /// - `item`: for a member of a family, its item (`provable_judgement::Item`), with where
-    ///   it is in the producer's outputs (`from`) and the producer's `step`.
+    ///   it is in the producer's outputs (`from`) and the producer's `step`, or what was
+    ///   `given`.
     /// - `shell`: the store path of its development shell.
     /// - `host`: the `home` folder and the `path` a host check was given.
     /// - `confined`: what kept its command to its own folders. `provable`: a sandbox profile

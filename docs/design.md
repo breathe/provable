@@ -79,7 +79,8 @@ environment, named inputs and outputs, and the authority it needs. Most inputs a
 the commit. One can also be given when the task is asked for. So the program that a commit
 was admitted with runs on a fixture in CI and on a day's data in production, and new data
 needs no new commit. The key is made as ever, from the program and the content of every
-input, so a result answers whoever asks the same again.
+input, so a result answers whoever asks the same again. A run that was given something is
+recorded apart: it says nothing of how the commit's own checks stand.
 
 A **request** asks for that work once. It has a name of its own, though two may ask for
 exactly the same, and what it asks for does not change: another program or another input is
