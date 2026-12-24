@@ -1,8 +1,8 @@
 # provable: design
 
 provable builds, tests, lands, and deploys software with Nix so that every result can be
-verified from evidence: each step leaves a record, each reused result names the pass it
-relies on, and each use of a credential is recorded.
+backed by evidence: each step leaves a record, each reused result names the pass it relies
+on, and each use of a credential is recorded.
 
 This page is the target design: what provable is meant to do, along with the reasoning
 behind non-obvious choices. [status.md](status.md) lists where the code falls short of this
@@ -18,7 +18,7 @@ It can judge whether a change may land, whether a service needs a restart, or wh
 result already in hand answers a new request.
 
 A **change** is a commit. Updating a dependency to a newer admitted version is a commit
-too, and it is treated the exact same way as a commit a person wrote.
+too, and it is treated exactly like one a person wrote.
 
 ### Steps and resources
 
@@ -81,7 +81,7 @@ are named by the commit, but an input can also be supplied when the task is requ
 way, the same program a commit was admitted with can run on a fixture in CI and on a day's
 data in production, without needing a new commit for new data. The key is computed as
 always, from the program and the content of every input, so a result answers anyone who
-asks for the same thing again. A run that was given external inputs is recorded separately:
+asks for the same thing again. A run that was given an input this way is recorded separately:
 it says nothing about the status of the commit's own checks.
 
 A **request** asks for that work once. It has its own name, even though two requests may
@@ -120,7 +120,7 @@ due to be **settled**:
   check for open transactions. A separate process waiting alongside the effect can settle
   it immediately if the first process exits, making recovery faster, though nothing depends
   on it.
-- **By observing first.** What happened is observed, never assumed. Provable then follows
+- **By observing first.** What happened is observed, never assumed. provable then follows
   the deployment's own rule for settling: a service is started; an infrastructure change is
   planned again, and is neither reapplied nor undone without a decision. Anything that
   cannot be determined stays uncertain and is held for a person.
@@ -175,7 +175,7 @@ single commit of X stands at each point, and what holds it wherever it stops.
 
 A check is declared in the flake: a command, the store path of everything it reads, and the
 development shell whose tools it uses. Declaring it in Nix pins it alongside everything
-else, and any word in the command that is a path or derivation is already content-addressed.
+else, and any word in the command that is a path or derivation already stands for its content.
 
 ### A run's subject
 
@@ -241,9 +241,9 @@ rather than its producer's sources.
 - **A key holds everything that can change the result, and nothing else:** the command, the
   shell, the inputs, what is consumed, the given variables, the system, whether the check
   declares a network, a graphics processor, or the host, and the version of the rules
-  provable runs checks by. Nothing else enters the key. A timeout, a lock, a cache folder,
-  and provable's own build are excluded, so a new provable reruns checks only when
-  something a check can observe has changed.
+  provable runs checks by. A timeout, a lock, a cache folder, and provable's own build are
+  excluded, so a new provable reruns checks only when something a check can observe has
+  changed.
 - **A miss says why.** From records alone, provable names the field that differs from the
   nearest earlier pass and the files behind it. It keeps a list of each pass's inputs for
   this, so explaining a miss never requires the inputs themselves to still be in the store.
@@ -258,9 +258,9 @@ rather than its producer's sources.
   are keyed by the new bytes.
 - **A test program must depend on its source alone.** It must not depend on what was built
   before it or where it was built, or switching checkouts and undoing edits would produce
-  different bytes and rerun every test. provable's Cargo checks therefore build from clean
-  unless a flake asks for incremental builds, and remap paths to fixed ones. A developer's
-  own builds stay incremental.
+  different bytes and rerun every test. provable's Cargo checks therefore turn off Cargo's
+  incremental compilation unless a flake asks for it, and map paths to fixed ones. A
+  developer's own builds stay incremental.
 
 ### What reuse assumes
 
@@ -294,8 +294,8 @@ are right:
   unusable. A gate that runs nothing accepts a pass from an earlier version until a run on
   the new version fails.
 - **The newest run under a key decides.** Using the newest run rather than any past failure
-  prevents a single non-repeating failure from permanently blocking later commits over an
-  unrelated check.
+  prevents a single non-repeating failure from blocking later commits over an unrelated
+  check.
 - **A pass made elsewhere is tried elsewhere.** Reruns are signed and shared just like
   passes.
 - `provable show keys` tallies how often each check's key has turned out wrong.
@@ -436,7 +436,7 @@ into the kept tree, because Cargo decides what to rebuild by file modification t
 Crates named in a lock file are reached through a path that stays fixed, because Cargo
 rebuilds everything if their folder moves.
 
-provable's own checks use plain Cargo with a kept folder rather than one Nix derivation per
+provable's Cargo checks use plain Cargo with a kept folder rather than one Nix derivation per
 crate. Per-crate Nix derivations were tried: any edit rebuilt every crate in the workspace,
 and tests that need the Nix daemon could not run.
 
@@ -504,7 +504,7 @@ otherwise computed from the recording on demand, so nothing is stored twice.
 
 Two measurements are compared only when their conditions agree and their unit, projection,
 and measurement method are the same; a measurement whose conditions were not recorded says
-so. Some measurements are compared with none: what a command cost when it found part of its
+so. Some measurements are never compared: what a command cost when it found part of its
 work already done in a kept folder shows only how much work was left, not what the whole
 job costs. One run counts as one reading no matter how many samples it took internally,
 because runs vary more than readings within a single run. A judgement keeps the readings it
@@ -556,14 +556,14 @@ each commit.
 |---|---|
 | [reuse](../proofs/reuse.lean), [rebuild](../proofs/rebuild.lean) | When a reused pass is right; that a run is correct and minimal |
 | [admission](../proofs/admission.lean) | An admitted commit meets every requirement; a refusal names one that is not met |
-| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by anyone who can write the ref, a channel never goes backward and names only valid commits; and a single key that signs for every project leads nobody to another project's commit |
+| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by anyone who can write the ref, a channel never goes backward and names only commits that were good; and a single key that signs for every project leads nobody to another project's commit |
 | [hold](../proofs/hold.lean) | A held act is released only by a pinned key, for exactly what was approved, within its time |
 | [service](../proofs/service.lean) | A borrowed service comes back no matter what was killed, and at most one instance runs |
 | [evidence](../proofs/evidence.lean) | What follows from a complete chain of records behind an admission |
 
-These prove the abstract statements rather than the Rust code directly. `provable show
-evidence --lean` narrows that gap for one of them: it writes a real admission's records as
-a Lean term so Lean judges the exact same records the code did.
+These are proofs of the statements, not of the Rust code. `provable show evidence --lean`
+narrows that gap for one of them: it writes a real admission's records as a Lean term so
+Lean judges the exact same records the code did.
 
 ### What a step used
 
@@ -577,7 +577,7 @@ it fits.
 | Disk | Measured | The same; plus on macOS, a process that started and exited between two readings |
 | Memory | Sampled: the peak held by the processes at one reading | A peak between two readings. Memory shared by two processes is counted for each |
 | Energy, macOS | The system's per-process energy counter | A process that started and exited between two readings |
-| Energy, Linux, when observed | Estimated: total processor draw divided by running time | That some workloads draw more power than others |
+| Energy, Linux, when observed | Estimated: what the processor drew, shared out among processes by their running time | That some workloads draw more power than others |
 | Network, when observed | Measured: bytes programs sent and received | Protocol overhead. Loopback is excluded |
 
 - Estimates are recorded separately from direct measurements, along with what they were
@@ -624,9 +624,9 @@ too.
   it, and over time it covers every check.
 
 What an observer sees audits a declaration and never decides reuse. The first watched runs
-here showed why it is worth having: 47 of 53 checks looked outside their key, mostly for
-files that did not exist. No pass was wrong because of it, yet putting a configuration file
-at one of those paths could have changed a step while leaving its key unchanged.
+here showed why it is worth having: 47 of the 53 looked outside their key, mostly for files
+that did not exist. No pass was wrong because of it, yet putting a configuration file at
+one of those paths could have changed a step while leaving its key unchanged.
 
 ### Marked data
 
@@ -680,7 +680,7 @@ result. A claim is a prediction, tested by steps that run anyway.
 | `fix` | A named rule was broken and now holds | The named test fails on the parent and passes on the commit |
 | `feature` | New behaviour | The named tests are new, or newly pass |
 | `refactor` | Nothing observable changes | Every check on both commits ended the same way, and no test was removed |
-| `performance` | A named metric moves, by roughly how much | Readings on both sides moved beyond their own spread |
+| `performance` | A named metric moves, by roughly how much | Readings on both sides, which differ by more than their own spread |
 | `dependency` | Only an input moved | Only the lock file changed |
 | `declaration` | What is declared to provable changed | The steps differ as claimed |
 
@@ -831,11 +831,11 @@ that it runs the commit, only those commands know.
   history groups consecutive attempts with the same answer and counts them.
 - **A command states what may be done if it is cut short.** It is assumed to be safe to
   call again—doing no more than calling it once—unless it declares otherwise. It also
-  declares whether its effect can be undone. Settling performs automatically only what the
-  command declared safe; an act that can be neither repeated nor undone is observed, and is
-  held for a person if looking does not tell how it ended.
-- **Verified is not the same as deployed.** The verify command runs again after each
-  deployment and on an interval, because a running place can change. What it proved can be
+  declares whether its effect can be undone. Settling performs automatically only what this
+  allows; an act that can be neither repeated nor undone is observed, and is held for a
+  person if looking does not tell how it ended.
+- **Verified is not the same as deployed.** The verify command runs after each deployment
+  and again on an interval, because a running place can change. What it proved can be
   published, signed, and another deployment can follow that instead of the channel: one
   machine goes first, and the rest take only what ran there.
 - **A failure stays where it can be inspected.** `provable deploy undo` reverts to the last
@@ -859,7 +859,7 @@ the newest changes.
 - **The channel is read where it is published**, every time. The gate may live on another
   machine, so a checkout's local copy only shows what it last heard.
 - **A machine running another repository's commit is read through that commit's lock**,
-  which shows what it brings in from ours.
+  which shows which commit of our repository it brings in.
 - **Who takes a repository is not published by it**, because takers may be private. The
   machine asking specifies whom to ask and which keys to trust them by.
 
@@ -876,10 +876,10 @@ admitted commit, and every deployment runs it. A repository that skipped a move 
 nothing it uses counts as having taken it. Reaching converged is ordinary work: where a
 take is held, the fix is a commit in one repository or the other.
 
-`provable converge` is one turn of that loop. It reports what stands between here and
-converged, in dependency order. For each held item, it gives what is needed to fix it:
-where it failed, which check, what the take brought in, and who needs to act. It
-asks whoever is to act to look now, and does none of their work. Its exit status reports
+Getting there is a loop, and `provable converge` is one turn of it. It reports what stands
+between here and converged, in dependency order. For each held item, it gives what is
+needed to fix it: where it is, which check, what the take brought in, and who needs to act.
+It asks whoever is to act to look now, and does none of their work. Its exit status reports
 converged, held, or still moving. An agent told to bring everything up to date runs it,
 commits the fixes, and runs it again.
 
@@ -912,8 +912,9 @@ system, a test on a device elsewhere, or a command that needs root. Whatever run
 for someone else is an **executor**, and all executors share one shape.
 
 - **A request** names the steps and what they are given, and is signed by a key the
-  executor pins. A request for an effect carries the judgement that allows it. Each request
-  stands on its own until whoever asked withdraws it. No request replaces another.
+  executor pins. A request for an effect carries the judgement that allows it. A request
+  stands until whoever asked withdraws it. That happens automatically once its commit, or a
+  later one, is admitted, or after a week. No request replaces another.
 - **Taking the request is reported**, followed by whether it is running or what it is
   waiting for and for how long at most. Whoever asked can then tell a request nobody has
   seen from one already in hand.
@@ -948,14 +949,13 @@ machine built what.
 ### Evidence gathered later
 
 Several people or agents may work at once, each on their own branch and their own machine.
-Each checks locally what their own machine can show, and asks for the rest when it is worth
-asking. What a commit is due does not depend on who works on it; what each person chooses
+Each often checks what their own machine can show, and asks for the rest when it is worth
+asking. What a commit is due does not depend on who works on it; what each of them chooses
 is when and where each part is observed.
 
 - **Asking and waiting are two different things.** A request may be made for any commit and
-  for specific named checks, while whoever made it keeps working. It stands until it is
-  answered or withdrawn. Because the answer is a pass under its key, it serves every later
-  commit whose key is the same.
+  for specific named checks, while whoever made it keeps working. Because the answer is a
+  pass under its key, it serves every later commit whose key is the same.
 - **What is outstanding is shown**, so putting evidence off is a visible choice. For each
   step a target requires, three things are kept separate, and no single word answers two of
   them:
@@ -974,11 +974,11 @@ is when and where each part is observed.
   what a target requires. A branch may move ahead on partial evidence, but cannot land on
   it.
 - **A machine may be reserved.** A lock lasts for one command; a reservation lasts between
-  commands. It names a resource, who holds it, why, and until when, and it lapses unless
-  renewed so a gone owner holds nothing. It lives in the machine's single schedule, where
-  anyone can see it and stand in line. Work a gate is waiting on still gets its turn
-  between the owner's commands: only a check that runs alone holds that off, for as long as
-  it runs.
+  commands. It names a resource, who holds it, why, and until when, and it lapses unless it
+  is renewed, so an owner who is gone holds nothing. It lives in the machine's single
+  schedule, where anyone can see it and stand in line. Work a gate is waiting on still gets
+  its turn between the owner's commands: only a check that runs alone holds that off, for
+  as long as it runs.
 
 ### What a machine is for
 
@@ -1021,8 +1021,8 @@ configuration cannot name the path it is itself built into.
 
 Replacing a running program means stop, swap, start, and confirming that it stays running.
 Written by hand, it goes wrong the same way each time: stop returns before the program has
-exited, and the start right after fails. So it is written once, each stage waits until its
-condition holds, and deployments and checks both use it.
+exited, and the start right after fails. So it is written once, each stage waits until what
+it did has taken effect, and deployments and checks both use it.
 
 - One holder has a service at a time, and only the service manager starts it.
 - Confirmed means a new process that is still running a short time later; the first real
@@ -1055,8 +1055,8 @@ in person, by name.
   environment variable. A step receives only the authorities it declares, and each reaches
   only its own process.
 - **An authority is a name** for a credential. The flake says which authority a step needs,
-  and each machine says how it obtains it. Reading those two answers who can act as what,
-  and every use is recorded by name, never by value.
+  and each machine says how it obtains it. Reading both tells you who can act as what, and
+  every use is recorded by name, never by value.
 - **What an authority may do is granted where grants are kept:** the cloud or the network's
   policy. provable narrows access and records usage, and never grants permissions.
 - No cloud CLI or SDK. They bring hidden credential chains and hidden retries, so provable
@@ -1064,16 +1064,16 @@ in person, by name.
 
 ### Chains, roots and domains
 
-Each authority comes from exactly one parent, or is a root, and a child holds less
-privilege than its parent. Roots are few, and each belongs to one party's domain, so work
-for one party cannot act as another, and cutting a party off means revoking its roots.
+Each authority comes from exactly one parent, or is a root, and a child can do less, or
+lasts less long, than its parent. Roots are few, and each belongs to one party's domain, so
+work for one party cannot act as another, and cutting a party off means revoking its roots.
 
 **No key in a file.** What a machine keeps is useless on any other: a key held by its
 hardware that will not leave it; a secret sealed to that hardware and opened only for the
 single process that needs it; or the location of a secret in a vault, fetched with a token
 the hardware signs. Where a service accepts a signature, the vault holds the key and signs
-directly, so no acting machine ever has it. Sealing protects the disk and its backups. It
-does not protect against a process of the same user while the secret is open; only a
+directly, so no machine that uses the key ever has it. Sealing protects the disk and its
+backups. It does not protect against a process of the same user while the secret is open; only a
 separate user does. Lost hardware means creating new keys, listed beside the old ones until
 everything has moved over.
 
@@ -1118,9 +1118,10 @@ Consumers therefore pin keys, not places.
 
 ### Declared authorities
 
-A public key copied by hand into every place that trusts it goes stale, or ends up trusting
-what nobody intended. Instead, the flake declares each key once (who holds it, its
-algorithm, and whether it requires the holder's touch), the machine that holds it generates
+When a public key is copied by hand into every place that trusts it, copies go stale, or a
+place ends up trusting a key nobody intended. Instead, the flake declares each key once
+(who holds it, its algorithm, and whether it requires the holder's touch), the machine that
+holds it generates
 it, and `authorities.lock` records the public half read by every pin. A new or replaced key
 counts only once a key already trusted in the lock endorses it with a person's touch. A
 machine never puts its own new key into the lock, because it would be deciding its own
@@ -1161,17 +1162,18 @@ expensive to make again; drop what is cheap.
 | Shells, and anything else provable holds in the Nix store | 30 days unused. A session's own `provable`: 7 days. |
 | A shader cache | With its check's other kept files |
 | A channel's offers | What it names now and what it named before, until no gate has published for 30 days |
-| The checkout of a take, a branch's admission, or a builder | One each, removed when it ends. The next run removes one left by a kill. |
+| The checkout of a take, a branch's admission, or a builder | One each, removed when it ends. The next one removes any left behind by a kill. |
 | An observer's events | With the run, once each step has its part |
 | A deployment's runs | The newest few of each outcome |
 
 - **Each removal is recorded, along with the rule that triggered it**, so anything missing
   can be explained.
 - **provable collects the Nix store itself**, as a step, whenever something has been
-  released since the last collection. It never runs during a run, because between creating
-  a path and pinning it with a root only a lock protects it. It does not collect simply
-  because disk space is low: a collection at an arbitrary moment is one nobody can explain.
-  Any other collector on the machine is reported, because nobody recorded what it deleted.
+  released since the last collection. It never collects during a run, because a path that
+  was just made is protected only by a lock until something holds it. Low disk space is
+  never a reason to collect: a collection at a moment nobody chose is one nobody can
+  explain. Any other collector on the machine is reported, because nobody recorded what it
+  deleted.
 - **A step does not start when the disk is nearly full.** It is blocked, and says so.
 - **A worktree holds what was made for it**, and removing it releases that.
 
@@ -1185,7 +1187,7 @@ and the rest is collected.
   named before, and what each deployment last verified, along with everything they need. If
   not renewed for 30 days, a hold lapses. A channel that offers only a check's outputs
   holds nothing in the binary cache, because those are never pushed there.
-- **Anything nothing holds goes after 7 days.** That wait covers builds no channel names
+- **Anything that is not held goes after 7 days.** That wait covers builds no channel names
   yet, taking the place of a lock the machines would otherwise have to share.
 - **Nothing is collected until holds have been declared for 30 days**, so a channel that
   has not moved since does not lose what it offers. An unreadable hold stops collection.
