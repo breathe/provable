@@ -950,7 +950,7 @@ fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
         }
         "costs" => Ok(ShowAsked::Costs {
             state: state(&mut given, Path::new(""))?,
-            runs: given.above_zero("--runs")?.unwrap_or(crate::costs::RUNS),
+            runs: given.above_zero("--runs")?.unwrap_or(provable_observation::costs::RUNS),
             json: given.flag("--json"),
             check: given.at_most_one("check")?,
         }),

@@ -79,8 +79,8 @@ A field that is not known is left out or null, as its type says. A name that end
 | `provable.change` | `provable show change --json`, and a list of them by `show board --json` | `Change` in [change.rs](../crates/provable_cli/src/change.rs) |
 | `provable.converge` | `provable converge --json` | `Converged` in [converge.rs](../crates/provable_cli/src/converge.rs) |
 | `provable.taken` | `provable show taken --json` | `taken_json` in [take.rs](../crates/provable_cli/src/take.rs) |
-| `provable.costs` | `provable show costs --json` | `Costs` in [costs.rs](../crates/provable_cli/src/costs.rs) |
-| `provable.check_costs` | `provable show costs CHECK --json` | `CheckCosts` in [costs.rs](../crates/provable_cli/src/costs.rs) |
+| `provable.costs` | `provable show costs --json` | `Costs` in [costs.rs](../crates/provable_observation/src/costs.rs) |
+| `provable.check_costs` | `provable show costs CHECK --json` | `CheckCosts` in [costs.rs](../crates/provable_observation/src/costs.rs) |
 | `provable.keys` | `provable show keys --json` | `Keys` in [keys.rs](../crates/provable_observation/src/keys.rs) |
 | `provable.signal` | `provable show signal --json` | `json` in [signal.rs](../crates/provable_cli/src/signal.rs) |
 | `provable.evidence` | `provable show evidence --json` | `Chain` in [evidence.rs](../crates/provable_cli/src/evidence.rs) |

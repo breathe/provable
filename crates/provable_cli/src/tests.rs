@@ -2531,7 +2531,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!("":
         admit answer ask asked attempt authorities brought build change channel check claims collect
-        converge costs crates deploy due evidence gate git given help hint hold holds hook inline_tests inputs
+        converge crates deploy due evidence gate git given help hint hold holds hook inline_tests inputs
         landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
@@ -2610,6 +2610,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_judgement/src/recheck.rs",
             include_str!("../../provable_judgement/src/recheck.rs"),
+        ),
+        (
+            "crates/provable_observation/src/costs.rs",
+            include_str!("../../provable_observation/src/costs.rs"),
         ),
         (
             "crates/provable_observation/src/keys.rs",
@@ -2891,7 +2895,7 @@ fn a_commands_help_describes_every_option_of_its_usage() {
         .collect();
     assert_eq!(listed, rows, "the commands against docs/reference.md");
     for (command, runs) in [
-        ("show costs", crate::costs::RUNS),
+        ("show costs", provable_observation::costs::RUNS),
         ("show keys", provable_observation::keys::RUNS),
         ("show signal", crate::signal::RUNS),
     ] {
@@ -20207,7 +20211,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // And the bytes that were its own.
     assert_eq!((used.received_bytes, used.sent_bytes), (Some(3_000_000), Some(42)));
     // `provable show costs` says it where the system says none of its own.
-    let costs = crate::costs::costs(state.path(), 10);
+    let costs = provable_observation::costs::costs(state.path(), 10);
     let unit_costs = costs.checks.iter().find(|check| check.check == "unit").unwrap();
     assert!(
         unit_costs
@@ -26100,7 +26104,7 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
     // At least as much as was read on the way.
     let most = |found: &serde_json::Value| found["memory_peak_bytes"].as_u64().unwrap();
     assert!(most(recorded) >= most(&during["usage"]), "{recorded} {during:#}");
-    let costs = crate::costs::costs(state.path(), 10);
+    let costs = provable_observation::costs::costs(state.path(), 10);
     assert_eq!(costs.checks[0].memory_peak_bytes, Some(most(recorded)));
     assert!(costs.checks[0].processor_seconds.is_some());
 }
@@ -26111,7 +26115,7 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
 /// summed apart from its longest test. Of one check it says what each run cost.
 #[test]
 fn costs_say_which_checks_and_tests_the_time_is_in() {
-    use crate::costs::{costs, said};
+    use provable_observation::costs::{costs, said};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let tree = |name: &str| {
@@ -26203,7 +26207,7 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     for run in fs::read_dir(state.path().join("runs")).unwrap().flatten() {
         fs::remove_dir_all(run.path().join("events")).unwrap();
     }
-    let unit = crate::costs::of_check(state.path(), 50, "unit");
+    let unit = provable_observation::costs::of_check(state.path(), 50, "unit");
     let read = |run: usize, projection: &str, value: &str| {
         let made = &unit.ran[run].measurements;
         let made = made.iter().find(|made| made.projection.name == projection).unwrap();
@@ -26218,12 +26222,12 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     );
     assert_eq!(read(0, "tests", "seconds/slow"), [6.0]);
     assert_eq!(read(0, "used", "processor_seconds").len(), 1);
-    let lines = crate::costs::check_said(&unit, state.path());
+    let lines = provable_observation::costs::check_said(&unit, state.path());
     // The conditions are the same for both, and said once.
     assert!(lines[1].starts_with("  each on "), "{lines:#?}");
     assert!(lines[2].ends_with("3 tests of 8.0s in all"), "{lines:#?}");
     assert!(lines[3].contains("ran: "), "why it ran: {lines:#?}");
-    let none = crate::costs::of_check(state.path(), 50, "units");
+    let none = provable_observation::costs::of_check(state.path(), 50, "units");
     assert_eq!(
         (none.ran.len(), none.others),
         (0, vec!["lint".to_owned(), "unit".to_owned()])

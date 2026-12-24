@@ -12,7 +12,7 @@
 //! and by nothing done to the others.
 //!
 //! Of one check it says instead what each run cost, from the run's measurements
-//! (`provable_observation::measured`).
+//! ([`crate::measured`]).
 
 use provable_steps::State;
 use provable_steps::events;
@@ -26,11 +26,11 @@ use std::path::Path;
 /// How many of the newest runs are read when none is said.
 pub const RUNS: usize = 50;
 /// How many of the slowest tests the lines for a person list.
-pub const SAID_TESTS: usize = 20;
+const SAID_TESTS: usize = 20;
 /// The mean seconds of a check's command from which the lines say where its tests' time is.
-pub const SAID_FROM: f64 = 1.0;
+const SAID_FROM: f64 = 1.0;
 
-pub const SCHEMA: &str = "provable.costs.v1";
+const SCHEMA: &str = "provable.costs.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Costs {
@@ -323,7 +323,7 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
     lines
 }
 
-pub const CHECK_SCHEMA: &str = "provable.check_costs.v1";
+const CHECK_SCHEMA: &str = "provable.check_costs.v1";
 
 /// What each run of one check cost. It says no more than that: whether the check's cost
 /// moved is a claim's to ask (`Metric:`), of runs made alike.
@@ -376,7 +376,7 @@ pub fn of_check(state: &Path, runs: usize, check: &str) -> CheckCosts {
                 others.insert(record.step);
                 continue;
             }
-            let (measurements, unread) = match provable_observation::measured::of(state, &record) {
+            let (measurements, unread) = match crate::measured::of(state, &record) {
                 Ok(measurements) => (measurements, None),
                 Err(why) => (vec![], Some(why)),
             };

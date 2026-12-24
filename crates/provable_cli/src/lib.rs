@@ -22,7 +22,6 @@ pub mod check;
 pub mod claims;
 pub mod collect;
 pub mod converge;
-pub mod costs;
 pub mod crates;
 pub mod deploy;
 pub mod due;
