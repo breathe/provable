@@ -2743,14 +2743,14 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     // This crate's modules, all of them, and the other crates' files that define a record
     // or describe a file, each as the test was compiled with it.
     macro_rules! sources {
-        ($($module:ident)*) => {
+        ($folder:literal: $($module:ident)*) => {
             vec![$((
-                concat!("crates/provable_cli/src/", stringify!($module), ".rs"),
-                include_str!(concat!(stringify!($module), ".rs")),
+                concat!("crates/provable_cli/src/", $folder, stringify!($module), ".rs"),
+                include_str!(concat!($folder, stringify!($module), ".rs")),
             )),*]
         };
     }
-    let mut sources = sources!(
+    let mut sources = sources!("":
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests inputs
         keys landed machine marks measured nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
@@ -2770,8 +2770,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         "the modules this test reads against lib.rs"
     );
     // And one of them alone starts Git, so what it says of every call is so.
+    let command = sources!("command/": admit authority collect deploy machine mark prove root shell show);
     let git: Vec<&str> = [("crates/provable_cli/src/main.rs", include_str!("main.rs"))]
         .iter()
+        .chain(&command)
         .chain(&sources)
         .filter(|(_, text)| text.contains(r#"Command::new("git")"#))
         .map(|(path, _)| *path)
