@@ -6366,6 +6366,68 @@ fn aged(dir: &Path, age: std::time::Duration) {
         .unwrap();
 }
 
+/// Each thing seen of a step is in its record though the step then ends early: what the
+/// store gained while it was made ready, when a lock it names is refused; and the outputs it
+/// put in the store and holds, when that they replace the ones of its pass cannot be written.
+#[test]
+fn a_step_that_ends_early_says_what_it_got_to() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let stamp = acts(store.path(), "stamp", &["write $OUT/where.txt $HOME"]);
+    // Its scratch folder is in what it makes, so no two runs make the same.
+    let stamps = Spec {
+        outputs: Some("OUT".into()),
+        always: true,
+        ..spec("stamp", &stamp, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![stamps.clone()]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let ran = || {
+        let report = check(&nix, &options).unwrap();
+        report.outcomes.into_iter().next().unwrap().record
+    };
+    let first = ran();
+    assert_eq!(first.state, State::Succeeded, "{first:#?}");
+    // Nothing is there to read, and nothing can be written there.
+    std::os::unix::fs::symlink("nowhere", state.path().join("remade")).unwrap();
+    let record = ran();
+    assert_eq!(record.cause.as_ref().unwrap().code, "pass_not_stored", "{record:#?}");
+    let made = record.observed("outputs")["path"]
+        .as_str()
+        .expect("what it made is named");
+    assert!(Path::new(made).join("where.txt").exists());
+    assert_ne!(made, first.observed("outputs")["path"]);
+
+    *nix.registrations.borrow_mut() = Some(vec![registered(1, 9, true, &[])]);
+    nix.registers
+        .borrow_mut()
+        .extend([vec![], vec![], vec![registered(2, 5000, true, &[])]]);
+    *nix.specs.borrow_mut() = vec![Spec {
+        exclusive: vec!["no/lock".into()],
+        ..stamps
+    }];
+    let record = ran();
+    assert_eq!(record.cause.as_ref().unwrap().code, "exclusive_refused", "{record:#?}");
+    assert_eq!(record.observed("store")["prepare"]["bytes"], 5000);
+}
+
 /// A check that declares `outputs` fills an empty folder; a pass adds it to the store by its
 /// content, holds it by a root of its own and names it. A hit holds the outputs again. They
 /// are released and deleted after 7 days unused, or as soon as the check makes others, and
@@ -23160,9 +23222,18 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     assert_eq!(record.output["borrows"]["held"][0]["here"], false);
     assert!(said().is_empty());
 
-    // Borrowed some other way: refused.
-    let record = ran(borrowing(&passes, &name, "paused"));
+    // Borrowed some other way: refused, and no service is touched for it, though another was
+    // named before it.
+    let record = ran(Spec {
+        borrows: [
+            (name.clone(), "stopped".to_owned()),
+            ("the-second".to_owned(), "paused".to_owned()),
+        ]
+        .into(),
+        ..spec("unit", &passes, &src)
+    });
     assert_eq!(record.cause.as_ref().unwrap().code, "borrows_refused");
+    assert!(said().is_empty());
     let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));

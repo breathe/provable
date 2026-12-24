@@ -115,6 +115,9 @@ struct Before {
     _turn: Option<roots::KeyTurn>,
 }
 
+/// The services a step holds, and what its record says of each.
+type Services = (Vec<Borrowed>, Vec<Value>);
+
 /// What a step that runs is known by.
 struct Keyed {
     key: Key,
@@ -239,13 +242,12 @@ impl Step<'_> {
         if let Some(shell) = &spec.shell {
             record.observe("shell", shell.path.clone());
         }
-        let mut prepared = self.prepared(&consumed, member.as_ref(), record, phases)?;
-        self.hold_machine(&mut prepared, record, phases)?;
-        self.hold_locks(&mut prepared, record, phases)?;
-        let (borrowed, held) = self.borrow(phases)?;
-        // Its shell and copies are made by now: what that fetched or built.
+        let ready = self.ready(&consumed, member.as_ref(), record, phases);
+        // Its shell and copies are made by now, or what could be of them: what that fetched
+        // or built.
         gained.mark(self.nix, "prepare", record);
-        let commanded = self.command(&keyed, &mut prepared, (borrowed, held), &mut gained, record, phases)?;
+        let (mut prepared, borrowed) = ready?;
+        let commanded = self.command(&keyed, &mut prepared, borrowed, &mut gained, record, phases)?;
         self.judge(keyed, &before, &prepared, commanded, record, phases)
     }
 
@@ -522,6 +524,22 @@ impl Step<'_> {
         })
     }
 
+    /// All its command needs, made and held: what it runs in, the machine and the locks it
+    /// names, and the services it borrows.
+    fn ready(
+        &self,
+        consumed: &BTreeMap<String, Consumed>,
+        member: Option<&Member>,
+        record: &mut StepRecord,
+        phases: &mut Phases,
+    ) -> Result<(Prepared, Services), Ended> {
+        let mut prepared = self.prepared(consumed, member, record, phases)?;
+        self.hold_machine(&mut prepared, record, phases)?;
+        self.hold_locks(&mut prepared, record, phases)?;
+        let borrowed = self.borrow(phases)?;
+        Ok((prepared, borrowed))
+    }
+
     /// What its command runs in, and what of the machine that lets it reach.
     fn prepared(
         &self,
@@ -706,9 +724,11 @@ impl Step<'_> {
     /// them: each is taken in its turn, asked its health, and stopped when the check wants
     /// it stopped. What is wrong with one before the command is the machine's, not the
     /// commit's: the check does not start, and says so.
-    fn borrow(&self, phases: &mut Phases) -> Result<(Vec<Borrowed>, Vec<Value>), Ended> {
+    fn borrow(&self, phases: &mut Phases) -> Result<Services, Ended> {
         let spec = self.spec;
-        let (mut borrowed, mut held) = (Vec::<Borrowed>::new(), vec![]);
+        // Each is read before any is taken: a service is not stopped for a check that is
+        // then refused.
+        let mut wanted = vec![];
         for (name, mode) in &spec.borrows {
             let how = match mode.as_str() {
                 "stopped" => service::Mode::Stopped,
@@ -722,6 +742,10 @@ impl Step<'_> {
                     return Err(Ended::failed("borrows_refused", summary, details));
                 }
             };
+            wanted.push((name, mode, how));
+        }
+        let (mut borrowed, mut held) = (Vec::<Borrowed>::new(), vec![]);
+        for (name, mode, how) in wanted {
             // A wait for the service's turn is said among the step's events while it lasts,
             // with who holds it, before the command starts (time to explain, case 29).
             let mut waiting = |holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
@@ -749,7 +773,7 @@ impl Step<'_> {
         &self,
         keyed: &Keyed,
         prepared: &mut Prepared,
-        (borrowed, held): (Vec<Borrowed>, Vec<Value>),
+        (borrowed, held): Services,
         gained: &mut StoreWatch,
         record: &mut StepRecord,
         phases: &mut Phases,
@@ -1016,8 +1040,10 @@ impl Step<'_> {
                 })
                 .map_err(with_scratch)?;
             let mut held = outputs_held(&made, root, released);
-            self.beside_the_pass(&keyed.key, before, &made, set_aside, &mut held)?;
+            let beside = self.beside_the_pass(&keyed.key, before, &made, set_aside, &mut held);
+            // Stored and held by now, whatever could be written of them.
             record.observe("outputs", held);
+            beside?;
             outputs = Some(made);
         }
         // Scratch only; what is worth keeping is in the log, the record and the store.
