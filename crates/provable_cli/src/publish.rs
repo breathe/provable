@@ -147,7 +147,7 @@ fn held(nix: &dyn Nix, options: &GateOptions, to: &ToPublish) -> Result<(String,
     };
     let applied = options
         .cache
-        .apply(builds.ok().and_then(|builds| builds.binary_cache), nix)?;
+        .apply(builds.ok().and_then(|builds| builds.binary_cache))?;
     let objects = crate::objects::Objects::of(&applied.cache.url)?;
     let writes = applied.cache.writes?;
     let repository = source_url(&options.flake, to.target.channel_remote.as_deref())?;

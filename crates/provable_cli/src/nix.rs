@@ -324,7 +324,7 @@ impl CacheOverride {
 
     /// The cache in force: the flake's `declared`, with what was given put over it. A URL
     /// that names a `secret-key` is refused: a key that signs is had by name.
-    pub fn apply(&self, declared: Option<DeclaredCache>, _nix: &dyn Nix) -> Result<Applied, String> {
+    pub fn apply(&self, declared: Option<DeclaredCache>) -> Result<Applied, String> {
         let raw = self
             .url
             .clone()

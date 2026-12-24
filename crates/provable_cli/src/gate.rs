@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct GateOptions {
     pub flake: PathBuf,
@@ -185,6 +185,19 @@ impl Waited {
     /// Which kind of silence it was, when no answer came.
     pub fn silence(&self) -> String {
         silence(&self.system, self.taken.as_deref(), self.waits.as_ref())
+    }
+
+    /// What a build that was waited for says of the wait.
+    fn after(&self) -> String {
+        let answered = match (&self.asked, &self.said) {
+            (Err(why), _) => format!(" (none was asked: {why})"),
+            (Ok(_), Some(unmet)) => format!(", which says it does not meet: {unmet}"),
+            (Ok(_), None) => String::new(),
+        };
+        format!(
+            "after waiting {}s for a machine of {} to build it{answered}",
+            self.seconds, self.system
+        )
     }
 }
 
@@ -563,15 +576,11 @@ impl Judging<'_> {
     }
 }
 
-/// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
-/// machine that proves for a gate elsewhere, of what the request there asks for: one that
-/// names checks is answered for those, and by itself.
-pub fn judge(
-    nix: &dyn Nix,
-    options: &GateOptions,
-    request: Option<&str>,
-    Caller { stop, .. }: Caller,
-) -> Result<GateReport, String> {
+/// The commit a gate is asked of, by its id, whatever name it was given; what it is of the
+/// repository; and the flake at it.
+type Asked = (String, Option<runs::Subject>, String);
+
+fn asked_of(nix: &dyn Nix, options: &GateOptions) -> Result<Asked, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
         (Some(commit), _) => commit.clone(),
@@ -603,14 +612,32 @@ pub fn judge(
     // the records and the channel name what was judged, not a branch that moves.
     let commit = subject.as_ref().map_or(commit, |subject| subject.commit.clone());
     let at = at_commit(&resolved.reference, &commit);
-    let targets = nix.targets(&at)?;
-    let Some(target) = targets.get(&options.target) else {
+    Ok((commit, subject, at))
+}
+
+/// The target `options` names, as the flake declares it at `at`.
+fn declared_at(nix: &dyn Nix, options: &GateOptions, commit: &str, at: &str) -> Result<crate::nix::Target, String> {
+    let mut targets = nix.targets(at)?;
+    targets.remove(&options.target).ok_or_else(|| {
         let known: Vec<_> = targets.keys().collect();
-        return Err(format!(
+        format!(
             "no target named {:?} at {commit}; the flake declares {known:?}",
             options.target
-        ));
-    };
+        )
+    })
+}
+
+/// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
+/// machine that proves for a gate elsewhere, of what the request there asks for: one that
+/// names checks is answered for those, and by itself.
+pub fn judge(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    request: Option<&str>,
+    Caller { stop, .. }: Caller,
+) -> Result<GateReport, String> {
+    let (commit, subject, at) = asked_of(nix, options)?;
+    let target = &declared_at(nix, options, &commit, &at)?;
     let segment = |what: &str, text: &str| {
         if text.contains('/') || Name::new(text).is_err() {
             Err(format!("{what} {text:?} cannot name a record"))
@@ -642,31 +669,18 @@ pub fn judge(
     crate::passes::settle(&state)?;
     let store = crate::passes::Records::new(&state, &options.cache_root);
 
-    let mut requirements = vec![];
     let local_system = nix.system()?;
-    // Each system's builds are evaluated once, whoever asks.
-    let evaluated: std::cell::RefCell<BTreeMap<String, Result<crate::nix::Builds, String>>> = Default::default();
-    let builds_of = |system: &str| -> Result<crate::nix::Builds, String> {
-        evaluated
-            .borrow_mut()
-            .entry(system.to_owned())
-            .or_insert_with(|| nix.builds(&at, system))
-            .clone()
+    let builds = Evaluated {
+        nix,
+        at: &at,
+        systems: Default::default(),
     };
     // Where passes are shared, when the target pins keys for them: beside the builds, in the
     // binary cache this run has. A gate that cannot reach it judges from its own passes and
     // says why.
-    let sharing = (!target.pass_keys.is_empty()).then(|| {
-        let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
-        let applied = options.cache.apply(declared, nix)?;
-        let place = Place {
-            objects: crate::objects::Objects::of(&applied.cache.url)?,
-            url: applied.cache.url.clone(),
-            reads: applied.cache.reads.clone(),
-            keys: target.pass_keys.clone(),
-            project: target.project.clone(),
-        };
-        Ok::<_, String>((place, applied.cache.writes))
+    let sharing: Option<Reached> = (!target.pass_keys.is_empty()).then(|| {
+        let declared = builds.of(&local_system).ok().and_then(|builds| builds.binary_cache);
+        place_in(options, declared, target)
     });
     let place = sharing
         .as_ref()
@@ -688,544 +702,34 @@ pub fn judge(
             _ => None,
         },
     };
-    // Judged again while a wait for another system's passes lasts: what is shared is read
-    // anew each time.
-    let judge_checks = || judging.checks();
-    let (mut checked, mut passed) = judge_checks()?;
-
-    let mut locks = vec![];
-    let mut waits = vec![];
-    let mut hinted = vec![];
-    // A required check of a system this machine is not passes on a machine of that system,
-    // which is asked as for a build (the same signed request) and waited for, when the gate
-    // was told how long: what is waited for is a pass under the key this evaluation names,
-    // shared and signed by a key the target pins.
-    let waits_began = std::time::Instant::now();
-    let lacking = |checked: &[Requirement]| -> Vec<String> {
-        let mut systems: Vec<String> = checked
-            .iter()
-            .filter(|r| !r.met && r.system != local_system)
-            .map(|r| r.system.clone())
-            .collect();
-        systems.dedup();
-        systems
+    let checked = judging.checks()?;
+    let mut gate = Gate {
+        nix,
+        options,
+        stop,
+        target,
+        commit: &commit,
+        local_system: &local_system,
+        state: &state,
+        store: &store,
+        place,
+        builds: &builds,
+        wait,
+        began: Instant::now(),
+        again: BTreeMap::new(),
+        waits: vec![],
+        hinted: vec![],
     };
-    let lacked = lacking(&checked);
-    // Each system whose machine refused the commit in an answer this machine has already
-    // refused it on, with how many answers there are: whoever runs the gate once more has
-    // read that, and asks for another (docs/design.md, Executors). One not read yet is read.
-    let mut again: BTreeMap<String, (usize, crate::shared::Answer)> = BTreeMap::new();
-    let ask = |again: &BTreeMap<String, (usize, crate::shared::Answer)>| {
-        let after: Vec<String> = again
-            .iter()
-            .map(|(system, (_, refusal))| format!("{system} refused it at {}", refusal.at))
-            .collect();
-        signers(options, target).and_then(|signers| {
-            want(
-                &options.flake,
-                &options.target,
-                &commit,
-                &after,
-                &signers.publication(target),
-            )
-        })
-    };
-    let read_before = |system: &String| -> Option<(usize, crate::shared::Answer)> {
-        let answers = place?.answers(&options.target, &commit, system).ok()?;
-        let last = answers.last()?;
-        refused_here(&state, &options.target, &commit, last).then(|| (answers.len(), last.clone()))
-    };
-    let say_again = |system: &String, refusal: &crate::shared::Answer| {
-        eprintln!(
-            "provable admit: the machine of {system} refused this commit at {}, which this machine has read; asked \
-             again: {}",
-            refusal.at,
-            refusal.said()
-        );
-    };
-    if !wait.is_zero() && !lacked.is_empty() && place.is_some() {
-        for system in &lacked {
-            again.extend(read_before(system).map(|read| (system.clone(), read)));
-        }
-        let asked = ask(&again);
-        if asked.is_ok() {
-            hinted.extend(crate::hint::send(&options.hints));
-            for (system, (_, refusal)) in &again {
-                say_again(system, refusal);
-            }
-        } else {
-            // Nobody was asked, so no other answer is coming: the one there is what is read.
-            again.clear();
-        }
-        eprintln!(
-            "provable admit: no pass is shared for a check of {}; {}; waiting up to {}s",
-            lacked.join(", "),
-            match &asked {
-                Ok(at) => format!(
-                    "asked for it ({} at {at})",
-                    crate::channel::request_reference(&options.target, &commit)
-                ),
-                Err(why) => format!("no machine was asked ({why})"),
-            },
-            wait.as_secs()
-        );
-        // What a machine asked answers ends the wait for its system, whatever it says: its
-        // passes were shared before it answered, so none is still coming (time to explain,
-        // case 58: a gate waited two hours on a machine that had answered in 32 minutes).
-        let mut said: BTreeMap<String, crate::shared::Answer> = BTreeMap::new();
-        // And a pass that is shared and cannot be read here is not one that is still coming:
-        // it is there, and waiting longer reads the same thing. A system whose pass could
-        // not be read three looks running is waited for no more (time to explain, case 28:
-        // a gate waited its whole time on passes it could not check).
-        let mut unread: BTreeMap<String, (u32, String)> = BTreeMap::new();
-        let settled_unread = |unread: &BTreeMap<String, (u32, String)>, system: &String| {
-            unread.get(system).is_some_and(|(looks, _)| *looks >= 3)
-        };
-        // When a machine of each system said it took the request: said once, as it is seen.
-        let mut took: BTreeMap<String, String> = BTreeMap::new();
-        // And when one said it has the request and waits for its turn, and for what.
-        let mut queued: BTreeMap<String, (String, String)> = BTreeMap::new();
-        loop {
-            for system in lacking(&checked) {
-                // The first answer after those read before, and the taking it follows.
-                let nth = again.get(&system).map_or(0, |(read, _)| *read) + 1;
-                if !took.contains_key(&system)
-                    && let Some(Ok(Some(note))) =
-                        place.map(|place| place.working(&options.target, &commit, &system, nth))
-                {
-                    eprintln!(
-                        "provable admit: a machine of {system} took the request at {} and is working on it",
-                        note.at
-                    );
-                    took.insert(system.clone(), note.at);
-                }
-                if !took.contains_key(&system)
-                    && !queued.contains_key(&system)
-                    && let Some(Ok(Some(note))) =
-                        place.map(|place| place.waiting(&options.target, &commit, &system, nth))
-                {
-                    eprintln!(
-                        "provable admit: a machine of {system} has the request and waits for its turn, since {} ({})",
-                        note.on, note.at
-                    );
-                    queued.insert(system.clone(), (note.at, note.on));
-                }
-                if let Some(Ok(answers)) = place.map(|place| place.answers(&options.target, &commit, &system))
-                    && answers.len() >= nth
-                    && let Some(answer) = answers.last()
-                {
-                    said.insert(system, answer.clone());
-                }
-            }
-            let cannot: BTreeMap<String, String> = checked
-                .iter()
-                .filter(|r| !r.met && r.system != local_system)
-                .filter_map(|r| {
-                    let why = r.why.as_deref()?.strip_prefix(UNREADABLE_PASS)?;
-                    Some((r.system.clone(), why.to_owned()))
-                })
-                .collect();
-            unread.retain(|system, _| cannot.contains_key(system));
-            for (system, why) in cannot {
-                let looked = unread.entry(system).or_insert((0, String::new()));
-                *looked = (looked.0 + 1, why);
-            }
-            let waiting_on = lacking(&checked)
-                .into_iter()
-                .any(|system| !said.contains_key(&system) && !settled_unread(&unread, &system));
-            if !waiting_on || waits_began.elapsed() >= wait {
-                // An answer is given after that machine's passes are shared: the ones it
-                // made are there now, and are read before this gate judges.
-                if !said.is_empty() {
-                    (checked, passed) = judge_checks()?;
-                }
-                break;
-            }
-            pause(options.wait_poll.min(wait), &lacked.join(" and "), stop)?;
-            (checked, passed) = judge_checks()?;
-        }
-        // Each check that machine says did not pass there says so, in its words.
-        for requirement in checked.iter_mut().filter(|r| !r.met) {
-            let told = said.get(&requirement.system).and_then(|answer| {
-                answer
-                    .unmet
-                    .iter()
-                    .find(|unmet| unmet.kind == requirement.kind && unmet.name == requirement.name)
-            });
-            if let Some(unmet) = told {
-                requirement.why = Some(format!(
-                    "the machine of {} that was asked says it is not met there: {}",
-                    requirement.system, unmet.why
-                ));
-            } else if requirement.system != local_system
-                && !unread.contains_key(&requirement.system)
-                && let Some(why) = &mut requirement.why
-            {
-                let system = &requirement.system;
-                let more = match said.get(system) {
-                    Some(answer) if answer.unmet.is_empty() => under_other_keys(answer),
-                    Some(_) => continue,
-                    // No answer came: whether a machine ever took the request says which
-                    // kind of silence it was. A machine whose pass is there and cannot be
-                    // read here was not silent.
-                    None => silence(system, took.get(system).map(String::as_str), queued.get(system)),
-                };
-                why.push_str(&format!("; {more}"));
-            }
-        }
-        let still = lacking(&checked);
-        for system in lacked {
-            waits.push(Waited {
-                other_keys: still.contains(&system)
-                    && !unread.contains_key(&system)
-                    && said.get(&system).is_some_and(|answer| answer.unmet.is_empty()),
-                held: !still.contains(&system),
-                taken: took.get(&system).cloned(),
-                waits: queued.get(&system).cloned(),
-                said: match (said.get(&system), unread.get(&system)) {
-                    (Some(answer), _) if !answer.unmet.is_empty() => Some(answer.said()),
-                    (answered, Some((_, why))) if answered.is_some() || settled_unread(&unread, &system) => Some(
-                        format!("a pass it shared cannot be read here, so no longer wait would help: {why}"),
-                    ),
-                    (Some(answer), None) if still.contains(&system) => Some(under_other_keys(answer)),
-                    _ => None,
-                },
-                system,
-                seconds: waits_began.elapsed().as_secs(),
-                asked: asked.clone(),
-                passes: true,
-            });
-        }
-    }
-    requirements.extend(checked);
-    let mut build_requirements = vec![];
-    // The keys a required build must be signed by, for what is said of their algorithms.
-    let mut pinned_for_builds: Vec<String> = vec![];
-    // Each declared entry the binary cache holds, with that cache: what the channel may offer.
-    // Each build entry held: the entry, the cache this gate found it in, and the address
-    // the channel's record gives for it, which is none unless the flake declares one.
-    type Held = (crate::nix::Entry, String, String, Option<provable_trust::Acquired>);
-    let mut built: BTreeMap<(String, String), Result<Held, String>> = BTreeMap::new();
-    for (system, names) in &target.builds {
-        let builds = builds_of(system)?;
-        let cache = match options.cache.apply(builds.binary_cache.clone(), nix) {
-            Ok(applied) => applied.cache,
-            Err(why) => {
-                for entry in &builds.entries {
-                    built.insert((system.clone(), entry.name.clone()), Err(why.clone()));
-                }
-                for name in names {
-                    build_requirements.push(Requirement {
-                        kind: "build",
-                        system: system.clone(),
-                        name: name.clone(),
-                        met: false,
-                        evidence: None,
-                        why: Some(why.clone()),
-                        ..Default::default()
-                    });
-                }
-                continue;
-            }
-        };
-        for key in &cache.public_keys {
-            if !pinned_for_builds.contains(key) {
-                pinned_for_builds.push(key.clone());
-            }
-        }
-        // A required build for a system this machine is not is made on a machine of that
-        // system, which is asked (a signed request where the channel is published) and
-        // waited for, when the gate was told how long: nothing reaches out to that machine,
-        // and what is waited for is the output paths this evaluation names, so no build
-        // of another commit ends the wait.
-        let mut waiting = None;
-        if *system != local_system && !wait.is_zero() {
-            let needed: Vec<String> = builds
-                .entries
-                .iter()
-                .filter(|entry| names.contains(&entry.name) && entry.drv == entry.drv_without_revision)
-                .flat_map(|entry| entry.outputs.values().cloned())
-                .collect();
-            let lacks = || {
-                nix.cache_missing(&cache.url, &needed, cache.reads.as_ref())
-                    .is_ok_and(|missing| !missing.is_empty())
-            };
-            if lacks() {
-                // Asked again here too, when only a build is lacking.
-                let anew = match again.contains_key(system) {
-                    true => None,
-                    false => read_before(system),
-                };
-                again.extend(anew.clone().map(|read| (system.clone(), read)));
-                let asked = ask(&again);
-                // Whoever builds is told to look now; it would look by itself within its
-                // interval.
-                if asked.is_ok() {
-                    hinted.extend(crate::hint::send(&options.hints));
-                    if let Some((_, refusal)) = &anew {
-                        say_again(system, refusal);
-                    }
-                } else if anew.is_some() {
-                    again.remove(system);
-                }
-                // Said when the wait begins, on standard error: a gate that says nothing for
-                // minutes looks stuck.
-                eprintln!(
-                    "provable admit: the binary cache lacks a build for {system}; {}; waiting up to {}s",
-                    match &asked {
-                        Ok(at) => format!(
-                            "asked for it ({} at {at})",
-                            crate::channel::request_reference(&options.target, &commit)
-                        ),
-                        Err(why) => format!("no machine was asked ({why})"),
-                    },
-                    wait.as_secs()
-                );
-                let began = std::time::Instant::now();
-                let mut held = false;
-                // As for passes: what that machine says is unmet there is not coming. Its
-                // answer follows its builds, so they are looked for once more after it.
-                let nth = again.get(system).map_or(0, |(read, _)| *read) + 1;
-                let refusal = || {
-                    let answers = place?.answers(&options.target, &commit, system).ok()?;
-                    let last = answers.last().filter(|_| answers.len() >= nth)?;
-                    (!last.unmet.is_empty()).then(|| last.said())
-                };
-                let mut said = None;
-                // One wait's length for the whole gate: what waiting for passes used is gone.
-                while said.is_none() && waits_began.elapsed() < wait {
-                    pause(options.wait_poll.min(wait), system, stop)?;
-                    said = refusal();
-                    if !lacks() {
-                        held = true;
-                        break;
-                    }
-                }
-                let said = said.filter(|_| !held);
-                let waited = Waited {
-                    other_keys: false,
-                    system: system.clone(),
-                    seconds: began.elapsed().as_secs(),
-                    asked,
-                    held,
-                    passes: false,
-                    said,
-                    taken: None,
-                    waits: None,
-                };
-                waiting = Some(waited.clone());
-                waits.push(waited);
-            }
-        }
-        let waited_for = |said: String| match &waiting {
-            Some(waited) => format!(
-                "{said}, after waiting {}s for a machine of {} to build it{}",
-                waited.seconds,
-                waited.system,
-                match (&waited.asked, &waited.said) {
-                    (Err(why), _) => format!(" (none was asked: {why})"),
-                    (Ok(_), Some(unmet)) => format!(", which says it does not meet: {unmet}"),
-                    (Ok(_), None) => String::new(),
-                }
-            ),
-            None => said,
-        };
-        // Every declared entry is looked at, so the lock can be written when all are held.
-        let mut held = std::collections::BTreeMap::new();
-        for entry in &builds.entries {
-            let outputs: Vec<String> = entry.outputs.values().cloned().collect();
-            let status = if entry.drv != entry.drv_without_revision {
-                Err("it reads the flake's revision or time".to_owned())
-            } else {
-                match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
-                    Err(error) => Err(format!("the binary cache could not be asked: {error}")),
-                    // A store that refuses the key answers as one that lacks the path.
-                    Ok(missing) if !missing.is_empty() => Err(format!(
-                        "the binary cache {} lacks {missing:?}; run provable prove --builds{}",
-                        cache.url,
-                        match &cache.reads {
-                            Some(reads) => format!(
-                                " (or it did not let this machine read as {}: a store that refuses a key says the same)",
-                                reads.used()
-                            ),
-                            None => String::new(),
-                        }
-                    )),
-                    Ok(_) => nix
-                        .read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
-                        .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
-                }
-            };
-            // What the record says a consumer fetches it from: the address the flake
-            // declares for those who follow (`substituter`), and nothing otherwise. Where
-            // this gate read the cache is this machine's own word for it (its credentials'
-            // spelling, a host only it reaches), and is no part of what is published: a
-            // machine that follows says where it fetches from.
-            let read_from = builds
-                .binary_cache
-                .as_ref()
-                .and_then(|declared| declared.substituter.clone())
-                .unwrap_or_default();
-            let offered = status
-                .clone()
-                .map(|()| (entry.clone(), cache.url.clone(), read_from, cache.reads.clone()));
-            built.insert((system.clone(), entry.name.clone()), offered);
-            held.insert(entry.name.clone(), status);
-        }
-        for name in names {
-            // What the cache's answer comes to is the judgement crate's to say; what was
-            // waited for to get it is said beside it.
-            let declared = held.contains_key(name);
-            let mut requirement = judge_build(system, name, &commit, held.get(name), &cache.url, &cache.public_keys);
-            if declared {
-                requirement.evidence = requirement.evidence.map(&waited_for);
-                requirement.why = requirement.why.map(&waited_for);
-            }
-            build_requirements.push(requirement);
-        }
-        let lock = if held.values().all(Result::is_ok) {
-            write_lock(&store, &commit, system, &builds.source, &cache.url, &builds.entries)?
-        } else {
-            LockOutcome::Incomplete
-        };
-        locks.push((system.clone(), lock));
-    }
-
-    // Each offer of the channel is the outputs of a check the target requires, as its pass
-    // at this commit names them, or a build entry it requires, as this commit evaluates it,
-    // and it is in the store: the channel names exact bytes.
-    let local = nix.system()?;
-    let mut channel = Channel {
-        project: target.project.clone(),
-        target: options.target.clone(),
-        commit: commit.clone(),
-        systems: BTreeMap::new(),
-        source: None,
-    };
-    for (system, offers) in &target.channel {
-        for (name, offered) in offers {
-            let unmet = Requirement {
-                kind: "channel",
-                system: system.clone(),
-                name: name.clone(),
-                ..Default::default()
-            };
-            // The facts are found here (what is in the store, its hash); whether they make
-            // an offer is judged from them, and the offer is made only of one that is met.
-            let (requirement, offer) = match offered {
-                Offered::Check(check) => {
-                    let pass = passed.get(&(system.clone(), check.clone()));
-                    let outputs = pass.and_then(|(_, outputs)| outputs.as_ref());
-                    let in_store = outputs.is_some_and(|outputs| Path::new(&outputs.path).exists());
-                    let hashed = outputs.filter(|_| in_store).map(|outputs| nix.nar_hash(&outputs.path));
-                    let requirement = judge_check_offer(
-                        unmet,
-                        &CheckOffer {
-                            check,
-                            system,
-                            required: target.checks.get(system).is_some_and(|names| names.contains(check)),
-                            pass: pass.map(|(pass, outputs)| {
-                                (pass.as_str(), outputs.as_ref().map(|outputs| outputs.path.as_str()))
-                            }),
-                            in_store,
-                            hashed: hashed.as_ref(),
-                        },
-                    );
-                    let offer = match (pass, outputs, hashed) {
-                        (Some((pass, _)), Some(outputs), Some(Ok(nar_hash))) => Some(Offer::Check {
-                            check: check.clone(),
-                            path: outputs.path.clone(),
-                            nar_hash,
-                            pass: pass.clone(),
-                        }),
-                        _ => None,
-                    };
-                    (requirement, offer)
-                }
-                Offered::Build { build } => {
-                    let held = built.get(&(system.clone(), build.clone()));
-                    let requirement = judge_build_offer(
-                        unmet,
-                        &BuildOffer {
-                            build,
-                            system,
-                            commit: &commit,
-                            required: target.builds.get(system).is_some_and(|names| names.contains(build)),
-                            held: held.map(|held| match held {
-                                Err(why) => Err(why.as_str()),
-                                Ok((entry, cache, _, _)) => {
-                                    let out = entry.outputs.get("out").map(String::as_str);
-                                    Ok(HeldBuild {
-                                        out,
-                                        cache: cache.as_str(),
-                                        // The channel's flake names the path and fetches
-                                        // nothing. For this machine's system it must be
-                                        // here; another system's is fetched from the cache
-                                        // by a machine of that system.
-                                        local: *system == local,
-                                        in_store: out.is_some_and(|path| Path::new(path).exists()),
-                                    })
-                                }
-                            }),
-                        },
-                    );
-                    let mut requirement = requirement;
-                    let offer = match held {
-                        Some(Ok((entry, cache, read_from, reads))) if requirement.met => {
-                            entry.outputs.get("out").and_then(|path| {
-                                // The hash of what the path holds, which what fetches it
-                                // compares with: this machine's own store has it for its own
-                                // system, and the cache its record of another's.
-                                let paths = std::slice::from_ref(path);
-                                let hashed = match *system == local {
-                                    true => nix.nar_hashes(None, paths, None),
-                                    false => nix.nar_hashes(Some(cache), paths, reads.as_ref()),
-                                };
-                                match hashed.and_then(|hashes| {
-                                    hashes
-                                        .get(path)
-                                        .cloned()
-                                        .ok_or_else(|| format!("no store said what {path} holds"))
-                                }) {
-                                    Ok(nar_hash) => Some(Offer::Build {
-                                        build: build.clone(),
-                                        path: path.clone(),
-                                        drv: entry.drv.clone(),
-                                        binary_cache: read_from.clone(),
-                                        nar_hash,
-                                    }),
-                                    Err(why) => {
-                                        requirement.met = false;
-                                        requirement.why = Some(format!(
-                                            "the hash of what {path} holds could not be read, so the channel cannot name it: {why}"
-                                        ));
-                                        None
-                                    }
-                                }
-                            })
-                        }
-                        _ => None,
-                    };
-                    (requirement, offer)
-                }
-            };
-            if let (true, Some(offer)) = (requirement.met, offer) {
-                channel
-                    .systems
-                    .entry(system.clone())
-                    .or_default()
-                    .offers
-                    .insert(name.clone(), offer);
-            }
-            requirements.push(requirement);
-        }
-    }
-    requirements.extend(build_requirements);
+    let (mut requirements, passed) = gate.passes(&judging, checked)?;
+    let built = gate.built()?;
+    let (offers, channel) = gate.offers(&passed, &built.entries);
+    requirements.extend(offers);
+    requirements.extend(built.requirements);
 
     let run = run_id(SystemTime::now());
     // A lock is a requirement like the others, so the decision is of the requirements alone:
     // a lock that could not be written because some build is not held is said by that build.
-    for (system, lock) in &locks {
+    for (system, lock) in &built.locks {
         let written = match lock {
             LockOutcome::Written(name) | LockOutcome::Confirmed(name) => Ok(name.to_string()),
             LockOutcome::Conflict(why) => Err(why.clone()),
@@ -1236,67 +740,13 @@ pub fn judge(
             written.as_ref().map(String::as_str).map_err(String::as_str),
         ));
     }
-    // The commit's declared authorities, where the target requires that its lock stand on
-    // its parent's: no key new or replaced that a key already trusted did not endorse.
     if target.authorities {
-        let lock_at = |revision: &str| -> Result<crate::authorities::Lock, String> {
-            let path = crate::authorities::LOCK;
-            let listed = crate::git::git(&options.flake, &["ls-tree", revision, "--", path])?;
-            match listed.trim().is_empty() {
-                true => Ok(crate::authorities::Lock::default()),
-                false => crate::authorities::Lock::parse(
-                    crate::git::given(&options.flake, &[], &["show", &format!("{revision}:{path}")])?.as_bytes(),
-                )
-                .map_err(|e| format!("{path} at {revision}: {e}")),
-            }
-        };
-        let parent = crate::git::git(
-            &options.flake,
-            &["rev-parse", "--verify", "--quiet", &format!("{commit}^")],
-        )
-        .ok();
-        let judged = lock_at(&commit).and_then(|at_commit| {
-            let at_parent = match &parent {
-                Some(parent) => lock_at(parent)?,
-                None => crate::authorities::Lock::default(),
-            };
-            crate::authorities::judge(&at_parent, &at_commit)
-        });
-        requirements.push(judge_authorities(crate::authorities::LOCK, judged));
+        requirements.push(gate.authorities());
     }
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     // Read once the waits are over, so whatever this gate decides, what was refused before
     // it decided is on its record.
-    let mut refusals = vec![];
-    let elsewhere: BTreeSet<&String> = target
-        .checks
-        .keys()
-        .chain(target.builds.keys())
-        .filter(|system| **system != local_system)
-        .collect();
-    for (place, system) in place
-        .iter()
-        .flat_map(|place| elsewhere.iter().map(move |system| (place, *system)))
-    {
-        match place.answers(&options.target, &commit, system) {
-            Ok(answers) => {
-                refusals.extend(
-                    answers
-                        .iter()
-                        .filter(|answer| !answer.unmet.is_empty())
-                        .map(|answer| Refusal {
-                            system: system.clone(),
-                            at: answer.at.clone(),
-                            said: answer.said(),
-                        }),
-                )
-            }
-            Err(why) => eprintln!(
-                "provable admit: whether a machine of {system} refused this commit is not on this admission's \
-                 record: its answers cannot be read: {why}"
-            ),
-        }
-    }
+    let refusals = gate.refusals();
     // What was taken from another machine is kept, so that what those passes saw of their
     // tests can be read here now and later, without asking for them again.
     records.keep()?;
@@ -1316,7 +766,7 @@ pub fn judge(
             keys: place.keys.clone(),
             read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
         }),
-        waited: waits.iter().map(WaitedFor::from).collect(),
+        waited: gate.waits.iter().map(WaitedFor::from).collect(),
     };
     // What the commit claims, judged from the passes it and its parent stand on. Where the
     // target requires something of its claims, the gate that publishes judges them before
@@ -1374,78 +824,12 @@ pub fn judge(
         target: target.clone(),
         at: at.clone(),
         channel,
-        builds: evaluated.borrow().get(&local_system).cloned(),
+        builds: builds.known(&local_system),
     });
-    let algorithms =
-        |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
-    let mut trust = vec![];
-    if target.has_channel() {
-        let list = format!("provable.targets.{}.channelKeys", options.target);
-        trust.extend(migration(Surface::Channel, &algorithms(&target.channel_keys)).next(&list));
-    }
-    if !pinned_for_builds.is_empty() {
-        trust
-            .extend(migration(Surface::Build, &algorithms(&pinned_for_builds)).next("provable.binaryCache.publicKeys"));
-    }
     // What this gate read from its own folder is shared, whatever it judged: a pass is true
     // of its key, and the machine that gates this commit next may be another.
-    let shared = match (&sharing, &target.pass_authority) {
-        (None, Some(authority)) => Some(Err(format!(
-            "the target names {authority:?} to sign shared passes (passAuthority) and pins no key for them (passKeys), so no gate would take one"
-        ))),
-        (None, None) | (Some(Ok(_)), None) => None,
-        (Some(Err(why)), _) => Some(Err(why.clone())),
-        (Some(Ok((place, writes))), Some(authority)) => Some(pass_signer(options, authority).and_then(|signer| {
-            let own = records.own();
-            let writes = match (writes, own.is_empty()) {
-                (_, true) => None,
-                (Ok(writes), _) => writes.clone(),
-                (Err(why), _) => return Err(why.clone()),
-            };
-            let mut sharing = share(&store, place, writes.as_ref(), &signer, &own)?;
-            // And what this machine saw of them when it ran them again.
-            sharing.rechecks = crate::shared::share_rechecks(&store, place, writes.as_ref(), &signer, &own)?;
-            Ok(sharing)
-        })),
-    };
-    // A gate that publishes nothing answers for its system, once its passes are shared: the
-    // gate elsewhere that waits on them learns from it that they are there, or that they are
-    // not coming and why.
-    let answered = match (options.publish, &sharing, &target.pass_authority) {
-        (false, Some(Ok((place, writes))), Some(authority)) => {
-            Some(pass_signer(options, authority).and_then(|signer| {
-                let (about, named) = about(options, &commit, request)?;
-                let asked_for = |r: &Requirement| named.is_empty() || r.kind == "check" && names(&named, &r.name);
-                let unmet: Vec<crate::shared::Unmet> = admission
-                    .requirements
-                    .iter()
-                    .filter(|r| !r.met && r.system == local_system && r.kind != "channel" && asked_for(r))
-                    .map(|r| crate::shared::Unmet {
-                        kind: r.kind.into(),
-                        name: r.name.clone(),
-                        // Why there is no pass, and for a check, how its newest run here
-                        // ended: the gate that asked cannot read this machine's records.
-                        why: match (r.kind, failed_here(&state, &r.name)) {
-                            ("check", Some(failed)) => {
-                                format!("{failed}. The gate there: {}", r.why.clone().unwrap_or_default())
-                            }
-                            _ => r.why.clone().unwrap_or_default(),
-                        },
-                    })
-                    .collect();
-                let writes = writes.clone()?;
-                crate::shared::answer(
-                    place,
-                    writes.as_ref(),
-                    &signer,
-                    (&options.target, &about, &local_system),
-                    admission.at.clone(),
-                    unmet,
-                )
-            }))
-        }
-        _ => None,
-    };
+    let shared = gate.share(sharing.as_ref(), &records);
+    let answered = gate.answer(sharing.as_ref(), request, &admission);
     // Looked for once the commit is judged, so it can have had no say in that.
     let earlier = subject.as_ref().and_then(|subject| {
         crate::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
@@ -1459,18 +843,814 @@ pub fn judge(
         landed: None,
         taken: records.takes(),
         shared,
+        trust: next_keys(options, target, &built.keys),
         admission,
         record,
-        locks,
+        locks: built.locks,
         channel: None,
         holds: None,
         holds_unrecorded: None,
         no_channel: None,
         to_publish,
-        trust,
-        waited: waits,
-        hinted,
+        waited: gate.waits,
+        hinted: gate.hinted,
     })
+}
+
+/// The next step of each list of keys the target pins on its way to post-quantum keys;
+/// `built` are those a required build must be signed by.
+fn next_keys(options: &GateOptions, target: &crate::nix::Target, built: &[String]) -> Vec<String> {
+    let algorithms =
+        |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
+    let mut next = vec![];
+    if target.has_channel() {
+        let list = format!("provable.targets.{}.channelKeys", options.target);
+        next.extend(migration(Surface::Channel, &algorithms(&target.channel_keys)).next(&list));
+    }
+    if !built.is_empty() {
+        next.extend(migration(Surface::Build, &algorithms(built)).next("provable.binaryCache.publicKeys"));
+    }
+    next
+}
+
+/// The build entries of the flake at a commit: each system's are evaluated once, whoever asks.
+struct Evaluated<'a> {
+    nix: &'a dyn Nix,
+    at: &'a str,
+    systems: std::cell::RefCell<BTreeMap<String, Result<crate::nix::Builds, String>>>,
+}
+
+impl Evaluated<'_> {
+    fn of(&self, system: &str) -> Result<crate::nix::Builds, String> {
+        self.systems
+            .borrow_mut()
+            .entry(system.to_owned())
+            .or_insert_with(|| self.nix.builds(self.at, system))
+            .clone()
+    }
+
+    /// Those of `system`, when anyone asked.
+    fn known(&self, system: &str) -> Option<Result<crate::nix::Builds, String>> {
+        self.systems.borrow().get(system).cloned()
+    }
+}
+
+/// Where passes are shared and what writes there, or why that place could not be reached.
+type Reached = Result<(Place, Result<Option<provable_trust::Acquired>, String>), String>;
+
+/// A build entry the binary cache holds.
+struct Held {
+    entry: crate::nix::Entry,
+    /// The cache this gate found it in, and what read it.
+    cache: String,
+    reads: Option<provable_trust::Acquired>,
+    /// Where the channel's record says it is fetched from: the address the flake declares
+    /// for those who follow (`substituter`), and nothing otherwise. Where this gate read the
+    /// cache is this machine's own word for it (its credentials' spelling, a host only it
+    /// reaches), and is no part of what is published: a machine that follows says where it
+    /// fetches from.
+    substituter: String,
+}
+
+/// Each declared build entry, by system and name: held, or why it is not.
+type Entries = BTreeMap<(String, String), Result<Held, String>>;
+
+/// What the builds a target requires come to.
+#[derive(Default)]
+struct Built {
+    requirements: Vec<Requirement>,
+    entries: Entries,
+    /// The keys a required build must be signed by.
+    keys: Vec<String>,
+    locks: Vec<(String, LockOutcome)>,
+}
+
+/// What the machines asked have said while a gate waits for their passes, by system.
+#[derive(Default)]
+struct Heard {
+    /// When one said it took the request.
+    took: BTreeMap<String, String>,
+    /// When one said it has the request and waits for its turn, and for what.
+    queued: BTreeMap<String, (String, String)>,
+    /// What a machine asked answers ends the wait for its system, whatever it says: its
+    /// passes were shared before it answered, so none is still coming (time to explain,
+    /// case 58: a gate waited two hours on a machine that had answered in 32 minutes).
+    answered: BTreeMap<String, crate::shared::Answer>,
+    /// A pass that is shared and cannot be read here is not one that is still coming: it is
+    /// there, and waiting longer reads the same thing. How many looks running could not read
+    /// one, and why.
+    unread: BTreeMap<String, (u32, String)>,
+}
+
+impl Heard {
+    /// Whether `system` is waited for no more since its pass could not be read three looks
+    /// running (time to explain, case 28: a gate waited its whole time on passes it could
+    /// not check).
+    fn unreadable(&self, system: &str) -> bool {
+        self.unread.get(system).is_some_and(|(looks, _)| *looks >= 3)
+    }
+
+    /// Hear what each system that `checked` lacks has said since the last look. Each thing
+    /// is said once, as it is seen.
+    fn listen(&mut self, gate: &Gate, place: &Place, checked: &[Requirement]) {
+        let (target, commit) = (&gate.options.target, gate.commit);
+        for system in gate.lacking(checked) {
+            // The first answer after those read before, and the taking it follows.
+            let nth = gate.next_answer(&system);
+            if !self.took.contains_key(&system)
+                && let Ok(Some(note)) = place.working(target, commit, &system, nth)
+            {
+                eprintln!(
+                    "provable admit: a machine of {system} took the request at {} and is working on it",
+                    note.at
+                );
+                self.took.insert(system.clone(), note.at);
+            }
+            if !self.took.contains_key(&system)
+                && !self.queued.contains_key(&system)
+                && let Ok(Some(note)) = place.waiting(target, commit, &system, nth)
+            {
+                eprintln!(
+                    "provable admit: a machine of {system} has the request and waits for its turn, since {} ({})",
+                    note.on, note.at
+                );
+                self.queued.insert(system.clone(), (note.at, note.on));
+            }
+            if let Ok(answers) = place.answers(target, commit, &system)
+                && answers.len() >= nth
+                && let Some(answer) = answers.last()
+            {
+                self.answered.insert(system, answer.clone());
+            }
+        }
+        let cannot: BTreeMap<String, String> = checked
+            .iter()
+            .filter(|r| !r.met && r.system != gate.local_system)
+            .filter_map(|r| {
+                let why = r.why.as_deref()?.strip_prefix(UNREADABLE_PASS)?;
+                Some((r.system.clone(), why.to_owned()))
+            })
+            .collect();
+        self.unread.retain(|system, _| cannot.contains_key(system));
+        for (system, why) in cannot {
+            let looked = self.unread.entry(system).or_insert((0, String::new()));
+            *looked = (looked.0 + 1, why);
+        }
+    }
+
+    /// Say in a check's requirement, which is not met, what the machine asked for it said.
+    fn explain(&self, requirement: &mut Requirement, local_system: &str) {
+        let system = &requirement.system;
+        let answer = self.answered.get(system);
+        let told = answer.and_then(|answer| {
+            answer
+                .unmet
+                .iter()
+                .find(|unmet| unmet.kind == requirement.kind && unmet.name == requirement.name)
+        });
+        if let Some(unmet) = told {
+            requirement.why = Some(format!(
+                "the machine of {system} that was asked says it is not met there: {}",
+                unmet.why
+            ));
+            return;
+        }
+        if system == local_system || self.unread.contains_key(system) {
+            return;
+        }
+        let more = match answer {
+            Some(answer) if answer.unmet.is_empty() => under_other_keys(answer),
+            Some(_) => return,
+            // No answer came: whether a machine ever took the request says which kind of
+            // silence it was. A machine whose pass is there and cannot be read here was not
+            // silent.
+            None => silence(
+                system,
+                self.took.get(system).map(String::as_str),
+                self.queued.get(system),
+            ),
+        };
+        if let Some(why) = &mut requirement.why {
+            why.push_str(&format!("; {more}"));
+        }
+    }
+
+    /// The wait for `system`'s passes, once it is over; `lacking` when some still are.
+    fn waited(&self, system: String, lacking: bool, seconds: u64, asked: &Result<String, String>) -> Waited {
+        let (answer, unread) = (self.answered.get(&system), self.unread.get(&system));
+        Waited {
+            other_keys: lacking && unread.is_none() && answer.is_some_and(|answer| answer.unmet.is_empty()),
+            held: !lacking,
+            taken: self.took.get(&system).cloned(),
+            waits: self.queued.get(&system).cloned(),
+            said: match (answer, unread) {
+                (Some(answer), _) if !answer.unmet.is_empty() => Some(answer.said()),
+                (answered, Some((_, why))) if answered.is_some() || self.unreadable(&system) => Some(format!(
+                    "a pass it shared cannot be read here, so no longer wait would help: {why}"
+                )),
+                (Some(answer), None) if lacking => Some(under_other_keys(answer)),
+                _ => None,
+            },
+            system,
+            seconds,
+            asked: asked.clone(),
+            passes: true,
+        }
+    }
+}
+
+/// A gate at work: what it judges, with what, and what it has asked of other machines.
+struct Gate<'a> {
+    nix: &'a dyn Nix,
+    options: &'a GateOptions,
+    stop: Option<&'a AtomicBool>,
+    target: &'a crate::nix::Target,
+    commit: &'a str,
+    local_system: &'a str,
+    state: &'a Path,
+    store: &'a crate::passes::Records,
+    /// Where passes are shared, when that can be reached.
+    place: Option<&'a Place>,
+    builds: &'a Evaluated<'a>,
+    /// How long it waits for other machines, in all, and since when: what waiting for
+    /// passes used is gone when builds are waited for.
+    wait: Duration,
+    began: Instant,
+    /// Each system whose machine refused the commit in an answer this machine has already
+    /// refused it on, with how many answers there are: whoever runs the gate once more has
+    /// read that, and asks for another (docs/design.md, Executors). One not read yet is read.
+    again: BTreeMap<String, (usize, crate::shared::Answer)>,
+    waits: Vec<Waited>,
+    hinted: Vec<(String, Result<(), String>)>,
+}
+
+impl Gate<'_> {
+    /// The systems, but this machine's, that a check in `checked` lacks a pass of.
+    fn lacking(&self, checked: &[Requirement]) -> Vec<String> {
+        let mut systems: Vec<String> = checked
+            .iter()
+            .filter(|r| !r.met && r.system != self.local_system)
+            .map(|r| r.system.clone())
+            .collect();
+        systems.dedup();
+        systems
+    }
+
+    /// Which answer of `system`'s is the first that this gate has not read before.
+    fn next_answer(&self, system: &str) -> usize {
+        self.again.get(system).map_or(0, |(read, _)| *read) + 1
+    }
+
+    fn read_before(&self, system: &str) -> Option<(usize, crate::shared::Answer)> {
+        let answers = self.place?.answers(&self.options.target, self.commit, system).ok()?;
+        let last = answers.last()?;
+        refused_here(self.state, &self.options.target, self.commit, last).then(|| (answers.len(), last.clone()))
+    }
+
+    /// Ask the machines of `systems` for their part, and tell them to look now: each would
+    /// look by itself within its interval. One that refused the commit before is asked again.
+    fn ask(&mut self, systems: &[String]) -> Result<String, String> {
+        let mut anew = vec![];
+        for system in systems.iter().filter(|system| !self.again.contains_key(*system)) {
+            anew.extend(self.read_before(system).map(|read| (system.clone(), read)));
+        }
+        self.again.extend(anew.iter().cloned());
+        let after: Vec<String> = self
+            .again
+            .iter()
+            .map(|(system, (_, refusal))| format!("{system} refused it at {}", refusal.at))
+            .collect();
+        let asked = signers(self.options, self.target).and_then(|signers| {
+            want(
+                &self.options.flake,
+                &self.options.target,
+                self.commit,
+                &after,
+                &signers.publication(self.target),
+            )
+        });
+        if asked.is_err() {
+            // Nobody was asked, so no other answer is coming: the one there is what is read.
+            for (system, _) in &anew {
+                self.again.remove(system);
+            }
+            return asked;
+        }
+        self.hinted.extend(crate::hint::send(&self.options.hints));
+        for (system, (_, refusal)) in &anew {
+            eprintln!(
+                "provable admit: the machine of {system} refused this commit at {}, which this machine has read; asked \
+                 again: {}",
+                refusal.at,
+                refusal.said()
+            );
+        }
+        asked
+    }
+
+    /// Say that a wait begins and for what, on standard error: a gate that says nothing for
+    /// minutes looks stuck.
+    fn say_wait(&self, lacks: &str, asked: &Result<String, String>) {
+        let asked = match asked {
+            Ok(at) => format!(
+                "asked for it ({} at {at})",
+                crate::channel::request_reference(&self.options.target, self.commit)
+            ),
+            Err(why) => format!("no machine was asked ({why})"),
+        };
+        eprintln!(
+            "provable admit: {lacks}; {asked}; waiting up to {}s",
+            self.wait.as_secs()
+        );
+    }
+
+    /// What the checks the target requires come to, once what other machines are to prove
+    /// was waited for. A required check of a system this machine is not passes on a machine
+    /// of that system, which is asked as for a build (the same signed request) and waited
+    /// for, when the gate was told how long: what is waited for is a pass under the key this
+    /// evaluation names, shared and signed by a key the target pins.
+    fn passes(
+        &mut self,
+        judging: &Judging,
+        (mut checked, mut passed): (Vec<Requirement>, Passed),
+    ) -> Result<(Vec<Requirement>, Passed), String> {
+        let lacked = self.lacking(&checked);
+        let Some(place) = self.place.filter(|_| !self.wait.is_zero() && !lacked.is_empty()) else {
+            return Ok((checked, passed));
+        };
+        let asked = self.ask(&lacked);
+        self.say_wait(
+            &format!("no pass is shared for a check of {}", lacked.join(", ")),
+            &asked,
+        );
+        let mut heard = Heard::default();
+        loop {
+            heard.listen(self, place, &checked);
+            let waiting_on = self
+                .lacking(&checked)
+                .iter()
+                .any(|system| !heard.answered.contains_key(system) && !heard.unreadable(system));
+            if !waiting_on || self.began.elapsed() >= self.wait {
+                // An answer is given after that machine's passes are shared: the ones it
+                // made are there now, and are read before this gate judges.
+                if !heard.answered.is_empty() {
+                    (checked, passed) = judging.checks()?;
+                }
+                break;
+            }
+            pause(self.options.wait_poll.min(self.wait), &lacked.join(" and "), self.stop)?;
+            // Judged again while the wait lasts: what is shared is read anew each time.
+            (checked, passed) = judging.checks()?;
+        }
+        for requirement in checked.iter_mut().filter(|r| !r.met) {
+            heard.explain(requirement, self.local_system);
+        }
+        let still = self.lacking(&checked);
+        let seconds = self.began.elapsed().as_secs();
+        for system in lacked {
+            let lacking = still.contains(&system);
+            self.waits.push(heard.waited(system, lacking, seconds, &asked));
+        }
+        Ok((checked, passed))
+    }
+
+    /// Wait for what the binary cache lacks of `needed`, outputs of `system`'s: that machine
+    /// is asked (a signed request where the channel is published), when the gate was told
+    /// how long to wait. Nothing reaches out to that machine, and what is waited for is the
+    /// output paths this evaluation names, so no build of another commit ends the wait. None
+    /// when nothing was waited for.
+    fn wait_for_builds(
+        &mut self,
+        system: &str,
+        needed: &[String],
+        cache: &crate::nix::BinaryCache,
+    ) -> Result<Option<Waited>, String> {
+        let nix = self.nix;
+        let lacks = || {
+            nix.cache_missing(&cache.url, needed, cache.reads.as_ref())
+                .is_ok_and(|missing| !missing.is_empty())
+        };
+        if system == self.local_system || self.wait.is_zero() || !lacks() {
+            return Ok(None);
+        }
+        let asked = self.ask(&[system.to_owned()]);
+        self.say_wait(&format!("the binary cache lacks a build for {system}"), &asked);
+        let began = Instant::now();
+        // As for passes: what that machine says is unmet there is not coming. Its answer
+        // follows its builds, so they are looked for once more after it.
+        let nth = self.next_answer(system);
+        let refusal = || {
+            let answers = self.place?.answers(&self.options.target, self.commit, system).ok()?;
+            let last = answers.last().filter(|_| answers.len() >= nth)?;
+            (!last.unmet.is_empty()).then(|| last.said())
+        };
+        let (mut held, mut said) = (false, None);
+        while !held && said.is_none() && self.began.elapsed() < self.wait {
+            pause(self.options.wait_poll.min(self.wait), system, self.stop)?;
+            said = refusal();
+            held = !lacks();
+        }
+        let waited = Waited {
+            other_keys: false,
+            system: system.to_owned(),
+            seconds: began.elapsed().as_secs(),
+            asked,
+            held,
+            passes: false,
+            said: said.filter(|_| !held),
+            taken: None,
+            waits: None,
+        };
+        self.waits.push(waited.clone());
+        Ok(Some(waited))
+    }
+
+    /// Whether the binary cache holds what `entry` makes, wholly there and signed.
+    fn is_held(&self, entry: &crate::nix::Entry, cache: &crate::nix::BinaryCache) -> Result<(), String> {
+        if entry.drv != entry.drv_without_revision {
+            return Err("it reads the flake's revision or time".to_owned());
+        }
+        let outputs: Vec<String> = entry.outputs.values().cloned().collect();
+        let missing = self
+            .nix
+            .cache_missing(&cache.url, &outputs, cache.reads.as_ref())
+            .map_err(|error| format!("the binary cache could not be asked: {error}"))?;
+        if !missing.is_empty() {
+            // A store that refuses the key answers as one that lacks the path.
+            let refuses = cache.reads.as_ref().map(|reads| {
+                format!(
+                    " (or it did not let this machine read as {}: a store that refuses a key says the same)",
+                    reads.used()
+                )
+            });
+            return Err(format!(
+                "the binary cache {} lacks {missing:?}; run provable prove --builds{}",
+                cache.url,
+                refuses.unwrap_or_default()
+            ));
+        }
+        self.nix
+            .read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
+            .map_err(|error| format!("the binary cache's copy does not verify: {error}"))
+    }
+
+    /// What the builds the target requires come to, of every system: a required build of
+    /// another system is made on a machine of that system, and waited for.
+    fn built(&mut self) -> Result<Built, String> {
+        let mut built = Built::default();
+        for (system, names) in &self.target.builds {
+            let builds = self.builds.of(system)?;
+            let of = |name: &String| (system.clone(), name.clone());
+            let cache = match self.options.cache.apply(builds.binary_cache.clone()) {
+                Ok(applied) => applied.cache,
+                Err(why) => {
+                    let entries = builds.entries.iter();
+                    built
+                        .entries
+                        .extend(entries.map(|entry| (of(&entry.name), Err(why.clone()))));
+                    built.requirements.extend(names.iter().map(|name| Requirement {
+                        kind: "build",
+                        system: system.clone(),
+                        name: name.clone(),
+                        why: Some(why.clone()),
+                        ..Default::default()
+                    }));
+                    continue;
+                }
+            };
+            for key in &cache.public_keys {
+                if !built.keys.contains(key) {
+                    built.keys.push(key.clone());
+                }
+            }
+            let needed: Vec<String> = builds
+                .entries
+                .iter()
+                .filter(|entry| names.contains(&entry.name) && entry.drv == entry.drv_without_revision)
+                .flat_map(|entry| entry.outputs.values().cloned())
+                .collect();
+            let waited = self.wait_for_builds(system, &needed, &cache)?;
+            let waited_for = |said: String| match &waited {
+                Some(waited) => format!("{said}, {}", waited.after()),
+                None => said,
+            };
+            // Every declared entry is looked at, so the lock can be written when all are held.
+            let mut held = BTreeMap::new();
+            for entry in &builds.entries {
+                let status = self.is_held(entry, &cache);
+                let declared = builds.binary_cache.as_ref();
+                let entry_held = status.clone().map(|()| Held {
+                    entry: entry.clone(),
+                    cache: cache.url.clone(),
+                    reads: cache.reads.clone(),
+                    substituter: declared
+                        .and_then(|declared| declared.substituter.clone())
+                        .unwrap_or_default(),
+                });
+                built.entries.insert(of(&entry.name), entry_held);
+                held.insert(entry.name.clone(), status);
+            }
+            for name in names {
+                // What the cache's answer comes to is the judgement crate's to say; what was
+                // waited for to get it is said beside it.
+                let status = held.get(name);
+                let mut requirement = judge_build(system, name, self.commit, status, &cache.url, &cache.public_keys);
+                if status.is_some() {
+                    requirement.evidence = requirement.evidence.map(&waited_for);
+                    requirement.why = requirement.why.map(&waited_for);
+                }
+                built.requirements.push(requirement);
+            }
+            let lock = match held.values().all(Result::is_ok) {
+                true => write_lock(
+                    self.store,
+                    self.commit,
+                    system,
+                    &builds.source,
+                    &cache.url,
+                    &builds.entries,
+                )?,
+                false => LockOutcome::Incomplete,
+            };
+            built.locks.push((system.clone(), lock));
+        }
+        Ok(built)
+    }
+
+    /// What the target's channel offers, and whether each offer may be made: the outputs of a
+    /// check the target requires, as its pass at this commit names them, or a build entry it
+    /// requires, as this commit evaluates it; and it is in the store: the channel names exact
+    /// bytes. The facts are found here (what is in the store, its hash); whether they make an
+    /// offer is judged from them, and the offer is made only of one that is met.
+    fn offers(&self, passed: &Passed, entries: &Entries) -> (Vec<Requirement>, Channel) {
+        let mut requirements = vec![];
+        let mut channel = Channel {
+            project: self.target.project.clone(),
+            target: self.options.target.clone(),
+            commit: self.commit.to_owned(),
+            systems: BTreeMap::new(),
+            source: None,
+        };
+        for (system, offers) in &self.target.channel {
+            for (name, offered) in offers {
+                let unmet = Requirement {
+                    kind: "channel",
+                    system: system.clone(),
+                    name: name.clone(),
+                    ..Default::default()
+                };
+                let (requirement, offer) = match offered {
+                    Offered::Check(check) => {
+                        self.check_offer(unmet, check, passed.get(&(system.clone(), check.clone())))
+                    }
+                    Offered::Build { build } => {
+                        self.build_offer(unmet, build, entries.get(&(system.clone(), build.clone())))
+                    }
+                };
+                if let (true, Some(offer)) = (requirement.met, offer) {
+                    let system = channel.systems.entry(system.clone()).or_default();
+                    system.offers.insert(name.clone(), offer);
+                }
+                requirements.push(requirement);
+            }
+        }
+        (requirements, channel)
+    }
+
+    fn check_offer(
+        &self,
+        unmet: Requirement,
+        check: &str,
+        pass: Option<&(String, Option<provable_judgement::Outputs>)>,
+    ) -> (Requirement, Option<Offer>) {
+        let system = unmet.system.clone();
+        let outputs = pass.and_then(|(_, outputs)| outputs.as_ref());
+        let in_store = outputs.is_some_and(|outputs| Path::new(&outputs.path).exists());
+        let hashed = outputs
+            .filter(|_| in_store)
+            .map(|outputs| self.nix.nar_hash(&outputs.path));
+        let required = self.target.checks.get(&system);
+        let requirement = judge_check_offer(
+            unmet,
+            &CheckOffer {
+                check,
+                system: &system,
+                required: required.is_some_and(|names| names.iter().any(|name| name == check)),
+                pass: pass.map(|(pass, outputs)| {
+                    let path = outputs.as_ref().map(|outputs| outputs.path.as_str());
+                    (pass.as_str(), path)
+                }),
+                in_store,
+                hashed: hashed.as_ref(),
+            },
+        );
+        let offer = match (pass, outputs, hashed) {
+            (Some((pass, _)), Some(outputs), Some(Ok(nar_hash))) => Some(Offer::Check {
+                check: check.to_owned(),
+                path: outputs.path.clone(),
+                nar_hash,
+                pass: pass.clone(),
+            }),
+            _ => None,
+        };
+        (requirement, offer)
+    }
+
+    fn build_offer(
+        &self,
+        unmet: Requirement,
+        build: &str,
+        held: Option<&Result<Held, String>>,
+    ) -> (Requirement, Option<Offer>) {
+        let system = unmet.system.clone();
+        let local = system == self.local_system;
+        let out = |held: &'_ Held| held.entry.outputs.get("out").cloned();
+        let path = held.and_then(|held| held.as_ref().ok()).and_then(out);
+        let required = self.target.builds.get(&system);
+        let mut requirement = judge_build_offer(
+            unmet,
+            &BuildOffer {
+                build,
+                system: &system,
+                commit: self.commit,
+                required: required.is_some_and(|names| names.iter().any(|name| name == build)),
+                held: held.map(|held| match held {
+                    Err(why) => Err(why.as_str()),
+                    Ok(held) => Ok(HeldBuild {
+                        out: path.as_deref(),
+                        cache: held.cache.as_str(),
+                        // The channel's flake names the path and fetches nothing. For this
+                        // machine's system it must be here; another system's is fetched from
+                        // the cache by a machine of that system.
+                        local,
+                        in_store: path.as_ref().is_some_and(|path| Path::new(path).exists()),
+                    }),
+                }),
+            },
+        );
+        let (Some(Ok(held)), Some(path), true) = (held, &path, requirement.met) else {
+            return (requirement, None);
+        };
+        // The hash of what the path holds, which what fetches it compares with: this
+        // machine's own store has it for its own system, and the cache its record of
+        // another's.
+        let paths = std::slice::from_ref(path);
+        let hashed = match local {
+            true => self.nix.nar_hashes(None, paths, None),
+            false => self.nix.nar_hashes(Some(&held.cache), paths, held.reads.as_ref()),
+        };
+        let hashed = hashed.and_then(|hashes| {
+            let hash = hashes.get(path).cloned();
+            hash.ok_or_else(|| format!("no store said what {path} holds"))
+        });
+        match hashed {
+            Ok(nar_hash) => {
+                let offer = Offer::Build {
+                    build: build.to_owned(),
+                    path: path.clone(),
+                    drv: held.entry.drv.clone(),
+                    binary_cache: held.substituter.clone(),
+                    nar_hash,
+                };
+                (requirement, Some(offer))
+            }
+            Err(why) => {
+                requirement.met = false;
+                requirement.why = Some(format!(
+                    "the hash of what {path} holds could not be read, so the channel cannot name it: {why}"
+                ));
+                (requirement, None)
+            }
+        }
+    }
+
+    /// The commit's declared authorities, where the target requires that its lock stand on
+    /// its parent's: no key new or replaced that a key already trusted did not endorse.
+    fn authorities(&self) -> Requirement {
+        use crate::authorities::{LOCK, Lock};
+        let (flake, commit) = (&self.options.flake, self.commit);
+        let lock_at = |revision: &str| -> Result<Lock, String> {
+            let listed = crate::git::git(flake, &["ls-tree", revision, "--", LOCK])?;
+            if listed.trim().is_empty() {
+                return Ok(Lock::default());
+            }
+            let lock = crate::git::given(flake, &[], &["show", &format!("{revision}:{LOCK}")])?;
+            Lock::parse(lock.as_bytes()).map_err(|e| format!("{LOCK} at {revision}: {e}"))
+        };
+        let parent = format!("{commit}^");
+        let parent = crate::git::git(flake, &["rev-parse", "--verify", "--quiet", &parent]).ok();
+        let judged = lock_at(commit).and_then(|at_commit| {
+            let at_parent = match &parent {
+                Some(parent) => lock_at(parent)?,
+                None => Lock::default(),
+            };
+            crate::authorities::judge(&at_parent, &at_commit)
+        });
+        judge_authorities(LOCK, judged)
+    }
+
+    /// Each time a machine of another system refused the commit in an answer it shared.
+    fn refusals(&self) -> Vec<Refusal> {
+        let mut refusals = vec![];
+        let Some(place) = self.place else {
+            return refusals;
+        };
+        let systems = self.target.checks.keys().chain(self.target.builds.keys());
+        let elsewhere: BTreeSet<&String> = systems.filter(|system| *system != self.local_system).collect();
+        for system in elsewhere {
+            match place.answers(&self.options.target, self.commit, system) {
+                Ok(answers) => {
+                    let refused = answers.iter().filter(|answer| !answer.unmet.is_empty());
+                    refusals.extend(refused.map(|answer| Refusal {
+                        system: system.clone(),
+                        at: answer.at.clone(),
+                        said: answer.said(),
+                    }));
+                }
+                Err(why) => eprintln!(
+                    "provable admit: whether a machine of {system} refused this commit is not on this admission's \
+                     record: its answers cannot be read: {why}"
+                ),
+            }
+        }
+        refusals
+    }
+
+    /// Share this machine's own passes that `records` read, where the target names who signs
+    /// them; none when it neither pins keys for shared passes nor names one.
+    fn share(&self, sharing: Option<&Reached>, records: &Shared) -> Option<Result<Sharing, String>> {
+        let (reached, authority) = match (sharing, &self.target.pass_authority) {
+            (None, Some(authority)) => {
+                return Some(Err(format!(
+                    "the target names {authority:?} to sign shared passes (passAuthority) and pins no key for them (passKeys), so no gate would take one"
+                )));
+            }
+            (Some(Err(why)), _) => return Some(Err(why.clone())),
+            (None, None) | (Some(Ok(_)), None) => return None,
+            (Some(Ok(reached)), Some(authority)) => (reached, authority),
+        };
+        let (place, writes) = reached;
+        let share_own = || {
+            let signer = pass_signer(self.options, authority)?;
+            let own = records.own();
+            let writes = match own.is_empty() {
+                true => None,
+                false => writes.clone()?,
+            };
+            let mut sharing = share(self.store, place, writes.as_ref(), &signer, &own)?;
+            // And what this machine saw of them when it ran them again.
+            sharing.rechecks = crate::shared::share_rechecks(self.store, place, writes.as_ref(), &signer, &own)?;
+            Ok(sharing)
+        };
+        Some(share_own())
+    }
+
+    /// A gate that publishes nothing answers for its system, once its passes are shared: the
+    /// gate elsewhere that waits on them learns from it that they are there, or that they are
+    /// not coming and why. Whether the answer was written; none for a gate that publishes.
+    fn answer(
+        &self,
+        sharing: Option<&Reached>,
+        request: Option<&str>,
+        admission: &Admission,
+    ) -> Option<Result<bool, String>> {
+        let (Some(Ok((place, writes))), Some(authority), false) =
+            (sharing, &self.target.pass_authority, self.options.publish)
+        else {
+            return None;
+        };
+        let answer = || {
+            let signer = pass_signer(self.options, authority)?;
+            let (about, named) = about(self.options, self.commit, request)?;
+            let asked_for = |r: &Requirement| named.is_empty() || r.kind == "check" && names(&named, &r.name);
+            let unmet: Vec<crate::shared::Unmet> = admission
+                .requirements
+                .iter()
+                .filter(|r| !r.met && r.system == self.local_system && r.kind != "channel" && asked_for(r))
+                .map(|r| crate::shared::Unmet {
+                    kind: r.kind.into(),
+                    name: r.name.clone(),
+                    // Why there is no pass, and for a check, how its newest run here ended:
+                    // the gate that asked cannot read this machine's records.
+                    why: match (r.kind, failed_here(self.state, &r.name)) {
+                        ("check", Some(failed)) => {
+                            format!("{failed}. The gate there: {}", r.why.clone().unwrap_or_default())
+                        }
+                        _ => r.why.clone().unwrap_or_default(),
+                    },
+                })
+                .collect();
+            crate::shared::answer(
+                place,
+                writes.clone()?.as_ref(),
+                &signer,
+                (&self.options.target, &about, self.local_system),
+                admission.at.clone(),
+                unmet,
+            )
+        };
+        Some(answer())
+    }
 }
 
 /// Say that this machine has taken the request for its system's part of a commit of the
@@ -1492,32 +1672,24 @@ pub fn waiting(nix: &dyn Nix, options: &GateOptions, request: Option<&str>, on: 
 
 /// The commit `options` names, by its id; the flake at it; and the target as it declares it.
 pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String, String, crate::nix::Target), String> {
-    let resolved = nix.resolve(&options.flake)?;
-    let commit = options
-        .commit
-        .clone()
-        .or(resolved.head.clone())
-        .ok_or_else(|| format!("{} has no commit", options.flake.display()))?;
-    let subject = nix.subject(&options.flake, &crate::subject::Of::Rev(commit.clone()))?;
-    let commit = subject.map_or(commit, |subject| subject.commit);
-    let at = at_commit(&resolved.reference, &commit);
-    let target = nix.targets(&at)?.remove(&options.target);
-    let target = target.ok_or_else(|| format!("no target named {:?} at {commit}", options.target))?;
+    let (commit, _, at) = asked_of(nix, options)?;
+    let target = declared_at(nix, options, &commit, &at)?;
     Ok((commit, at, target))
 }
 
 /// Where `target`'s passes are shared, as this machine has it, and how it writes there.
-pub(crate) fn place_of(
-    nix: &dyn Nix,
+pub(crate) fn place_of(nix: &dyn Nix, options: &GateOptions, at: &str, target: &crate::nix::Target) -> Reached {
+    let builds = nix.builds(at, &nix.system()?).ok();
+    place_in(options, builds.and_then(|builds| builds.binary_cache), target)
+}
+
+/// The same, where the binary cache the flake declares is known.
+fn place_in(
     options: &GateOptions,
-    at: &str,
+    declared: Option<crate::nix::DeclaredCache>,
     target: &crate::nix::Target,
-) -> Result<(Place, Result<Option<provable_trust::Acquired>, String>), String> {
-    let declared = nix
-        .builds(at, &nix.system()?)
-        .ok()
-        .and_then(|builds| builds.binary_cache);
-    let applied = options.cache.apply(declared, nix)?;
+) -> Reached {
+    let applied = options.cache.apply(declared)?;
     let place = Place {
         objects: crate::objects::Objects::of(&applied.cache.url)?,
         url: applied.cache.url.clone(),

@@ -121,7 +121,7 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         Some(snapshot) if !snapshot.is_commit() => (None, Some(snapshot.said())),
         _ => (revision, dirty_revision),
     };
-    let applied = options.cache.apply(binary_cache, nix)?;
+    let applied = options.cache.apply(binary_cache)?;
     let mut cache = applied.cache;
     // The key that signs what is pushed is the flake's signing authority, as this machine has
     // it (sealed, kept by a vault, or in a file): had for this run and gone with it. A key is

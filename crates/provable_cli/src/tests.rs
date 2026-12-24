@@ -4652,7 +4652,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         url: Some("file:///mine".into()),
         ..Default::default()
     }
-    .apply(shared, &nix)
+    .apply(shared)
     .unwrap();
     assert!(folder.cache.reads.is_none() && matches!(folder.cache.writes, Ok(None)));
     let building = |routes: &[&String]| {
@@ -5205,7 +5205,6 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     use crate::build::{BuildOptions, build};
     use crate::gate::{GateOptions, gate};
     use crate::nix::{CacheOverride, DeclaredCache};
-    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
     let declared = DeclaredCache {
         url: Some("file:///declared".into()),
         public_keys: vec!["declared-1:k".into()],
@@ -5220,7 +5219,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         public_keys: keys.iter().map(|k| k.to_string()).collect(),
         routes: Default::default(),
     };
-    let own = given(None, &[]).apply(Some(declared.clone()), &nix).unwrap().cache;
+    let own = given(None, &[]).apply(Some(declared.clone())).unwrap().cache;
     assert_eq!(
         (own.url.as_str(), own.public_keys.clone()),
         ("file:///declared", vec!["declared-1:k".to_owned()])
@@ -5229,7 +5228,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     // machine then names its cache, and without one the run says so.
     let signers: DeclaredCache = serde_json::from_str(r#"{ "publicKeys": ["declared-1:k"] }"#).unwrap();
     let named = given(Some("file:///mine"), &[])
-        .apply(Some(signers.clone()), &nix)
+        .apply(Some(signers.clone()))
         .unwrap()
         .cache;
     assert_eq!(
@@ -5238,12 +5237,12 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     );
     assert!(
         given(None, &[])
-            .apply(Some(signers), &nix)
+            .apply(Some(signers))
             .unwrap_err()
             .contains("--binary-cache")
     );
     let mine = given(Some("file:///mine"), &[])
-        .apply(Some(declared.clone()), &nix)
+        .apply(Some(declared.clone()))
         .unwrap()
         .cache;
     assert_eq!(
@@ -5251,22 +5250,17 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         ("file:///mine", vec!["declared-1:k".to_owned()])
     );
     let keyed = given(Some("file:///mine"), &["mine-1:k"])
-        .apply(Some(declared), &nix)
+        .apply(Some(declared))
         .unwrap()
         .cache;
     assert_eq!(keyed.public_keys, ["mine-1:k"]);
     assert!(
         given(Some("file:///mine"), &[])
-            .apply(None, &nix)
+            .apply(None)
             .unwrap_err()
             .contains("--public-key")
     );
-    assert!(
-        given(None, &[])
-            .apply(None, &nix)
-            .unwrap_err()
-            .contains("--binary-cache")
-    );
+    assert!(given(None, &[]).apply(None).unwrap_err().contains("--binary-cache"));
 
     // A cache URL may carry a signing key, as Nix store URLs do: provable finds it there to
     // refuse it, since a key that signs is had by name.
@@ -5285,7 +5279,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         Some(&format!("file:///mine?secret-key={}", secret.display())),
         &["one-1:public"],
     )
-    .apply(None, &nix)
+    .apply(None)
     .unwrap_err();
     assert!(
         carried.contains("names a secret key") && carried.contains("--authority NAME=FILE"),
