@@ -21800,7 +21800,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let unit = acts(store.path(), "unit", &["say running", "sleep 1"]);
+    // The step runs until the observer has written what it saw of it.
+    let watched = store.path().join("watched");
+    let watched = watched.to_str().unwrap();
+    let unit = acts(store.path(), "unit", &["say running", &format!("await {watched}")]);
     let later = acts(store.path(), "later", &["say after"]);
     let specs = || vec![spec("later", &later, &src), spec("unit", &unit, &src)];
     let options = |state: &Path| Options {
@@ -21843,7 +21846,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             // And one of the step's own inputs asked about, in the folder its command works
             // in ($6 is the run's scratch folder): what it read of its inputs.
             r#"append $4 {"kind":"look","at_ms":$NOW_MS,"pid":4242,"path":"$6/unit/inputs/a.txt"}"#,
-            "sleep 1.6",
+            &format!("append {watched} yes"),
+            // The run asks for a count as each step ends, and this is the second to.
+            "await-input 2 count",
+            "sleep 0.01",
             // Nothing more happens in the tree it follows: it says how far it has written.
             r#"append $4 {"kind":"mark","at_ms":$NOW_MS}"#,
             // And what the tree used up to now: 3 of its 4 s were the step's, and 1 this

@@ -48,7 +48,7 @@
 //! | `signal PID` | Asks that process to end. |
 //! | `sleep SECONDS` | Waits. |
 //! | `await FILE` | Waits until there is such a file or folder, for two minutes at most: what a test does meanwhile may be slow on a busy machine. |
-//! | `await-input` | Waits until its standard input ends. |
+//! | `await-input [COUNT TEXT]` | Waits until its standard input ends, or until that many lines of it have held the text. |
 //! | `event KIND [NAME=TEXT \| NAME:=JSON] ...` | Sends an event of that kind on the channel it was given, as a check's command does; holds when it was sent. |
 //! | `leave SECONDS` | Starts this program again to wait that long, does not wait for it, and says `pid N`. |
 
@@ -256,7 +256,17 @@ impl Told {
                 }
             }
             Some("await-input") => {
-                std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map_err(|error| error.to_string())?;
+                let mut left = match words.get(1) {
+                    None => usize::MAX,
+                    Some(count) => count.parse().map_err(|_| format!("{count:?} is not a number"))?,
+                };
+                let mut lines = std::io::stdin().lines();
+                while left > 0
+                    && let Some(line) = lines.next()
+                {
+                    let line = line.map_err(|error| error.to_string())?;
+                    left -= usize::from(line.contains(&word(2)));
+                }
             }
             Some("event") => {
                 let event = provable_events::from_words(&word(1), words.get(2..).unwrap_or_default())?;
