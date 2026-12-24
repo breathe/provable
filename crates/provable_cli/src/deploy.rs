@@ -1728,10 +1728,7 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
                         &crate::channel::Publication {
                             remote: wanted.verified_remote.as_deref(),
                             key: held.key.as_deref(),
-                            hardware: held
-                                .hardware
-                                .as_ref()
-                                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+                            hardware: held.hardware.as_ref(),
                             ..Default::default()
                         },
                     )

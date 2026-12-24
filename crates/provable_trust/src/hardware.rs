@@ -12,9 +12,53 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// A machine's helper program.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Helper {
     pub program: PathBuf,
+}
+
+/// A key this machine's hardware holds: the helper that asks it, and the file of its handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub helper: Helper,
+    pub handle: PathBuf,
+}
+
+impl Key {
+    /// Its public key line: the algorithm, and the key in base64.
+    pub fn public(&self) -> Result<String, String> {
+        self.helper.public(&self.handle)
+    }
+
+    /// Its public key in base64, when it is a key of `algorithm`.
+    pub fn public_of(&self, algorithm: &str) -> Result<String, String> {
+        let line = self.public()?;
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some(own), Some(public)) if own == algorithm => Ok(public.to_owned()),
+            (own, _) => Err(format!(
+                "the key {} is {:?}, and only an {algorithm} key signs this (provable authority make-key --algorithm {algorithm})",
+                self.handle.display(),
+                own.unwrap_or_default()
+            )),
+        }
+    }
+
+    /// Its signature of `bytes` ([`Helper::sign_bytes`]).
+    pub fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.helper.sign_bytes(&self.handle, bytes)
+    }
+
+    /// As [`Key::sign`], saying `reason` to its holder when it asks for their presence.
+    pub fn sign_saying(&self, bytes: &[u8], reason: &str) -> Result<Vec<u8>, String> {
+        self.helper.sign_bytes_saying(&self.handle, bytes, reason)
+    }
+
+    /// Whether it asks for its holder's presence at each signature.
+    pub fn asks_presence(&self) -> bool {
+        asks_presence(&self.handle)
+    }
 }
 
 impl Helper {
@@ -73,18 +117,14 @@ impl Helper {
     }
 
     fn make(&self, words: &[&str]) -> Result<(String, String), String> {
-        let algorithm = words.join(" ");
-        let mut arguments: Vec<&std::ffi::OsStr> = vec!["make-key".as_ref()];
-        arguments.extend(words.iter().map(|word| std::ffi::OsStr::new(*word)));
+        let words = [&["make-key"], words].concat();
+        let arguments: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
         let made = self.run(&arguments, b"")?;
-        let made: serde_json::Value = serde_json::from_slice(&made)
-            .map_err(|e| format!("{} make-key {algorithm}: {e}", self.program.display()))?;
+        let said = || format!("{} {}", self.program.display(), words.join(" "));
+        let made: serde_json::Value = serde_json::from_slice(&made).map_err(|e| format!("{}: {e}", said()))?;
         match (made["handle"].as_str(), made["public"].as_str()) {
             (Some(handle), Some(public)) => Ok((handle.to_owned(), public.to_owned())),
-            _ => Err(format!(
-                "{} make-key {algorithm} gave no handle and public key",
-                self.program.display()
-            )),
+            _ => Err(format!("{} gave no handle and public key", said())),
         }
     }
 
@@ -113,16 +153,7 @@ impl Helper {
     /// A new key the hardware holds: its handle, to keep in a file, and its SSH public key
     /// line.
     pub fn make_key(&self) -> Result<(String, String), String> {
-        let made = self.run(&["make-key".as_ref()], b"")?;
-        let made: serde_json::Value =
-            serde_json::from_slice(&made).map_err(|e| format!("{} make-key: {e}", self.program.display()))?;
-        match (made["handle"].as_str(), made["public"].as_str()) {
-            (Some(handle), Some(public)) => Ok((handle.to_owned(), public.to_owned())),
-            _ => Err(format!(
-                "{} make-key gave no handle and public key",
-                self.program.display()
-            )),
-        }
+        self.make(&[])
     }
 
     /// An SSH signature of `message` in `namespace` by the key `handle` names, armored, as

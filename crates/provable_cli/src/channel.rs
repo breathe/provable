@@ -20,6 +20,8 @@ use crate::project::{self, OfProject};
 use crate::roots::{Released, mark_used};
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
 use provable_records::{Schema, digest, hash};
+use provable_trust::algorithms::COSIGN;
+use provable_trust::hardware::{Key, base64};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -778,15 +780,14 @@ pub struct Publication<'a> {
     pub remote: Option<&'a str>,
     /// The SSH secret key that signs the channel's commit.
     pub key: Option<&'a Path>,
-    /// Or a key the machine's hardware holds: its helper program and the key's handle.
-    pub hardware: Option<(&'a Path, &'a Path)>,
+    /// Or a key the machine's hardware holds.
+    pub hardware: Option<&'a Key>,
     /// The public keys the target says its channel is signed by: with any, the commit is
     /// signed by one of them or not published. A co-signing key among them (`mldsa65 …`)
     /// asks for the second signature too.
     pub keys: &'a [String],
-    /// The key that co-signs the channel, which the machine's hardware holds: its helper
-    /// program and the key's handle.
-    pub cosign: Option<(&'a Path, &'a Path)>,
+    /// The key that co-signs the channel, which the machine's hardware holds.
+    pub cosign: Option<&'a Key>,
     /// The branch the commit lands on, when one is named: the channel moves with it, or
     /// not at all (docs/design.md, The gate).
     pub onto: Option<&'a crate::nix::Land>,
@@ -924,7 +925,7 @@ impl Schema for Cosignature {
 
 /// Whether a pinned key is one that co-signs.
 fn cosigns(key: &str) -> bool {
-    key.split_whitespace().next() == Some(provable_trust::algorithms::COSIGN)
+    key.split_whitespace().next() == Some(COSIGN)
 }
 
 /// What a channel's co-signature is over: the target, the count of moves, and the SHA-256
@@ -946,35 +947,30 @@ pub fn cosignature(flake: &Path, at: &str) -> Option<Cosignature> {
 }
 
 /// What signs a channel's commit.
-enum Signer {
+enum Signer<'a> {
     /// An SSH secret key in a file.
     Key(PathBuf),
-    /// A key the machine's hardware holds: its helper and the key's handle.
-    Hardware(provable_trust::hardware::Helper, PathBuf),
+    /// A key the machine's hardware holds.
+    Hardware(&'a Key),
 }
 
-impl Signer {
+impl Signer<'_> {
     fn named(&self) -> String {
         match self {
             Signer::Key(key) => key.display().to_string(),
-            Signer::Hardware(_, handle) => format!("the hardware key {}", handle.display()),
+            Signer::Hardware(key) => format!("the hardware key {}", key.handle.display()),
         }
     }
 }
 
-/// The commit `unsigned` of `repository`, signed by the hardware key `handle` names: the
-/// same commit with the SSH signature Git expects over it, as a new object. Git signs by
-/// handing a key file to `ssh-keygen`; a key that cannot be read is asked for the signature
-/// here and the signed commit written as Git writes one.
-pub fn sign_commit(
-    repository: &Path,
-    unsigned: &str,
-    helper: &provable_trust::hardware::Helper,
-    handle: &Path,
-) -> Result<String, String> {
+/// The commit `unsigned` of `repository`, signed by the hardware key `key`: the same commit
+/// with the SSH signature Git expects over it, as a new object. Git signs by handing a key
+/// file to `ssh-keygen`; a key that cannot be read is asked for the signature here and the
+/// signed commit written as Git writes one.
+pub fn sign_commit(repository: &Path, unsigned: &str, key: &Key) -> Result<String, String> {
     // What the signature is over: the commit exactly as it is without one.
     let payload = crate::git::bytes(repository, &[], &["cat-file", "commit", unsigned])?;
-    let signature = helper.ssh_signature(handle, "git", &payload)?;
+    let signature = key.helper.ssh_signature(&key.handle, "git", &payload)?;
     let Some(headers) = payload.windows(2).position(|pair| pair == b"\n\n") else {
         return Err(format!(
             "the commit {unsigned} has no message to put a signature before"
@@ -1090,8 +1086,8 @@ fn move_ref(repository: &Path, reference: &str, at: &str, from: Option<&str>) ->
 /// sealed one, unsealed for as long as this value is), or a key its hardware holds.
 pub struct Held {
     pub key: Option<PathBuf>,
-    /// The helper program and the key's handle.
-    pub hardware: Option<(PathBuf, PathBuf)>,
+    /// The key, when the hardware holds it.
+    pub hardware: Option<Key>,
     _opened: Option<provable_trust::Acquired>,
 }
 
@@ -1099,38 +1095,20 @@ impl Held {
     /// How `routes` have `authority`, which signs `what` (for what a refusal says).
     pub fn of(routes: &provable_trust::Routes, authority: &str, what: &str) -> Result<Held, String> {
         use provable_trust::Form;
-        let had = routes
-            .check(authority)
-            .map_err(|refusal| format!("{what}: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"))?;
-        let hardware = match &routes.helper {
-            Some(helper) if had.form == Form::Hardware => Some((helper.clone(), had.source.clone())),
-            _ => None,
-        };
-        // A sealed key is unsealed for this one use, into a private file that is gone when it
-        // is: a key no hardware can hold (an algorithm it has not) is kept this way, and
-        // signs as a key file does.
-        let opened = match had.form {
-            Form::Sealed | Form::Vault => Some(
-                routes
-                    .acquire(authority)
-                    .map_err(|refusal| format!("{what}: {refusal}"))?,
-            ),
-            _ => None,
-        };
-        let key = match had.form {
-            Form::File => Some(had.source.clone()),
-            _ => opened.as_ref().map(|opened| opened.file.clone()),
-        };
-        if hardware.is_none() && key.is_none() {
-            return Err(format!(
-                "{what} {authority:?} is {:?} on this machine, which cannot sign{}",
-                had.form,
-                if had.form == Form::Hardware {
-                    ": the routes name no helper"
-                } else {
-                    ""
-                }
-            ));
+        let refused = |refusal| format!("{what}: {refusal}");
+        let had = routes.check(authority).map_err(refused)?;
+        let (mut key, mut hardware, mut opened) = (None, None, None);
+        match had.form {
+            Form::File => key = Some(had.source),
+            // A sealed key is unsealed for this one use, into a private file that is gone when
+            // it is: a key no hardware can hold (an algorithm it has not) is kept this way, and
+            // signs as a key file does.
+            Form::Sealed | Form::Vault => {
+                let acquired = routes.acquire(authority).map_err(refused)?;
+                key = Some(acquired.file.clone());
+                opened = Some(acquired);
+            }
+            Form::Hardware => hardware = Some(routes.key(authority).map_err(refused)?),
         }
         Ok(Held {
             key,
@@ -1142,7 +1120,7 @@ impl Held {
 
 /// What signs `reference` with what `to` gives, and its public key; none when no key was
 /// given and the target pins none. A key the target does not pin does not sign.
-fn signer_for(to: &Publication, reference: &str) -> Result<Option<(Signer, String)>, String> {
+fn signer_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<(Signer<'a>, String)>, String> {
     // The keys the commit itself may be signed by: every pinned key but the co-signing ones.
     let ssh_keys: Vec<&String> = to.keys.iter().filter(|key| !cosigns(key)).collect();
     let signer = match (to.key, to.hardware) {
@@ -1157,12 +1135,9 @@ fn signer_for(to: &Publication, reference: &str) -> Result<Option<(Signer, Strin
             let public = public_of(&key)?;
             Some((Signer::Key(key), public))
         }
-        (None, Some((helper, handle))) => {
-            let helper = provable_trust::hardware::Helper {
-                program: helper.to_path_buf(),
-            };
-            let public = bare(&helper.public(handle)?);
-            Some((Signer::Hardware(helper, handle.to_path_buf()), public))
+        (None, Some(key)) => {
+            let public = bare(&key.public()?);
+            Some((Signer::Hardware(key), public))
         }
     };
     if let Some((signer, public)) = &signer
@@ -1202,44 +1177,46 @@ fn commit_signed(
         commit.extend(["-p", parent]);
     }
     let mut at = git(flake, &commit, None)?;
-    if let Some((Signer::Hardware(helper, handle), _)) = signing {
-        at = sign_commit(flake, &at, helper, handle)?;
+    if let Some((Signer::Hardware(key), _)) = signing {
+        at = sign_commit(flake, &at, key)?;
     }
     Ok(at)
 }
 
-/// The ref that names the commit a target's gate is waiting on builds for.
-/// The co-signer of what is written to `reference`: a hardware key of the kind the target
-/// pins, its handle and its public key line; none when the target pins no co-signing key,
-/// and a refusal when it pins one and none was given, or one it does not pin.
-#[allow(clippy::type_complexity)]
-fn cosigner_for(
-    to: &Publication,
-    reference: &str,
-) -> Result<Option<(provable_trust::hardware::Helper, PathBuf, String)>, String> {
+/// A key that co-signs, and its public key in base64.
+struct Cosigner<'a> {
+    key: &'a Key,
+    public: String,
+}
+
+impl Cosigner<'_> {
+    /// Its signature of `message`, said with how many `moves` a channel has made.
+    fn sign(&self, message: &[u8], moves: u64) -> Result<Cosignature, String> {
+        Ok(Cosignature {
+            algorithm: COSIGN.into(),
+            public: self.public.clone(),
+            moves,
+            signature: base64(&self.key.sign(message)?),
+        })
+    }
+}
+
+/// The co-signer of what is written to `reference`: none when the target pins no co-signing
+/// key, and a refusal when it pins one and none was given, or one it does not pin.
+fn cosigner_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<Cosigner<'a>>, String> {
     match to.cosign {
-        Some((helper, handle)) => {
-            let helper = provable_trust::hardware::Helper {
-                program: helper.to_path_buf(),
-            };
-            let public = bare(&helper.public(handle)?);
-            if !cosigns(&public) {
+        Some(key) => {
+            let public = key.public_of(COSIGN)?;
+            let line = format!("{COSIGN} {public}");
+            if !to.keys.iter().any(|listed| bare(listed) == line) {
                 return Err(format!(
-                    "the co-signer's key ({}) is not an {} key, so it does not co-sign {reference}",
-                    public.split_whitespace().next().unwrap_or_default(),
-                    provable_trust::algorithms::COSIGN
+                    "the co-signer's key ({line}) is not one of the target's channelKeys, so it does not co-sign {reference}"
                 ));
             }
-            if !to.keys.iter().any(|listed| bare(listed) == public) {
-                return Err(format!(
-                    "the co-signer's key ({public}) is not one of the target's channelKeys, so it does not co-sign {reference}"
-                ));
-            }
-            Ok(Some((helper, handle.to_path_buf(), public)))
+            Ok(Some(Cosigner { key, public }))
         }
         None if to.keys.iter().any(|key| cosigns(key)) => Err(format!(
-            "{reference} is co-signed (a {} key in the target's channelKeys) and the target names no channelCosigner that this machine has",
-            provable_trust::algorithms::COSIGN
+            "{reference} is co-signed (a {COSIGN} key in the target's channelKeys) and the target names no channelCosigner that this machine has"
         )),
         None => Ok(None),
     }
@@ -1586,16 +1563,9 @@ pub fn ask(
     .map_err(|e| e.to_string())?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
     let mut listed = format!("100644 blob {}\trequest.json\n", blob(&record)?);
-    if let Some((helper, handle, public)) = &cosigner {
-        let signature = helper.sign_bytes(handle, &request_cosigned(target, &record))?;
-        let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));
-        let held = Cosignature {
-            algorithm: algorithm.to_owned(),
-            public: key.to_owned(),
-            // A request is no move of the channel.
-            moves: 0,
-            signature: provable_trust::hardware::base64(&signature),
-        };
+    if let Some(cosigner) = &cosigner {
+        // A request is no move of the channel.
+        let held = cosigner.sign(&request_cosigned(target, &record), 0)?;
         let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
         listed.push_str(&format!("100644 blob {}\twanted.sig\n", blob(&json)?));
     }
@@ -1653,8 +1623,8 @@ pub fn publish(
     let signing = signer_for(to, &reference)?;
     let cosigner = cosigner_for(to, &reference)?;
     let cosigned_by = |at: &str| match &cosigner {
-        Some((_, _, public)) => {
-            cosignature(flake, at).is_some_and(|held| format!("{} {}", held.algorithm, held.public) == *public)
+        Some(cosigner) => {
+            cosignature(flake, at).is_some_and(|held| held.algorithm == COSIGN && held.public == cosigner.public)
         }
         None => true,
     };
@@ -1718,7 +1688,7 @@ pub fn publish(
         blob(&record)?,
         blob(FLAKE.as_bytes())?
     );
-    if let Some((helper, handle, public)) = &cosigner {
+    if let Some(cosigner) = &cosigner {
         // One more than the channel's last move said, or than its commits number when it
         // was not co-signed before.
         let moves = match &before {
@@ -1734,14 +1704,7 @@ pub fn publish(
                 }
             },
         };
-        let signature = helper.sign_bytes(handle, &cosigned(&channel.target, moves, &record, FLAKE.as_bytes()))?;
-        let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));
-        let held = Cosignature {
-            algorithm: algorithm.to_owned(),
-            public: key.to_owned(),
-            moves,
-            signature: provable_trust::hardware::base64(&signature),
-        };
+        let held = cosigner.sign(&cosigned(&channel.target, moves, &record, FLAKE.as_bytes()), moves)?;
         let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
         tree = format!("100644 blob {}\tchannel.sig\n{tree}", blob(&json)?);
     }
@@ -1774,7 +1737,7 @@ pub fn publish(
         released,
         pushed: remote.map(str::to_owned),
         signed: signing.map(|(_, public)| public),
-        cosigned: cosigner.map(|(_, _, public)| public),
+        cosigned: cosigner.map(|cosigner| format!("{COSIGN} {}", cosigner.public)),
         source: channel.source.as_ref().map(|source| source.url.clone()),
     })
 }
@@ -2323,5 +2286,5 @@ pub fn signer_of(repository: &Path, commit: &str) -> Option<String> {
     };
     let key = string(rest)?;
     let kind = String::from_utf8(string(&key)?).ok()?;
-    Some(format!("{kind} {}", provable_trust::hardware::base64(&key)))
+    Some(format!("{kind} {}", base64(&key)))
 }

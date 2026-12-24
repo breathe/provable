@@ -16,7 +16,7 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::order::order;
 use crate::publish::{ToPublish, publish};
-use crate::shared::{Place, Runs, Shared, Sharing, Signer, share};
+use crate::shared::{Place, Runs, Shared, Sharing, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
@@ -25,6 +25,7 @@ use provable_judgement::{
 use provable_records::{Name, files};
 use provable_steps::{State, runs, timestamp};
 use provable_trust::algorithms::{Surface, migration};
+use provable_trust::hardware::Key;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1703,7 +1704,7 @@ fn says(
     nix: &dyn Nix,
     options: &GateOptions,
     request: Option<&str>,
-    say: impl FnOnce(&Place, Option<&provable_trust::Acquired>, &Signer, (&str, &str, &str), String) -> Result<bool, String>,
+    say: impl FnOnce(&Place, Option<&provable_trust::Acquired>, &Key, (&str, &str, &str), String) -> Result<bool, String>,
 ) -> Result<bool, String> {
     let (commit, at, target) = target_at(nix, options)?;
     let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
@@ -1727,7 +1728,7 @@ fn says(
 pub(crate) struct Signers {
     /// The channel's authority; a sealed key stays unsealed for as long as this is.
     held: Option<crate::channel::Held>,
-    cosign: Option<(PathBuf, PathBuf)>,
+    cosign: Option<Key>,
 }
 
 impl Signers {
@@ -1736,16 +1737,9 @@ impl Signers {
             project: target.project.as_deref(),
             remote: target.channel_remote.as_deref(),
             key: self.held.as_ref().and_then(|held| held.key.as_deref()),
-            hardware: self
-                .held
-                .as_ref()
-                .and_then(|held| held.hardware.as_ref())
-                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+            hardware: self.held.as_ref().and_then(|held| held.hardware.as_ref()),
             keys: &target.channel_keys,
-            cosign: self
-                .cosign
-                .as_ref()
-                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+            cosign: self.cosign.as_ref(),
             onto: None,
             turn: None,
         }
@@ -1753,56 +1747,29 @@ impl Signers {
 }
 
 pub(crate) fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
-    use provable_trust::Form;
     let routes = &options.cache.routes;
     let held = match &target.channel_authority {
         Some(authority) => Some(crate::channel::Held::of(routes, authority, "the channel's authority")?),
         None => None,
     };
     // The co-signer the target names, as this machine has it: a key its hardware holds.
-    let cosign = match &target.channel_cosigner {
-        None => None,
-        Some(name) => match (routes.check(name), &routes.helper) {
-            (Ok(had), Some(helper)) if had.form == Form::Hardware => Some((helper.clone(), had.source)),
-            (Ok(had), _) => {
-                return Err(format!(
-                    "the channel's co-signer {name:?} is {:?} on this machine: only a key the hardware holds co-signs, through the routes' helper",
-                    had.form
-                ));
-            }
-            (Err(refusal), _) => {
-                return Err(format!(
-                    "the channel's co-signer: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
-                ));
-            }
-        },
-    };
+    let cosigner = target.channel_cosigner.as_ref().map(|name| routes.key(name));
+    let cosign = cosigner
+        .transpose()
+        .map_err(|refusal| format!("the channel's co-signer: {refusal}"))?;
     Ok(Signers { held, cosign })
 }
 
 /// The key this machine signs shared passes with: the authority the target names, as a key
 /// its hardware holds.
-fn pass_signer(options: &GateOptions, authority: &str) -> Result<Signer, String> {
-    use provable_trust::Form;
-    let routes = &options.cache.routes;
-    match (routes.check(authority), &routes.helper) {
-        (Ok(had), Some(helper)) if had.form == Form::Hardware => Ok(Signer {
-            helper: provable_trust::hardware::Helper {
-                program: helper.clone(),
-            },
-            handle: had.source,
-        }),
-        (Ok(had), _) => Err(format!(
-            "the authority that signs shared passes, {authority:?}, is {:?} on this machine: only a key the hardware holds signs one, through the routes' helper",
-            had.form
-        )),
+fn pass_signer(options: &GateOptions, authority: &str) -> Result<Key, String> {
+    options.cache.routes.key(authority).map_err(|refusal| match refusal {
         // Another machine may be the one meant to share: this one is then as it should be.
-        (Err(refusal @ provable_trust::Refusal::NoRoute { .. }), _) => Err(format!(
-            "{refusal}, which signs them. That is as it should be where only another machine shares passes; if this \
-             one is to, name its routes with PROVABLE_AUTHORITIES"
-        )),
-        (Err(refusal), _) => Err(format!("the authority that signs shared passes: {refusal}")),
-    }
+        provable_trust::Refusal::NoRoute { .. } => {
+            format!("the authority that signs shared passes: {refusal}, unless only another machine is to share them")
+        }
+        _ => format!("the authority that signs shared passes: {refusal}"),
+    })
 }
 
 /// Say how a take ended where the repository's channel is published: on its taken ref for

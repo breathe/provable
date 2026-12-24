@@ -33,7 +33,7 @@ pub struct Routes {
     routes: BTreeMap<String, Route>,
     /// The program that speaks to this machine's hardware key store, for the forms that
     /// need one.
-    pub helper: Option<PathBuf>,
+    pub helper: Option<hardware::Helper>,
 }
 
 /// One authority as a machine has it.
@@ -73,7 +73,7 @@ pub enum Form {
 struct Written {
     schema: String,
     #[serde(default)]
-    helper: Option<PathBuf>,
+    helper: Option<hardware::Helper>,
     authorities: BTreeMap<String, Route>,
 }
 
@@ -145,6 +145,9 @@ pub enum Refusal {
     Chain { authority: String, why: String },
     /// The route's form is not one this provable can use yet.
     NotBuilt { authority: String, form: Form },
+    /// What was asked for is a key the hardware holds, and this is not one, or the routes
+    /// name no helper to ask it with.
+    NotHeld { authority: String, form: Form },
 }
 
 impl fmt::Display for Refusal {
@@ -152,7 +155,7 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::NoRoute { authority, known } => write!(
                 f,
-                "this machine has no route for the authority {authority:?} (it has {known:?})"
+                "this machine has no route for the authority {authority:?} (it has {known:?}); name the machine's routes with PROVABLE_AUTHORITIES"
             ),
             Refusal::Unreadable { authority, file, error } => write!(
                 f,
@@ -170,6 +173,10 @@ impl fmt::Display for Refusal {
             Refusal::NotBuilt { authority, form } => write!(
                 f,
                 "the authority {authority:?} is {form:?} on this machine, a form this provable cannot use yet"
+            ),
+            Refusal::NotHeld { authority, form } => write!(
+                f,
+                "the authority {authority:?} is {form:?} on this machine: only a key the hardware holds signs this, through the helper the routes name"
             ),
         }
     }
@@ -336,9 +343,6 @@ impl Routes {
                 "it is sealed, and the routes name no helper for this machine's hardware".into(),
             ));
         };
-        let helper = hardware::Helper {
-            program: helper.clone(),
-        };
         let secret = helper.open(sealed).map_err(refused)?;
         Self::private(&secret).map_err(refused)
     }
@@ -363,15 +367,12 @@ impl Routes {
                 "it is had by a hardware key, and the routes name no helper for this machine's hardware".into(),
             ));
         };
-        let helper = hardware::Helper {
-            program: helper.clone(),
-        };
         let kept = vault::Kept::read(&route.source).map_err(|error| Refusal::Unreadable {
             authority: authority.to_owned(),
             file: route.source.clone(),
             error,
         })?;
-        let secret = vault::secret(&helper, &parent.source, &kept).map_err(&refused)?;
+        let secret = vault::secret(helper, &parent.source, &kept).map_err(&refused)?;
         Self::private(&secret).map_err(refused)
     }
 
@@ -458,29 +459,25 @@ impl Routes {
         })
     }
 
+    /// The key of `authority`, which this machine's hardware holds.
+    pub fn key(&self, authority: &str) -> Result<hardware::Key, Refusal> {
+        let had = self.check(authority)?;
+        match &self.helper {
+            Some(helper) if had.form == Form::Hardware => Ok(hardware::Key {
+                helper: helper.clone(),
+                handle: had.source,
+            }),
+            _ => Err(Refusal::NotHeld {
+                authority: authority.to_owned(),
+                form: had.form,
+            }),
+        }
+    }
+
     /// The SSH public key line of a hardware route's key, as the machine's helper gives it
     /// from the handle: to show, and to pin where signatures by it are required.
     pub fn public_key(&self, authority: &str) -> Result<String, String> {
-        let had = self.check(authority).map_err(|refusal| refusal.to_string())?;
-        if had.form != Form::Hardware {
-            return Err(format!(
-                "the authority {authority:?} is {:?} on this machine: only a hardware key has a public key to show",
-                had.form
-            ));
-        }
-        let Some(helper) = &self.helper else {
-            return Err("the routes name no helper for this machine's hardware keys".into());
-        };
-        let output = Command::new(helper)
-            .arg("public")
-            .arg(&had.source)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", helper.display()))?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        self.key(authority).map_err(|refusal| refusal.to_string())?.public()
     }
 }
 

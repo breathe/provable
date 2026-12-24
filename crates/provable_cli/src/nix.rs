@@ -310,7 +310,7 @@ pub fn split_cache_url(url: &str) -> (String, Option<PathBuf>) {
 fn said(refusal: provable_trust::Refusal) -> String {
     match &refusal {
         provable_trust::Refusal::NoRoute { authority, .. } => {
-            format!("{refusal}; name its key file: --authority {authority}=FILE or PROVABLE_AUTHORITIES")
+            format!("{refusal}, or its key file with --authority {authority}=FILE")
         }
         _ => refusal.to_string(),
     }

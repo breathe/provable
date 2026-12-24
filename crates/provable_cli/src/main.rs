@@ -85,13 +85,12 @@ fn authority(
     out: &std::path::Path,
 ) -> Result<(), String> {
     use std::io::Read;
-    let program = match helper {
-        Some(program) => program,
+    let helper = match helper {
+        Some(program) => provable_trust::hardware::Helper { program },
         None => machine_routes(None)?
             .helper
             .ok_or("no helper: give --helper PROGRAM, or name in PROVABLE_AUTHORITIES a routes file that has one")?,
     };
-    let helper = provable_trust::hardware::Helper { program };
     let out = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let form = if make_key {
         let (handle, public) = match (algorithm, presence) {

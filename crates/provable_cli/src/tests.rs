@@ -11868,7 +11868,8 @@ fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
     use crate::channel::{Channel, Offer, Publication, Published, System, requested, want};
-    use crate::shared::{Place, Signer, answer, working};
+    use crate::shared::{Place, answer, working};
+    use provable_trust::hardware::{Helper, Key};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
@@ -11968,8 +11969,8 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
         serde_json::from_str(&run_in(keys.path(), helper.to_str().unwrap(), &["make-key", "mldsa65"])).unwrap();
     let handle = keys.path().join("machine.handle");
     fs::write(&handle, made["handle"].as_str().unwrap()).unwrap();
-    let signer = Signer {
-        helper: provable_trust::hardware::Helper { program: helper },
+    let signer = Key {
+        helper: Helper { program: helper },
         handle,
     };
     let shared = tempfile::tempdir().unwrap();
@@ -12424,14 +12425,13 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     let ids = commits(repo.path(), &["one", "two"]);
     let (key, public) = ssh_key(keys.path(), "channel");
     let (other, other_public) = ssh_key(keys.path(), "other");
-    let helper = post_quantum_helper(keys.path());
-    let (handle, cosigner) = provable_trust::hardware::Helper {
-        program: helper.clone(),
-    }
-    .make_key_of("mldsa65")
-    .unwrap();
+    let helper = provable_trust::hardware::Helper {
+        program: post_quantum_helper(keys.path()),
+    };
+    let (handle, cosigner) = helper.make_key_of("mldsa65").unwrap();
     let kept = keys.path().join("cosigner.handle");
     fs::write(&kept, handle).unwrap();
+    let held = provable_trust::hardware::Key { helper, handle: kept };
     let both = [public.clone(), cosigner.clone()];
     let classical = [public.clone()];
     let remote = remote.to_str().unwrap();
@@ -12446,7 +12446,7 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
                 remote: Some(remote),
                 key: Some(with),
                 keys,
-                cosign: cosign.then_some((helper.as_path(), kept.as_path())),
+                cosign: cosign.then_some(&held),
                 ..Default::default()
             },
         )
@@ -13583,9 +13583,14 @@ fn a_hardware_key_signs_a_commit_git_verifies() {
     )
     .unwrap();
     fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let helper = provable_trust::hardware::Helper { program: helper };
+    let held_as = |name: &str| provable_trust::hardware::Key {
+        helper: provable_trust::hardware::Helper {
+            program: helper.clone(),
+        },
+        handle: dir.path().join(name),
+    };
 
-    let signed = sign_commit(&repo, &unsigned, &helper, &dir.path().join("handle")).unwrap();
+    let signed = sign_commit(&repo, &unsigned, &held_as("handle")).unwrap();
     assert_ne!(signed, unsigned);
     // Git's own check, with that key as the only one allowed, and with another.
     assert!(signed_by(&repo, &signed, &[public.to_owned()]).unwrap());
@@ -13597,7 +13602,7 @@ fn a_hardware_key_signs_a_commit_git_verifies() {
     assert_eq!(show(&signed, "%T %an %at %s"), show(&unsigned, "%T %an %at %s"));
     // A handle the helper does not know is its refusal, kept.
     fs::write(dir.path().join("stray"), "nonsense").unwrap();
-    let refused = sign_commit(&repo, &unsigned, &helper, &dir.path().join("stray")).unwrap_err();
+    let refused = sign_commit(&repo, &unsigned, &held_as("stray")).unwrap_err();
     assert!(refused.contains("not a handle"), "{refused}");
 }
 
@@ -15818,7 +15823,7 @@ fn real_nix_routes_and_pins_are_read_from_the_declared_authorities() {
     let file = work.path().join("routes.json");
     fs::write(&file, &routes).unwrap();
     let read = provable_trust::Routes::read(&file).unwrap();
-    assert_eq!(read.helper.as_deref(), Some(Path::new("/bin/provable-key")));
+    assert_eq!(read.helper.as_ref().unwrap().program, Path::new("/bin/provable-key"));
     let route = |name: &str| read.route(name).map(|route| (route.form, route.source.clone()));
     assert_eq!(
         route("root"),
@@ -18140,7 +18145,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     // not hold either, though no record on the second machine changed. Read on the
     // admission's word alone, it still would.
     let failed = observes("20300101T000001000Z-1", &compiled, false);
-    let signer = crate::shared::Signer {
+    let signer = provable_trust::hardware::Key {
         helper: provable_trust::hardware::Helper {
             program: helper.clone(),
         },

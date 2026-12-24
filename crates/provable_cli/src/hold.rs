@@ -22,7 +22,7 @@ use crate::deploy::Deployment;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::{Helper, base64};
+use provable_trust::hardware::base64;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -443,47 +443,21 @@ pub struct Signing<'a> {
 }
 
 fn sign(wanted: &Deployment, signing: &Signing, mut token: Token) -> Result<Token, String> {
-    use provable_trust::Form;
     let authority = signing
         .authority
         .or(wanted.approve_authority.as_deref())
         .ok_or("no authority signs it: give --authority NAME, or declare the deployment's approveAuthority")?;
-    let routes = crate::deploy::machine_routes(signing.routes.or(wanted.routes.as_deref()))?;
-    let (helper, handle) = match (routes.check(authority), &routes.helper) {
-        (Ok(had), Some(helper)) if had.form == Form::Hardware => (
-            Helper {
-                program: helper.clone(),
-            },
-            had.source,
-        ),
-        (Ok(had), _) => {
-            return Err(format!(
-                "the authority {authority:?} is {:?} on this machine: only a key the hardware holds signs an approval, through the routes' helper",
-                had.form
-            ));
-        }
-        (Err(refusal), _) => {
-            return Err(format!(
-                "the authority that signs it: {refusal}; name the machine's routes with --routes or PROVABLE_AUTHORITIES"
-            ));
-        }
-    };
-    let line = helper.public(&handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != COSIGN {
-        return Err(format!(
-            "the key of {authority:?} is {algorithm:?}: only an {COSIGN} key signs an approval (provable authority make-key --algorithm {COSIGN})"
-        ));
-    }
-    if !pinned(wanted)?.contains(&public) {
+    let key = crate::deploy::machine_routes(signing.routes.or(wanted.routes.as_deref()))?
+        .key(authority)
+        .map_err(|refusal| format!("the authority that signs it: {refusal}"))?;
+    token.public = key.public_of(COSIGN)?;
+    if !pinned(wanted)?.contains(&token.public.as_str()) {
         return Err(format!(
             "the key of {authority:?} ({COSIGN} {}) is not among the deployment's approvedBy, so its signature would authorize nothing",
-            short(public)
+            short(&token.public)
         ));
     }
     token.algorithm = COSIGN.into();
-    token.public = public.to_owned();
     // A key that asks for its holder's presence says to them what they approve: the system
     // writes it as "<program> is trying to <this>", so it is said as what is done.
     let reason = match token.kind {
@@ -499,7 +473,7 @@ fn sign(wanted: &Deployment, signing: &Signing, mut token: Token) -> Result<Toke
             (token.expires - token.issued) / 3600
         ),
     };
-    token.signature = base64(&helper.sign_bytes_saying(&handle, &token.signed(), &reason)?);
+    token.signature = base64(&key.sign_saying(&token.signed(), &reason)?);
     Ok(token)
 }
 

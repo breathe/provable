@@ -11,6 +11,7 @@
 //! committed. A key held here that no longer matches the lock is said, never re-pinned.
 
 use crate::nix::Nix;
+use provable_trust::algorithms::COSIGN;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -116,7 +117,7 @@ impl Lock {
     fn endorsers(&self) -> BTreeMap<&str, &Locked> {
         self.authorities
             .iter()
-            .filter(|(_, locked)| locked.presence && locked.algorithm.as_deref() == Some(crate::root::ALGORITHM))
+            .filter(|(_, locked)| locked.presence && locked.algorithm.as_deref() == Some(COSIGN))
             .map(|(name, locked)| (name.as_str(), locked))
             .collect()
     }
@@ -167,10 +168,6 @@ fn sync_with(
     write: bool,
 ) -> Result<Vec<Synced>, String> {
     let mut lock = Lock::read(flake)?;
-    let helper = routes
-        .helper
-        .clone()
-        .map(|program| provable_trust::hardware::Helper { program });
     let mut synced = vec![];
     for (name, wanted) in declared.iter().filter(|(_, d)| d.holder == machine) {
         let route = routes.route(name).ok_or_else(|| {
@@ -184,7 +181,8 @@ fn sync_with(
                 route.form
             ));
         }
-        let helper = helper
+        let helper = routes
+            .helper
             .as_ref()
             .ok_or("this machine's routes name no helper, which makes a hardware key")?;
         let made = !route.source.exists();
@@ -305,10 +303,6 @@ pub fn judge(parent: &Lock, commit: &Lock) -> Result<Option<String>, String> {
 /// The keys held on this machine (each the lock names and this machine's `routes` have)
 /// that are not what the lock has: missing, or another key. Each a line for a person.
 pub fn drift(lock: &Lock, routes: &provable_trust::Routes) -> Vec<String> {
-    let helper = routes
-        .helper
-        .clone()
-        .map(|program| provable_trust::hardware::Helper { program });
     let mut said = vec![];
     for (name, locked) in &lock.authorities {
         let Some(route) = routes.route(name) else { continue };
@@ -319,7 +313,7 @@ pub fn drift(lock: &Lock, routes: &provable_trust::Routes) -> Vec<String> {
             ));
             continue;
         }
-        let Some(helper) = &helper else { continue };
+        let Some(helper) = &routes.helper else { continue };
         match helper.public(&route.source) {
             Ok(public) if public == locked.public => {}
             Ok(_) => said.push(format!(

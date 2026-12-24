@@ -24,7 +24,7 @@ use provable_judgement::{Pass, Recheck, Since, rechecks, since};
 use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::{Helper, base64};
+use provable_trust::hardware::{Key, base64};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -316,13 +316,6 @@ pub struct Sharing {
     pub rechecks: usize,
 }
 
-/// The key a machine signs the passes it shares with: the hardware's helper and the key's
-/// handle.
-pub struct Signer {
-    pub helper: Helper,
-    pub handle: PathBuf,
-}
-
 /// Share the passes `names` of `local`: each one that is not there is signed and written,
 /// after the manifest of its outputs, which a gate reads to learn a family's members.
 /// `writes` is the authority the cache is written as, when it asks for one.
@@ -330,7 +323,7 @@ pub fn share(
     local: &dyn Store,
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     names: &[Name],
 ) -> Result<Sharing, String> {
     let mut sharing = Sharing {
@@ -385,13 +378,13 @@ pub fn share(
 /// A machine's signing of what it shares: its public key is asked for once, and only when
 /// there is something to sign.
 struct Signing<'a> {
-    signer: &'a Signer,
+    signer: &'a Key,
     place: &'a Place,
     public: OnceCell<String>,
 }
 
 impl<'a> Signing<'a> {
-    fn of(signer: &'a Signer, place: &'a Place) -> Signing<'a> {
+    fn of(signer: &'a Key, place: &'a Place) -> Signing<'a> {
         Signing {
             signer,
             place,
@@ -408,22 +401,20 @@ impl<'a> Signing<'a> {
                 self.public.get_or_init(|| key)
             }
         };
-        let signature = self.signer.helper.sign_bytes(&self.signer.handle, message)?;
+        let signature = self.signer.sign(message)?;
         Ok((public.clone(), base64(&signature)))
     }
 
     /// The public key of the machine, when it is one the target pins.
     fn key(&self) -> Result<String, String> {
-        let line = self.signer.helper.public(&self.signer.handle)?;
-        let mut words = line.split_whitespace();
-        let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-        if algorithm != COSIGN || !self.place.pinned(key) {
+        let key = self.signer.public_of(COSIGN)?;
+        if !self.place.pinned(&key) {
             return Err(format!(
-                "this machine's key ({algorithm} {}) is not among the target's passKeys, which are {COSIGN} keys, so no gate would take its word",
-                short(key)
+                "this machine's key ({COSIGN} {}) is not among the target's passKeys, so no gate would take its word",
+                short(&key)
             ));
         }
-        Ok(key.to_owned())
+        Ok(key)
     }
 }
 
@@ -473,7 +464,7 @@ pub fn share_rechecks(
     local: &dyn Store,
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     passes: &[Name],
 ) -> Result<usize, String> {
     let signing = Signing::of(signer, place);
@@ -764,7 +755,7 @@ of_part!(Waiting, "waiting", "a note that a request waits");
 fn tell<T: OfPart>(
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     nth: usize,
     told: T,
 ) -> Result<bool, String> {
@@ -897,7 +888,7 @@ impl Waiting {
 pub fn waiting(
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     (target, commit, system): (&str, &str, &str),
     at: String,
     on: String,
@@ -922,7 +913,7 @@ pub fn waiting(
 pub fn working(
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     (target, commit, system): (&str, &str, &str),
     at: String,
 ) -> Result<bool, String> {
@@ -945,7 +936,7 @@ pub fn working(
 pub fn answer(
     place: &Place,
     writes: Option<&Acquired>,
-    signer: &Signer,
+    signer: &Key,
     (target, commit, system): (&str, &str, &str),
     at: String,
     unmet: Vec<Unmet>,

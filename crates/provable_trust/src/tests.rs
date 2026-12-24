@@ -263,8 +263,8 @@ fn a_routes_file_names_each_authority_s_chain_and_domain() {
     }))
     .unwrap();
     assert_eq!(
-        routes.helper.as_deref(),
-        Some(Path::new("/run/current-system/sw/bin/hardware-key"))
+        routes.helper.as_ref().unwrap().program,
+        Path::new("/run/current-system/sw/bin/hardware-key")
     );
     assert_eq!(routes.named().count(), 7);
     let acquired = routes.acquire("cache-writer").unwrap();
@@ -425,7 +425,12 @@ fn an_authority_is_checked_without_being_used() {
     assert!(matches!(routes.acquire("root"), Err(Refusal::NotBuilt { .. })));
 
     assert_eq!(routes.public_key("root").unwrap(), "ecdsa-sha2-nistp256 AAAA");
-    assert!(routes.public_key("sealed").unwrap_err().contains("only a hardware key"));
+    assert!(
+        routes
+            .public_key("sealed")
+            .unwrap_err()
+            .contains("only a key the hardware holds")
+    );
 }
 
 /// A signature the Mac's Secure Enclave made over a commit, kept here: the SSH signature

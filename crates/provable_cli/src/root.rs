@@ -14,6 +14,8 @@
 //! may ask is whoever may reach its socket; asking authorizes nothing.
 
 use provable_records::{DirectoryStore, Name, Schema, files};
+use provable_trust::algorithms::COSIGN;
+use provable_trust::hardware::base64;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,8 +25,6 @@ use std::time::SystemTime;
 
 /// How long a request lasts at most: ten minutes.
 pub const REQUEST_LIMIT: u64 = 600;
-/// The only algorithm a root approval is signed with: ML-DSA-65.
-pub const ALGORITHM: &str = "mldsa65";
 
 /// What a machine declares of root on it (`provable.root`, written by its NixOS module).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ impl Config {
     fn pinned(&self) -> Vec<&str> {
         self.approved_by
             .iter()
-            .filter_map(|line| line.strip_prefix(&format!("{ALGORITHM} ")))
+            .filter_map(|line| line.strip_prefix(&format!("{COSIGN} ")))
             .map(str::trim)
             .collect()
     }
@@ -126,7 +126,7 @@ pub struct Signed {
 impl Signed {
     /// Whether it is a signature over `message` by one of `config`'s pinned keys.
     fn holds(&self, config: &Config, message: &[u8]) -> bool {
-        self.algorithm == ALGORITHM
+        self.algorithm == COSIGN
             && config.pinned().contains(&self.public.as_str())
             && crate::shared::verifies(&self.public, message, &self.signature).unwrap_or(false)
     }
@@ -626,40 +626,19 @@ pub fn ask(socket: &Path, asked: &Asked) -> Result<Answer, String> {
 /// What a person's key signs, through their machine's hardware: the authority's key, by
 /// name, from the machine's routes.
 pub fn sign(authority: &str, routes: Option<&str>, message: &[u8], reason: &str) -> Result<Signed, String> {
-    let routes = crate::deploy::machine_routes(routes)?;
-    let (helper, handle) = match (routes.check(authority), &routes.helper) {
-        (Ok(had), Some(helper)) if had.form == provable_trust::Form::Hardware => (
-            provable_trust::hardware::Helper {
-                program: helper.clone(),
-            },
-            had.source,
-        ),
-        (Ok(had), _) => {
-            return Err(format!(
-                "the authority {authority:?} is {:?} on this machine: only a key the hardware holds approves root",
-                had.form
-            ));
-        }
-        (Err(refusal), _) => return Err(format!("the authority that signs: {refusal}")),
-    };
-    let line = helper.public(&handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != ALGORITHM {
-        return Err(format!(
-            "the key of {authority:?} is {algorithm:?}: root is approved by an {ALGORITHM} key (provable authority make-key --algorithm {ALGORITHM} --presence)"
-        ));
-    }
-    if !provable_trust::hardware::asks_presence(&handle) {
+    let key = crate::deploy::machine_routes(routes)?
+        .key(authority)
+        .map_err(|refusal| format!("the authority that approves root: {refusal}"))?;
+    let public = key.public_of(COSIGN)?;
+    if !key.asks_presence() {
         return Err(format!(
             "the key of {authority:?} does not ask for its holder's presence: root is approved by a key made with --presence"
         ));
     }
-    let signature = helper.sign_bytes_saying(&handle, message, reason)?;
     Ok(Signed {
-        algorithm: ALGORITHM.into(),
-        public: public.to_owned(),
-        signature: provable_trust::hardware::base64(&signature),
+        algorithm: COSIGN.into(),
+        public,
+        signature: base64(&key.sign_saying(message, reason)?),
     })
 }
 
