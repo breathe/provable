@@ -377,6 +377,15 @@
       # Every run of its checks tries passes again behind itself.
       provable.recheckAfter = true;
 
+      # Several commits that belong together reach whoever takes provable as one move of the
+      # channel. Each is admitted here first, which judges what it claims against its parent
+      # and publishes nothing; the last of them is then admitted to `main`, from the same
+      # passes. Linux is asked for its part of a commit ahead of that with `provable ask main`.
+      provable.targets.candidate = {
+        inherit (self.provable.targets.main) claims requireConfined;
+        checks = { inherit (self.provable.targets.main.checks) aarch64-darwin; };
+      };
+
       provable.targets.main = {
         # A commit that says what it is (`Change:`, `Test:`, `Metric:`) is held to it: one
         # whose claim the evidence contradicts does not land. A claim not yet tried, and a
