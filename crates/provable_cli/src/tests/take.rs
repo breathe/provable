@@ -163,9 +163,15 @@ fn a_take_killed_after_its_attempt_ended_ends_as_that_did() {
         fs::remove_file(attempt::lock(&place.options.state, "main", attempt)).unwrap();
     });
     let mut again = |_: &Path, _: &str| -> Result<Ended, String> { panic!("it is held, and admits nothing") };
+    // The first take after it says so, as it would have itself: whoever is told how a take
+    // ended was not told of this one. After that it is held.
+    let Took::Tried(settled) = place.take(&mut again).unwrap() else {
+        panic!("not told of")
+    };
     let Took::Held(held) = place.take(&mut again).unwrap() else {
         panic!("not held")
     };
+    assert_eq!(settled, held);
     assert!(
         matches!(&held.ended, TakeEnded::ChecksFailed { failed, commit } if failed == &["unit"] && commit.run.as_deref() == Some("run-1")),
         "{held:?}"
@@ -251,6 +257,9 @@ fn a_take_ends_as_its_attempt_did() {
         (Came::BuildsFailed, None, None, "builds_failed", true),
         (Came::ChecksFailed, None, None, "checks_failed", true),
         (Came::Interrupted, None, None, "interrupted", false),
+        // The branch moved and the channel did not, whatever ended it.
+        (Came::Error, no, yes, "channel_not_published", false),
+        (Came::CutShort, no, yes, "channel_not_published", false),
         // It failed, and before that the branch had moved.
         (Came::Error, None, yes, "admitted", false),
         (Came::Error, None, no, "error", false),

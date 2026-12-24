@@ -1035,10 +1035,13 @@ pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<boo
 }
 
 /// Push the commit that may land where `to` says, never forced: a branch that has moved to
-/// something the commit is not after refuses it. Made in `turn`, when there is one. The ref
-/// it now names.
+/// something the commit is not after refuses it, and one that has the commit and has gone on is
+/// left as it is. Made in `turn`, when there is one. The ref that has it.
 pub fn land(flake: &Path, may: MayLand, to: &Land, turn: Option<&Turn>) -> Result<String, String> {
     let (reference, remote) = (format!("refs/heads/{}", to.branch), &to.remote);
+    if matches!(to_land(flake, to, may.commit()), Ok(false)) {
+        return Ok(format!("{reference} of {remote}"));
+    }
     git_push(flake, &[remote, &format!("{}:{reference}", may.commit())], turn)
         .map(|_| format!("{reference} of {remote}"))
         .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))

@@ -189,6 +189,35 @@ fn an_admitted_commit_lands_on_the_branch_it_was_asked_to() {
     assert_eq!(at.trim(), place.commits[0]);
 }
 
+/// A branch that has the commit and has gone on has what was asked: a second push of it would be
+/// refused, as going back, and the commit is where it was to be.
+#[test]
+fn a_commit_its_branch_has_gone_past_has_landed() {
+    let place = Place::new();
+    let mut targets = place.nix.targets.borrow_mut();
+    let target = targets.get_mut("main").unwrap();
+    (target.channel, target.channel_remote) = (Default::default(), None);
+    drop(targets);
+    let work = place.options.flake.to_str().unwrap();
+    let later = format!("{}:refs/heads/main", place.commits[1]);
+    run_in(&place.remotes[1], "git", &["fetch", "-q", work, &later]);
+    *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
+    place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
+    let onto = Land {
+        remote: "code".into(),
+        branch: "main".into(),
+    };
+    let ended = admit(&place.nix, &place.options, Some(&onto), Some("late"), &mut |_| {}).unwrap();
+    assert_eq!(
+        (ended.came, ended.branch),
+        (Came::Admitted, Some(Has::Yes)),
+        "{}",
+        ended.said
+    );
+    let at = run_in(&place.remotes[1], "git", &["rev-parse", "main"]);
+    assert_eq!(at.trim(), place.commits[1]);
+}
+
 /// An attempt told to stop says so itself.
 #[test]
 fn an_attempt_told_to_stop_ends_as_interrupted() {

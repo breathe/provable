@@ -770,16 +770,13 @@ fn came(options: &TakeOptions, begins: &TakeRecord, made: Made, attempt: &attemp
             TakeEnded::Admitted { commit },
             format!("{input} is at {at}, admitted and {there}"),
         ),
-        // Only an admitted commit is pushed, so where the branch has it the take was made,
-        // whatever came after.
-        Came::CutShort | Came::Error if on_branch => (
+        // Only an admitted commit is pushed, so where the branch has it, and the channel too
+        // where there is one, the take was made, whatever came after.
+        Came::CutShort | Came::Error | Came::NotPublished if on_branch && on_channel => (
             TakeEnded::Admitted { commit },
             format!("{input} is at {at} and {there}; then: {}", attempt.said),
         ),
-        Came::NotPublished if on_branch && on_channel => (
-            TakeEnded::Admitted { commit },
-            format!("{input} is at {at} and {there}; then: {}", attempt.said),
-        ),
+        Came::CutShort | Came::Error if on_branch => (TakeEnded::ChannelNotPublished { commit }, said),
         Came::NotPublished if on_channel => (TakeEnded::AdmittedNotPushed { commit }, said),
         Came::CutShort if attempt.channel == Some(Has::Yes) => (TakeEnded::AdmittedNotPushed { commit }, said),
         // A branch that moved during the take, or a channel off the branch's line: nothing was
@@ -818,9 +815,10 @@ pub fn take(
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
     held.lock().map_err(|e| format!("take lock: {e}"))?;
     if let Some(settled) = settle(options)? {
-        // One that was taken after all is this take's answer. One that was not is tried
-        // again now, as after any interruption.
-        if matches!(settled.ended, TakeEnded::Admitted { .. }) {
+        // One that was taken after all is this take's answer, and so is one that was refused:
+        // whoever is told how takes ended has not been told of it. Any other is tried again
+        // now, as after any interruption.
+        if matches!(settled.ended, TakeEnded::Admitted { .. }) || settled.ended.holds() {
             return Ok(Took::Tried(settled));
         }
         eprintln!("provable take: the one begun {}: {}", settled.at, settled.said);

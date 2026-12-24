@@ -158,7 +158,8 @@ impl Heard {
             Step::OffLine { off, ends } => self.short = ends.then(|| off.said()),
             Step::Checked(report) => {
                 self.runs.push(report.run.clone());
-                self.short = report.short_of();
+                // The builds may have ended first, and said what they fell short of.
+                self.short = report.short_of().or(self.short.take());
             }
             Step::Built(built) => {
                 self.runs.push(built.report.run.clone());
