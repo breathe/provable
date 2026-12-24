@@ -134,7 +134,7 @@ struct Commanded {
     signal: Option<i32>,
     supervision: Supervision,
     /// What it left was looked through for marked data.
-    marks: crate::marks::Scanned,
+    marks: provable_judgement::Scanned,
 }
 
 impl Step<'_> {
@@ -836,11 +836,11 @@ impl Step<'_> {
         // scanned and what was in it, whatever became of the command; nothing is refused for it.
         let marks = phases.time("marks", || {
             let events = crate::events::file(self.run_dir, &spec.name);
-            let mut scanned = crate::marks::scan(&[("log", log_path.as_path()), ("events", &events)]);
+            let mut scanned = provable_observation::marks::scan(&[("log", log_path.as_path()), ("events", &events)]);
             // And what it left in its outputs folder, for a check that declares one: a marker
             // there is in what the check made, and goes wherever that does.
             if let Some(outputs) = prepared.outputs.as_deref().filter(|outputs| outputs.is_dir()) {
-                crate::marks::scan_folder(&mut scanned, "outputs", outputs);
+                provable_observation::marks::scan_folder(&mut scanned, "outputs", outputs);
             }
             scanned
         });
@@ -1025,7 +1025,7 @@ impl Step<'_> {
     /// to the store, and its pass is recorded.
     fn keep(
         &self,
-        (_, marks): (MayKeep, crate::marks::Scanned),
+        (_, marks): (MayKeep, provable_judgement::Scanned),
         keyed: Keyed,
         before: &Before,
         prepared: &Prepared,
@@ -1183,7 +1183,7 @@ fn summary_of(file: &Path) -> Option<Result<String, String>> {
     use std::io::Read as _;
     let mut bytes = vec![];
     fs::File::open(file).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
-    if !crate::marks::find(&bytes).is_empty() {
+    if !provable_observation::marks::find(&bytes).is_empty() {
         return Some(Err("it holds marked data".into()));
     }
     let text = String::from_utf8_lossy(&bytes);

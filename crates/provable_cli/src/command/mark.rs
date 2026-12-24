@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn mark(what: &str, marks: PathBuf, planted: Option<String>, files: Vec<PathBuf>) -> Done {
-    use provable_cli::marks;
+    use provable_observation::marks;
     let short = |marker: &str| marker.chars().take(12).collect::<String>();
     let done = match what {
         // The marker is printed once, here, for whoever plants it; what is kept is

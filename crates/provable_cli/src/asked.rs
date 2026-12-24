@@ -1112,7 +1112,9 @@ fn shell_hook(mut given: Given) -> Result<ShellAsked, String> {
 }
 
 fn mark(mut given: Given) -> Result<Request, String> {
-    let marks = given.path("--marks")?.or_else(crate::marks::default_root);
+    let marks = given
+        .path("--marks")?
+        .or_else(provable_observation::marks::default_root);
     let planted = given.text("--planted")?;
     let wrong = |why: &str| format!("provable mark: {why}");
     let mut words = given.words()?.into_iter();

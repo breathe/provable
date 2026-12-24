@@ -75,7 +75,7 @@ pub struct PassLink {
     /// that step's record is among this machine's: none for a pass made elsewhere, or by a
     /// provable from before steps were scanned. For whoever reads the chain, and no part
     /// of the judgement.
-    pub marks: Option<crate::marks::Scanned>,
+    pub marks: Option<provable_judgement::Scanned>,
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
@@ -673,9 +673,9 @@ fn observed_said(observed: &provable_steps::output::Observed) -> String {
 
 /// Marked data in what a step left: which marker, where in the output it was, and where this
 /// machine wrote down that it was planted.
-fn mark_said(seen: &crate::marks::Seen) -> String {
-    let planted = crate::marks::default_root()
-        .and_then(|root| crate::marks::planted(&root, &seen.marker))
+fn mark_said(seen: &provable_judgement::Seen) -> String {
+    let planted = provable_observation::marks::default_root()
+        .and_then(|root| provable_observation::marks::planted(&root, &seen.marker))
         .map_or_else(
             || "planted by nothing this machine wrote down".to_owned(),
             |planted| format!("planted: {planted}"),

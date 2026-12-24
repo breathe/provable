@@ -2532,7 +2532,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests inputs
-        keys landed machine marks measured nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
+        keys landed machine measured nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -2610,6 +2610,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_judgement/src/recheck.rs",
             include_str!("../../provable_judgement/src/recheck.rs"),
+        ),
+        (
+            "crates/provable_observation/src/marks.rs",
+            include_str!("../../provable_observation/src/marks.rs"),
         ),
         (
             "crates/provable_observation/src/observer.rs",
@@ -20162,7 +20166,8 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     // does. The other check has the same file and does not print it.
     let ambient = tempfile::tempdir().unwrap();
     let marks = ambient.path().join("marks");
-    let planted = crate::marks::plant(&marks, &src.join("credentials"), Some("a credentials file")).unwrap();
+    let planted =
+        provable_observation::marks::plant(&marks, &src.join("credentials"), Some("a credentials file")).unwrap();
     let reads = acts(
         store.path(),
         "reads",
@@ -20216,7 +20221,8 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     );
     // In what a check made: the file of its outputs, and the line. And the pass made from
     // the step says the same, so it is read wherever the pass is taken.
-    let made: crate::marks::Scanned = serde_json::from_value(ran.outcomes[1].record.output["marks"].clone()).unwrap();
+    let made: provable_judgement::Scanned =
+        serde_json::from_value(ran.outcomes[1].record.output["marks"].clone()).unwrap();
     assert_eq!(made.scanned, ["log", "events", "outputs"]);
     let places: Vec<(&str, usize)> = made.seen.iter().map(|seen| (seen.within.as_str(), seen.line)).collect();
     assert_eq!(places, [("outputs/config.txt", 2)], "{made:?}");
@@ -20230,7 +20236,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
         "{passes:#?}"
     );
     assert!(passes.iter().all(|pass| pass.marks.is_some()));
-    let marks_of = |name: &str| -> crate::marks::Scanned {
+    let marks_of = |name: &str| -> provable_judgement::Scanned {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["marks"].clone()).unwrap()
     };
@@ -20252,7 +20258,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     let record = serde_json::to_string(&ran.outcomes[2].record.output["marks"]).unwrap();
     assert!(!record.contains(marker.trim()), "{record}");
     assert_eq!(
-        crate::marks::planted(&marks, &seen[0].marker).as_deref(),
+        provable_observation::marks::planted(&marks, &seen[0].marker).as_deref(),
         Some("a credentials file")
     );
 }
@@ -20806,7 +20812,11 @@ fn provable_mark_makes_plants_lists_and_scans() {
     let (status, marker, said) = run(&["new", "--planted", "a variable of the shell"]);
     assert_eq!(status, Some(0), "{said}");
     let marker = marker.trim();
-    assert_eq!(crate::marks::find(marker.as_bytes()).len(), 1, "{marker}");
+    assert_eq!(
+        provable_observation::marks::find(marker.as_bytes()).len(),
+        1,
+        "{marker}"
+    );
     assert!(
         said.contains("a variable of the shell") && !said.contains(marker),
         "{said}"
@@ -27213,7 +27223,7 @@ fn a_check_says_what_it_found_in_a_line() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     let long = format!("{}\u{1b}{}", "a".repeat(150), "b".repeat(150));
-    let marker = crate::marks::new().unwrap();
+    let marker = provable_observation::marks::new().unwrap();
     let said = |name: &str, steps: &[&str]| Spec {
         always: true,
         summary: Some("SUMMARY".into()),

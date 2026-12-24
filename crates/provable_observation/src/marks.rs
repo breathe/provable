@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// What every marker starts with.
-pub const START: &str = "pvmark_";
+const START: &str = "pvmark_";
 /// How many characters follow it, each one of [`ALPHABET`]: 130 bits.
-pub const BODY: usize = 26;
+const BODY: usize = 26;
 const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// Where a marker was planted, as whoever planted it said (`<marks>/<hash>.json`). The
@@ -49,10 +49,10 @@ impl Schema for Marker {
 
 /// What a step record says of the scan (`output.marks`), and the pass made from the step
 /// with it: defined with the pass, which carries it between machines.
-pub use provable_judgement::{Scanned, Seen};
+use provable_judgement::{Scanned, Seen};
 
 /// The most markers one step's record lists: a file full of them says so and no more.
-pub const SEEN_LIMIT: usize = 100;
+const SEEN_LIMIT: usize = 100;
 
 /// Where this machine's markers are written down.
 pub fn default_root() -> Option<PathBuf> {
@@ -60,7 +60,7 @@ pub fn default_root() -> Option<PathBuf> {
 }
 
 /// The marker these 17 bytes spell: five bits to a character.
-pub fn spelled(random: &[u8; 17]) -> String {
+fn spelled(random: &[u8; 17]) -> String {
     let mut marker = String::from(START);
     for place in 0..BODY {
         let bit = place * 5;
@@ -105,7 +105,8 @@ pub fn find(bytes: &[u8]) -> Vec<(usize, &str)> {
 }
 
 /// Each marker in `bytes`, as seen in `within`.
-pub fn seen(bytes: &[u8], within: &str) -> Vec<Seen> {
+#[cfg(test)]
+fn seen(bytes: &[u8], within: &str) -> Vec<Seen> {
     find(bytes)
         .into_iter()
         .map(|(byte, marker)| Seen {
@@ -190,7 +191,7 @@ const CHUNK: usize = 1 << 20;
 
 /// Every marker in what `from` holds, read a part at a time so that a large file is never
 /// held whole: how many bytes were read, and each marker with its place in the whole.
-pub fn stream(mut from: impl std::io::Read, within: &str) -> std::io::Result<(u64, Vec<Seen>)> {
+fn stream(mut from: impl std::io::Read, within: &str) -> std::io::Result<(u64, Vec<Seen>)> {
     // What must follow a marker's start to know it whole: its body and one byte more.
     let whole = START.len() + BODY + 1;
     let (mut held, mut seen): (Vec<u8>, Vec<Seen>) = (vec![], vec![]);
@@ -285,11 +286,29 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    fn holds<S: proptest::strategy::Strategy>(
+        inputs: &S,
+        rule: impl Fn(S::Value) -> Result<(), proptest::test_runner::TestCaseError>,
+    ) where
+        S::Value: std::fmt::Debug,
+    {
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+        let config = Config {
+            cases: 256,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+        if let Err(broken) = runner.run(inputs, rule) {
+            panic!("{broken}");
+        }
+    }
+
     /// A marker is found wherever it is put, whatever is around it, once, where it starts;
     /// and what was scanned holds its hash and never the marker.
     #[test]
     fn a_marker_is_found_wherever_it_is_put() {
-        crate::properties::holds(
+        holds(
             &(
                 any::<[u8; 17]>(),
                 prop::collection::vec(any::<u8>(), 0..200),
@@ -340,7 +359,7 @@ mod tests {
                 Just(START.as_bytes().to_vec()),
             ]
         };
-        crate::properties::holds(
+        holds(
             &(prop::collection::vec(part(), 0..12), 1usize..80),
             |(parts, at_a_time)| {
                 let text = parts.concat();
@@ -356,7 +375,7 @@ mod tests {
     /// with none in it.
     #[test]
     fn nothing_but_the_whole_shape_is_a_marker() {
-        crate::properties::holds(
+        holds(
             &(any::<[u8; 17]>(), 0usize..BODY, "[a-z2-7]{1,5}"),
             |(random, kept, more)| {
                 let marker = spelled(&random);

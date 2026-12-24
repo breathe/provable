@@ -422,7 +422,7 @@ A channel's ref is a flake that others take as an input
 | `~/.local/state/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
 | `~/.local/state/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
 | `~/.local/state/provable-prove/<name>.*` | What a machine that proves for a gate elsewhere keeps for a repository: the requests it answered and those it told to wait, and the records of what it ran | | [answer.rs](../crates/provable_cli/src/answer.rs) |
-| `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_cli/src/marks.rs) |
+| `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_observation/src/marks.rs) |
 | `/etc/provable/root.json` | What the machine declares of root | | [root.rs](../crates/provable_cli/src/root.rs) |
 | `/var/lib/provable-root/` | Each request for root, what authorized it, and how it ran; only root reads it | `provable.root_request`, `provable.root_approval`, `provable.root_grant`, `provable.root_revocation`, `provable.root_run` | [root.rs](../crates/provable_cli/src/root.rs) |
 

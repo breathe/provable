@@ -547,7 +547,10 @@ dependencies = [
 name = "provable-observation"
 version = "0.0.0"
 dependencies = [
+ "proptest",
+ "provable-judgement",
  "provable-observe",
+ "provable-records",
  "provable-steps",
  "serde",
  "serde_json",
