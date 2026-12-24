@@ -11,6 +11,7 @@
 //! read of a step as a [`measurement`]. The [`runs`] a state folder keeps are read there.
 
 pub mod attempt;
+pub mod events;
 pub mod measurement;
 pub mod output;
 pub mod runs;

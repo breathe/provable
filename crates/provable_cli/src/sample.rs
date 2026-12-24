@@ -50,11 +50,11 @@ impl Event {
 
 /// The events recorded for a step, in order, each with its place.
 pub fn events(recorded: &Path) -> std::io::Result<Vec<Event>> {
-    Ok(told(crate::events::read(recorded)?))
+    Ok(told(provable_steps::events::read(recorded)?))
 }
 
 /// Recorded entries as a sample holds them, each with its place.
-fn told(entries: Vec<crate::events::Entry>) -> Vec<Event> {
+fn told(entries: Vec<provable_steps::events::Entry>) -> Vec<Event> {
     entries
         .into_iter()
         .enumerate()
@@ -205,7 +205,7 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
         }
         // The times of what the step and its command said, in order: the longest stretch
         // between them, where the command said anything.
-        let said = crate::events::read(&located.events).unwrap_or_default();
+        let said = provable_steps::events::read(&located.events).unwrap_or_default();
         if said.iter().any(|event| event.by == "command") {
             let times: Vec<i64> = said.iter().filter_map(|event| millis(&event.at)).collect();
             if let Some(gap) = times.windows(2).map(|pair| pair[1] - pair[0]).max() {
@@ -651,8 +651,8 @@ fn read(located: &Located) -> Result<Read, String> {
         Err(error) => return Err(format!("{}: {error}", located.log.display())),
     };
     let log = String::from_utf8_lossy(&bytes).into_owned();
-    let entries =
-        crate::events::read(&located.events).map_err(|error| format!("{}: {error}", located.events.display()))?;
+    let entries = provable_steps::events::read(&located.events)
+        .map_err(|error| format!("{}: {error}", located.events.display()))?;
     Ok(Read {
         log,
         tests: crate::events::tests(&entries),
@@ -1117,7 +1117,7 @@ fn fixture(state: &Path, run: &str, check: &str, text: &str) {
 fn fixture_event(state: &Path, run: &str, check: &str, event: &str) {
     let dir = state.join("runs").join(run);
     let said = serde_json::from_str::<Value>(event).ok().filter(Value::is_object);
-    let entry = crate::events::Entry {
+    let entry = provable_steps::events::Entry {
         at: provable_steps::timestamp(SystemTime::now()),
         log_bytes: fs::metadata(crate::events::log(&dir, check))
             .map(|m| m.len())

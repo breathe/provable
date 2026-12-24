@@ -14,8 +14,8 @@
 //! Of one check it says instead what each run cost, from the run's measurements
 //! ([`crate::measured`]).
 
-use crate::events;
 use provable_steps::State;
+use provable_steps::events;
 use provable_steps::measurement::Measurement;
 use provable_steps::output::{Observed, Said, Usage};
 use provable_steps::runs::{self, Run, Unread};

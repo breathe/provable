@@ -84,8 +84,8 @@ pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSe
             if found.contains(name) {
                 continue;
             }
-            let sent = crate::events::read(&run.events(&step)).unwrap_or_default();
-            let observes = |entry: &crate::events::Entry| {
+            let sent = provable_steps::events::read(&run.events(&step)).unwrap_or_default();
+            let observes = |entry: &provable_steps::events::Entry| {
                 let name = entry.event.as_ref().and_then(|event| event["name"].as_str());
                 (entry.kind() == Some("test") || crate::measured::is_reading(entry.kind())) && name.is_some_and(matches)
             };

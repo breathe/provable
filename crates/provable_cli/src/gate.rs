@@ -271,7 +271,7 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
         // Each is read into the type its sender made it from: one of a test event's kinds
         // that does not read as one was sent wrongly, and is counted, never passed over.
         // And a test that started and never ended, where the step was stopped, is named.
-        let said = crate::events::read(&run.events(name)).unwrap_or_default();
+        let said = provable_steps::events::read(&run.events(name)).unwrap_or_default();
         if let Some(tests) = crate::events::tests(&said)
             && (!tests.failed.is_empty() || !tests.running.is_empty() || tests.unread > 0)
         {

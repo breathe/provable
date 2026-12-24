@@ -82,9 +82,9 @@ pub fn of(state: &Path, record: &StepRecord) -> Result<Vec<Measurement>, String>
 }
 
 /// The events of the step that `record` is of, and where they are in the state folder.
-fn events(state: &Path, record: &StepRecord) -> Result<(Vec<crate::events::Entry>, String), String> {
+fn events(state: &Path, record: &StepRecord) -> Result<(Vec<provable_steps::events::Entry>, String), String> {
     let file = Run::of(state, &record.run).events(&record.step);
-    let entries = crate::events::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let entries = provable_steps::events::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let there = file.strip_prefix(state).unwrap_or(&file).display().to_string();
     Ok((entries, there))
 }

@@ -144,7 +144,7 @@ pub fn hidden(
 /// tests that failed and the ones that started and never finished, as details and as
 /// words. None when it said nothing of any, or none failed and all finished.
 pub fn tests(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> {
-    let said = crate::events::read(&crate::events::file(run_dir, check)).ok()?;
+    let said = provable_steps::events::read(&crate::events::file(run_dir, check)).ok()?;
     let tests = crate::events::tests(&said)?;
     let unfinished: Vec<&String> = tests.running.iter().map(|(test, _)| test).collect();
     if tests.failed.is_empty() && unfinished.is_empty() {
