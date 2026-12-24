@@ -15284,12 +15284,12 @@ in {{
     assert_eq!((none["declared"].is_null(), none["service"].is_null()), (true, true));
 }
 
-/// Real Nix: the home-manager module gives the machine a launchd agent that looks, one for
-/// each take, and each deployment a program in the profile and an agent that runs it
-/// through the profile.
-/// Home-manager's own options are stood in for.
+/// Real Nix: where an older home-manager would start launchd agents through `/bin/sh` (no
+/// `waitForNixStore` option), `provable.namedAgents = true` has provable install them itself
+/// under their own names (none in `launchd.agents`), and `named_agents.nix` builds a launcher
+/// program and property list for each agent.
 #[test]
-fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
+fn real_nix_named_agents_installs_each_agent_under_its_own_name() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -15313,132 +15313,25 @@ fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
     options.launchd.agents = any;
     options.assertions = lib.mkOption {{ type = lib.types.listOf lib.types.anything; default = [ ]; }};
   }};
-  config = (lib.evalModules {{
+  own = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
     modules = [ home {helpers}/home_manager.nix {{
       home.homeDirectory = "/home/me";
-      provable.flake.path = "/consumer";
+      provable.deploy.tool = {{ url = "/other"; project = "other"; command = "/bin/install-tool"; }};
       provable.package = pkgs.writeShellScriptBin "provable" "";
-      provable.deployments.app = {{
-        path = "/nix/store/x-app"; commit = "c0ffee"; command = "/bin/install-app"; retryInterval = 900;
-        verify = "/bin/verify-app"; verifyInterval = 7200;
-      }};
-      provable.deploy.tool = {{ url = "/other"; project = "other"; target = "release"; command = "/bin/install-tool"; interval = 600; }};
-      provable.gate.far = {{ path = "/far"; inputs.provable.project = "provable"; }};
+      provable.hint.listen = "127.0.0.1:7411";
+      provable.namedAgents = true;
     }} ];
   }}).config;
 in {{
-  agents = builtins.mapAttrs (_: agent: agent.config) config.launchd.agents;
-  programs = map (package: package.name) config.home.packages;
-  deployActivation = config.home.activation.provableDeploy;
-  none = (lib.evalModules {{
-    specialArgs = {{ inherit pkgs lib; }};
-    modules = [ home {helpers}/home_manager.nix {{ home.homeDirectory = "/home/me"; }} ];
-  }}).config.launchd.agents;
-  # The same agents, installed by provable under their own names.
-  named = let
-    own = (lib.evalModules {{
-      specialArgs = {{ inherit pkgs lib; }};
-      modules = [ home {helpers}/home_manager.nix {{
-        home.homeDirectory = "/home/me";
-        provable.deploy.tool = {{ url = "/other"; project = "other"; command = "/bin/install-tool"; }};
-        provable.package = pkgs.writeShellScriptBin "provable" "";
-        provable.hint.listen = "127.0.0.1:7411";
-        provable.namedAgents = true;
-      }} ];
-    }}).config;
-  in {{
-    agents = builtins.attrNames own.launchd.agents;
-    inherit (own.home.activation.provableAgents) after data;
-  }};
+  agents = builtins.attrNames own.launchd.agents;
+  inherit (own.home.activation.provableAgents) after data;
 }}"#,
         helpers = helpers.display()
     );
-    let json = run_in(
-        &helpers,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "eval",
-            "--impure",
-            "--json",
-            "--expr",
-            &expression,
-        ],
-    );
-    let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // One agent that looks, for the machine, and one for the repository it gates: each at login and on
-    // its own interval (the deployment's for the look), with a log of its own. Neither
-    // watches a folder.
-    for (name, interval) in [("provable-look", 600), ("provable-gate-far", 60)] {
-        let agent = &declared["agents"][name];
-        assert_eq!(
-            agent["ProgramArguments"],
-            serde_json::json!([format!("/home/me/.nix-profile/bin/{name}")])
-        );
-        assert!(agent.get("WatchPaths").is_none(), "{agent}");
-        assert_eq!(agent["RunAtLoad"], true);
-        assert_eq!(agent["StartInterval"], interval, "{name}");
-        assert_eq!(
-            agent["StandardOutPath"],
-            format!("/home/me/Library/Logs/{name}.log"),
-            "{name}"
-        );
-    }
-    assert_eq!(
-        declared["programs"],
-        serde_json::json!([
-            "provable-look",
-            "provable-gate-far",
-            "provable-taken",
-            "provable-deploy-app",
-            "provable-deploy-tool"
-        ])
-    );
-    // Each deployment gets an agent of its own: at login, and while pending, every
-    // `retryInterval` seconds.
-    assert!(declared["agents"].get("provable-deploy-tool").is_some());
-
-    let deploy = &declared["agents"]["provable-deploy-app"];
-    assert_eq!(
-        deploy["ProgramArguments"],
-        serde_json::json!(["/home/me/.nix-profile/bin/provable-deploy-app", "run", "--agent"])
-    );
-    assert_eq!(
-        deploy["KeepAlive"]["PathState"],
-        serde_json::json!({ "/home/me/.local/state/provable-deploy/app/pending": true })
-    );
-    // The pause between attempts is the program's own (`--retry-interval`), never launchd's
-    // `ThrottleInterval`, which would hold back every start: a new want, and each verify.
-    assert!(deploy.get("ThrottleInterval").is_none(), "{deploy}");
-    // With a verify command, also every `verifyInterval` seconds, to prove it again.
-    assert_eq!(deploy["StartInterval"], 7200);
-    assert_eq!(deploy["RunAtLoad"], true);
-    // A switch records what a deployment of the configuration's own content wants and marks
-    // it pending, when that changed; one that asks a channel is told nothing by a switch.
-    let switched = &declared["deployActivation"];
-    assert_eq!(switched["before"], serde_json::json!(["setupLaunchAgents"]));
-    let data = switched["data"].as_str().unwrap();
-    assert!(
-        data.contains("/bin/provable deploy want app")
-            && data.contains("--commit c0ffee")
-            && data.contains("--path /nix/store/x-app")
-            && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
-            && data.contains("--timeout 3600")
-            && data.contains("--retry-interval 900")
-            && data.contains("--repository /consumer")
-            && data.contains("--verify /bin/verify-app")
-            && !data.contains("deploy want tool"),
-        "{data}"
-    );
-    // With nothing declared the module declares nothing.
-    assert_eq!(declared["none"], serde_json::json!({}));
-
-    // Asked to (`provable.namedAgents`), where this home-manager would start them through
-    // `/bin/sh`, provable installs the agents itself: none is home-manager's, and each
-    // starts a file named after itself, which is what macOS shows.
-    let named = &declared["named"];
+    let output = nix_in(&helpers, &["eval", "--impure", "--json", "--expr", &expression]);
+    assert!(output.status.success(), "{output:?}");
+    let named: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(named["agents"], serde_json::json!([]));
     assert_eq!(named["after"], serde_json::json!(["setupLaunchAgents"]));
     let script = named["data"].as_str().unwrap();
@@ -15452,12 +15345,9 @@ in {{
         "{script}"
     );
     // What it installs, built: a program and a property list for each agent.
-    let built = run_in(
+    let built = nix_in(
         Path::new("/"),
-        "nix",
         &[
-            "--extra-experimental-features",
-            "nix-command flakes",
             "build",
             "--impure",
             "--no-link",
@@ -15484,7 +15374,9 @@ in {{
             ),
         ],
     );
-    let installed = built.trim();
+    assert!(built.status.success(), "{built:?}");
+    let installed = String::from_utf8(built.stdout).unwrap();
+    let installed = installed.trim();
     let names = |folder: &str| {
         let mut names: Vec<String> = fs::read_dir(Path::new(installed).join(folder))
             .unwrap()
@@ -15591,7 +15483,8 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       provable.package = pkgs.writeShellScriptBin "provable" "";
       # It deploys something of its own, which holds until a pinned key approves.
       provable.deployments.stack = {{
-        path = "/nix/store/x-stack"; command = "/bin/apply-stack";
+        path = "/nix/store/x-stack"; command = "/bin/apply-stack"; retryInterval = 900;
+        verify = "/bin/verify-stack"; verifyInterval = 7200;
         approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
         # It replaces a program that stays running, which provable then stops and starts.
         service = {{
@@ -15628,12 +15521,21 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
   }};
   agent = home.config.launchd.agents.provable-look;
   deployAgent = home.config.launchd.agents.provable-deploy-stack;
+  none = (import {home_manager}/lib {{ inherit (pkgs) lib; }}).homeManagerConfiguration {{
+    inherit pkgs;
+    modules = [ {helpers}/home_manager.nix {{
+      home.username = "me";
+      home.homeDirectory = "/Users/me";
+      home.stateVersion = "25.05";
+    }} ];
+  }};
 in {{
   generation = home.activationPackage.drvPath;
   enabled = home.config.launchd.enable;
   inherit (agent) waitForNixStore;
-  inherit (agent.config) Label ProgramArguments;
+  inherit (agent.config) Label ProgramArguments RunAtLoad StandardOutPath;
   watches = agent.config.WatchPaths or null;
+  none = none.config.launchd.agents;
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
   hint = {{ inherit (agent.config) Sockets inetdCompatibility; }};
@@ -15654,11 +15556,13 @@ in {{
   interval = agent.config.StartInterval;
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
+  stackAgent = deployAgent.config;
   stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
   homeAgent = home.config.launchd.agents.provable-deploy-home.config;
   homeProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-home") null
     home.config.home.packages}}/bin/provable-deploy-home";
   wants = home.config.home.activation.provableDeploy.data;
+  wantsBefore = home.config.home.activation.provableDeploy.before;
   services = home.config.home.activation.provableServices.data;
   stackProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-stack") null
     home.config.home.packages}}/bin/provable-deploy-stack";
@@ -15736,6 +15640,12 @@ in {{
         "{gate}"
     );
     assert_eq!(home["gateAgent"]["StartInterval"], 20);
+    assert_eq!(home["gateAgent"]["RunAtLoad"], true);
+    assert_eq!(
+        home["gateAgent"]["StandardOutPath"],
+        "/Users/me/Library/Logs/provable-gate-one.log"
+    );
+    assert!(home["gateAgent"]["WatchPaths"].is_null(), "{home}");
     assert_eq!(
         home["gateAgent"]["ProgramArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-gate-one"])
@@ -15837,17 +15747,34 @@ in {{
         home["ProgramArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-look"])
     );
+    assert_eq!(home["RunAtLoad"], true);
+    assert_eq!(home["StandardOutPath"], "/Users/me/Library/Logs/provable-look.log");
     // A deployment of the configuration's own content: wanted by its own commit, from its
     // own checkout, with who may approve what its command holds; and nothing to go back on.
     assert_eq!(
         home["stackArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
     );
+    assert_eq!(
+        home["stackAgent"]["KeepAlive"]["PathState"],
+        serde_json::json!({ "/Users/me/.local/state/provable-deploy/stack/pending": true })
+    );
+    // The pause between attempts is the program's own (`--retry-interval`), never launchd's
+    // `ThrottleInterval`, which would hold back every start: a new want, and each verify.
+    assert!(home["stackAgent"]["ThrottleInterval"].is_null(), "{home}");
+    // With a verify command, also every `verifyInterval` seconds, to prove it again.
+    assert_eq!(home["stackAgent"]["StartInterval"], 7200);
+    assert_eq!(home["stackAgent"]["RunAtLoad"], true);
+    assert_eq!(home["wantsBefore"], serde_json::json!(["setupLaunchAgents"]));
     let wants = home["wants"].as_str().unwrap();
     assert!(
         wants.contains(
             "deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack"
-        ) && wants.contains("--repository /consumer")
+        ) && wants.contains("--log /Users/me/Library/Logs/provable-deploy-stack.log")
+            && wants.contains("--timeout 3600")
+            && wants.contains("--retry-interval 900")
+            && wants.contains("--repository /consumer")
+            && wants.contains("--verify /bin/verify-stack")
             // It names no commit of its own, which would make every commit a different
             // build: the switch says the commit it was told it switches to.
             && wants.contains("--commit \"${PROVABLE_DEPLOY_COMMIT:-unknown}\"")
@@ -15856,6 +15783,8 @@ in {{
             && !wants.contains("deploy want home"),
         "{wants}"
     );
+    // With nothing declared the module declares nothing.
+    assert_eq!(home["none"], serde_json::json!({}));
     // The service it replaces is declared to the machine, by the deployment's name; and its
     // property list, when it changed and the service was deployed before, is loaded again
     // by provable's restart, confirmed running.
