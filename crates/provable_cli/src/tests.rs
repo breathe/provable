@@ -12060,6 +12060,8 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     let (key, public) = ssh_key(keys.path(), "channel");
     let (other, other_public) = ssh_key(keys.path(), "other");
     let ids = commits(repo.path(), &["one"]);
+    // The person's own Git settings name another program to sign with. It has no part in this.
+    run_in(repo.path(), "git", &["config", "gpg.ssh.program", "false"]);
     let nix = FakeNix::new(store.path(), vec![]);
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
@@ -13198,6 +13200,8 @@ fn real_nix_a_machine_answers_each_signed_request() {
         "user.email=test@example.invalid",
         "-c",
         "gpg.format=ssh",
+        "-c",
+        "gpg.ssh.program=ssh-keygen",
         "-c",
         &signer,
         "commit-tree",

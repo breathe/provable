@@ -83,6 +83,8 @@ fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path:
             "-c".into(),
             "gpg.format=ssh".into(),
             "-c".into(),
+            "gpg.ssh.program=ssh-keygen".into(),
+            "-c".into(),
             format!("user.signingkey={}", key.display()),
         ]);
     }

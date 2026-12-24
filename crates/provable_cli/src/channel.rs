@@ -1057,6 +1057,10 @@ pub fn public_of(key: &Path) -> Result<String, String> {
     Ok(bare(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Git's settings to sign and verify with `ssh-keygen`. A person's own settings may name
+/// another program, which signs their commits with their key and must not sign a channel.
+const BY_SSH_KEYGEN: [&str; 4] = ["-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen"];
+
 /// Whether `commit` in `repository` is signed by one of the SSH public keys `keys`: Git's
 /// own check (`git verify-commit`), with those keys as the only allowed signers.
 pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<bool, String> {
@@ -1068,7 +1072,7 @@ pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<boo
     let allowed = format!("gpg.ssh.allowedSignersFile={}", signers.display());
     let verified = git(
         repository,
-        &["-c", "gpg.format=ssh", "-c", &allowed, "verify-commit", commit],
+        &[&BY_SSH_KEYGEN[..], &["-c", &allowed, "verify-commit", commit]].concat(),
         None,
     );
     let _ = fs::remove_file(&signers);
@@ -1212,7 +1216,8 @@ fn commit_signed(
     };
     let mut commit = vec![];
     if let Some(signer) = &signer {
-        commit.extend(["-c", "gpg.format=ssh", "-c", signer.as_str()]);
+        commit.extend(BY_SSH_KEYGEN);
+        commit.extend(["-c", signer.as_str()]);
     }
     commit.extend(["commit-tree", tree, "-m", message]);
     if signer.is_some() {
