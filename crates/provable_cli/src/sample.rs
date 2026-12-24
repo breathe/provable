@@ -724,13 +724,14 @@ fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
 }
 
 /// A step's state as a reader is told it first: `reused` (nothing ran in this run), `ended`
-/// (its record is written), `running` (its log has begun), or `not started`.
+/// (its record is written), `running` (it has an event, as each has from when it began, or
+/// a log), or `not started`.
 fn step_word(found: &Read, stands: Option<&Reused>) -> &'static str {
     match (stands, &found.step_state) {
         (Some(_), _) => "reused",
         (None, Some(state)) if state == "Reused" => "reused",
         (None, Some(_)) => "ended",
-        (None, None) if found.log.is_empty() => "not started",
+        (None, None) if found.log.is_empty() && found.events.is_empty() => "not started",
         (None, None) => "running",
     }
 }
@@ -1531,6 +1532,30 @@ mod which_run {
         let pid = child.id();
         child.wait().unwrap();
         pid
+    }
+
+    /// A step has begun from its first event, whether or not its command has printed
+    /// anything: `provable show attempt` lists it then, and a sample says the same.
+    #[test]
+    fn a_step_that_prints_nothing_is_running_from_its_first_event() {
+        let run = "20261224T080000000Z-1";
+        let state = tempfile::tempdir().unwrap();
+        write_run(state.path(), run, std::process::id(), "check", &["quiet"]);
+        assert_eq!(
+            sample(&asked(state.path(), "quiet", None)).unwrap()["step"],
+            "not started"
+        );
+        fixture_event(state.path(), run, "quiet", r#"{"kind": "step", "phase": "started"}"#);
+        let log = crate::events::log(&state.path().join("runs").join(run), "quiet");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, "").unwrap();
+        let found = sample(&asked(state.path(), "quiet", None)).unwrap();
+        assert_eq!((&found["step"], &found["log_bytes"]), (&json!("running"), &json!(0)));
+        assert_eq!(
+            Run::of(state.path(), run).begun().unwrap(),
+            ["quiet"],
+            "as an attempt's reader is told"
+        );
     }
 
     #[test]
