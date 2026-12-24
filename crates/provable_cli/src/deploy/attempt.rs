@@ -310,12 +310,12 @@ fn forget_attempts(dir: &Path, step: &str) {
     }
 }
 
-/// Call `command` with the wanted path, `report` naming the file for its per-place report. As a
-/// check's command: in its own process group, every process of it stopped on the timeout, so a
-/// hung command neither holds the lock nor runs forever. Its output is the log of the
-/// attempt's step and nothing else is; it is given a channel for its events
-/// (`PROVABLE_EVENTS`), followed while it runs, as a check's command is. It holds `turn`, when
-/// given one, for as long as it runs.
+/// Call `command` with the wanted path. As a check's command: in its own process group,
+/// every process of it stopped on the timeout, so a hung command neither holds the lock nor
+/// runs forever. Its output is the log of the attempt's step and nothing else is; it is given
+/// a channel for its events (`PROVABLE_EVENTS`), followed while it runs, as a check's command
+/// is, and a file to write its report on each place to. It holds `turn`, when given one, for
+/// as long as it runs.
 pub(super) fn call(
     attempt: &Attempt,
     turn: Option<&InHand>,
@@ -323,90 +323,13 @@ pub(super) fn call(
     wanted: &Deployment,
     approved: Option<&str>,
 ) -> Called {
-    let dir = &attempt.dir;
-    let report = dir.join("report.json");
+    let report = attempt.dir.join("report.json");
     let _ = fs::remove_file(&report);
-    let (run_dir, log_path) = (attempt.run_dir(), attempt.log());
+    let log = attempt.log();
     // Where this call's output begins in the log: an attempt may call a command twice.
-    let before = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
-    let first = attempt.processes.borrow().is_empty();
+    let before = fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
     let started = SystemTime::now();
-    let supervised = fs::create_dir_all(log_path.parent().expect("logs/<step>.log"))
-        .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
-        .and_then(|out| {
-            attempt.say(match first {
-                true => serde_json::json!({ "kind": "step", "check": attempt.step, "phase": "started" }),
-                false => serde_json::json!({ "kind": "command", "phase": "started", "path": wanted.path }),
-            });
-            let mut program = std::process::Command::new(command);
-            program
-                .arg(&wanted.path)
-                .env(REPORT_VARIABLE, &report)
-                // The commit whose path it is called with: a command that switches to a
-                // configuration tells that configuration's own deployments which commit
-                // wants them, so the configuration need not hold its own commit.
-                .env(COMMIT_VARIABLE, &wanted.commit)
-                .env_remove(crate::hold::APPROVED_VARIABLE)
-                .env_remove(provable_events::VARIABLE)
-                .stdin(match turn {
-                    Some(turn) => turn.0.try_clone()?.into(),
-                    None => std::process::Stdio::null(),
-                });
-            if let Some(id) = approved {
-                program.env(crate::hold::APPROVED_VARIABLE, id);
-            }
-            let channel = crate::events::open(&run_dir).ok();
-            if let Some(channel) = &channel {
-                program.env(provable_events::VARIABLE, channel);
-            }
-            let limits = provable_supervise::Limits {
-                timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
-                ..Default::default()
-            };
-            let following = channel
-                .as_deref()
-                .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
-            // A verify may be a job of the service manager's. The job's environment is then
-            // the verify's own variables and what launchd gives every job of the user's,
-            // never the caller's: it does not differ with who asked.
-            let verify = attempt.step == "verify";
-            let said = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
-            let environment = program
-                .get_envs()
-                .filter_map(|(name, value)| Some((said(name), said(value?))))
-                .collect();
-            let scratch = run_dir.join("detached");
-            let detached = (verify && wanted.verify_detached).then(|| crate::detached::Job {
-                label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
-                program: command,
-                arguments: std::slice::from_ref(&wanted.path),
-                directory: dir,
-                environment: &environment,
-                log: &log_path,
-                scratch: &scratch,
-            });
-            let watched = crate::command::Watched {
-                run_dir: &run_dir,
-                step: attempt.step,
-                log_path: &log_path,
-                log: out,
-                // A verify command is predicted to write nothing to its standard error. A
-                // deploy command's goes to the log as its output does.
-                silent: verify,
-                following,
-                detached,
-                limits,
-                interrupted: &std::sync::atomic::AtomicBool::new(false),
-            };
-            let seen = crate::command::run(program, watched)?;
-            if first {
-                attempt.quiet.set(Some(seen.quiet));
-                let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.clone());
-                attempt.usage.replace(used);
-                *attempt.wrote.borrow_mut() = seen.wrote;
-            }
-            seen.supervised
-        });
+    let supervised = supervised(attempt, turn, command, wanted, approved, &report);
     let finished = SystemTime::now();
     let (exit, stopped) = match &supervised {
         Ok(s) => (
@@ -429,19 +352,11 @@ pub(super) fn call(
         "exit": exit,
         "stopped": stopped,
     }));
-    let mut output = read_from(&log_path, before, (OUTPUT_TAIL_BYTES * 4) as u64);
+    let mut output = read_from(&log, before, (OUTPUT_TAIL_BYTES * 4) as u64);
     if let Err(e) = &supervised {
         output.push_str(&format!("{command}: could not start: {e}\n"));
     }
-    let (places, places_cut) = match fs::metadata(&report) {
-        Ok(m) if m.len() <= PLACES_BYTES => match files::json(&report) {
-            Some(value) => (Some(value), false),
-            None => (None, true),
-        },
-        Ok(_) => (None, true),
-        Err(_) => (None, false),
-    };
-    let _ = fs::remove_file(&report);
+    let (places, places_cut) = reported(&report);
     Called {
         started,
         finished,
@@ -451,6 +366,108 @@ pub(super) fn call(
         places,
         places_cut,
     }
+}
+
+/// What the command wrote to its `report`, which is then removed; and whether it wrote
+/// something that is not kept, being over the limit or not JSON.
+fn reported(report: &Path) -> (Option<serde_json::Value>, bool) {
+    let places = match fs::metadata(report) {
+        Ok(m) if m.len() <= PLACES_BYTES => match files::json(report) {
+            Some(value) => (Some(value), false),
+            None => (None, true),
+        },
+        Ok(_) => (None, true),
+        Err(_) => (None, false),
+    };
+    let _ = fs::remove_file(report);
+    places
+}
+
+/// Run `command` to its end, its output going to the attempt's log.
+fn supervised(
+    attempt: &Attempt,
+    turn: Option<&InHand>,
+    command: &str,
+    wanted: &Deployment,
+    approved: Option<&str>,
+    report: &Path,
+) -> std::io::Result<provable_supervise::Supervision> {
+    let (run_dir, log_path) = (attempt.run_dir(), attempt.log());
+    fs::create_dir_all(log_path.parent().expect("logs/<step>.log"))?;
+    let log = fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+    let first = attempt.processes.borrow().is_empty();
+    attempt.say(match first {
+        true => serde_json::json!({ "kind": "step", "check": attempt.step, "phase": "started" }),
+        false => serde_json::json!({ "kind": "command", "phase": "started", "path": wanted.path }),
+    });
+    let mut program = std::process::Command::new(command);
+    program
+        .arg(&wanted.path)
+        .env(REPORT_VARIABLE, report)
+        // The commit whose path it is called with: a command that switches to a
+        // configuration tells that configuration's own deployments which commit
+        // wants them, so the configuration need not hold its own commit.
+        .env(COMMIT_VARIABLE, &wanted.commit)
+        .env_remove(crate::hold::APPROVED_VARIABLE)
+        .env_remove(provable_events::VARIABLE)
+        .stdin(match turn {
+            Some(turn) => turn.0.try_clone()?.into(),
+            None => std::process::Stdio::null(),
+        });
+    if let Some(id) = approved {
+        program.env(crate::hold::APPROVED_VARIABLE, id);
+    }
+    let channel = crate::events::open(&run_dir).ok();
+    if let Some(channel) = &channel {
+        program.env(provable_events::VARIABLE, channel);
+    }
+    let limits = provable_supervise::Limits {
+        timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
+        ..Default::default()
+    };
+    let following = channel
+        .as_deref()
+        .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
+    // A verify may be a job of the service manager's. The job's environment is then the
+    // verify's own variables and what launchd gives every job of the user's, never the
+    // caller's: it does not differ with who asked.
+    let verify = attempt.step == "verify";
+    let said = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+    let environment = program
+        .get_envs()
+        .filter_map(|(name, value)| Some((said(name), said(value?))))
+        .collect();
+    let scratch = run_dir.join("detached");
+    let detached = (verify && wanted.verify_detached).then(|| crate::detached::Job {
+        label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
+        program: command,
+        arguments: std::slice::from_ref(&wanted.path),
+        directory: &attempt.dir,
+        environment: &environment,
+        log: &log_path,
+        scratch: &scratch,
+    });
+    let watched = crate::command::Watched {
+        run_dir: &run_dir,
+        step: attempt.step,
+        log_path: &log_path,
+        log,
+        // A verify command is predicted to write nothing to its standard error. A deploy
+        // command's goes to the log as its output does.
+        silent: verify,
+        following,
+        detached,
+        limits,
+        interrupted: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let seen = crate::command::run(program, watched)?;
+    if first {
+        attempt.quiet.set(Some(seen.quiet));
+        let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.clone());
+        attempt.usage.replace(used);
+        *attempt.wrote.borrow_mut() = seen.wrote;
+    }
+    seen.supervised
 }
 
 /// The last lines of a command's output, split at newlines and carriage returns, each line
