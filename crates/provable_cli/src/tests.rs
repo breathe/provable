@@ -21058,160 +21058,15 @@ fn ends_of(folder: &Path, name: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// A service stopped by one that was killed, with whatever waited beside it killed too, as
-/// when the machine lost power: the record of the stop is all that is left. Whoever next has
-/// the turn settles it before anything else, once; it is not touched while somebody has the
-/// turn; and one that cannot be started stays open for the next.
-#[test]
-fn what_was_cut_short_on_a_service_is_settled_by_whoever_next_has_its_turn() {
-    use provable_effect::service::{self, Mode};
-    use provable_steps::transaction::End;
-    let work = tempfile::tempdir().unwrap();
-    let (log, runs) = (work.path().join("log"), work.path().join("runs"));
-    let says = |word: &str| format!("append {} {word}", log.display());
-    let stop = acts(
-        work.path(),
-        "stop",
-        &[&says("stop"), &format!("write {} no", runs.display())],
-    );
-    let start = acts(
-        work.path(),
-        "start",
-        &[&says("start"), &format!("write {} yes", runs.display())],
-    );
-    let broken = acts(work.path(), "broken", &[&says("broken"), "fail 1 no such program"]);
-    let health = acts(work.path(), "health", &[&format!("file {} holds yes", runs.display())]);
-    let name = format!("provable-test-settle-{}", std::process::id());
-    let folder = service::folder().unwrap();
-    fs::create_dir_all(&folder).unwrap();
-    let declared = folder.join(format!("{name}.json"));
-    let declare = |start: &str| {
-        let service = serde_json::json!({
-            "schema": "provable.service.v1",
-            "name": name,
-            "label": name,
-            "stop": [stop],
-            "start": [start],
-            "health": [health],
-        });
-        fs::write(&declared, service.to_string()).unwrap();
-    };
-    declare(&start);
-    let said = || {
-        let said = fs::read_to_string(&log).unwrap_or_default();
-        let _ = fs::remove_file(&log);
-        said.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
-    };
-    let cut_short = || {
-        drop(
-            service::transactions(&name)
-                .unwrap()
-                .begin("stopped", "check unit in run R")
-                .unwrap(),
-        );
-        fs::write(&runs, "no\n").unwrap();
-    };
-    let settle = || service::settle_if_left(&name, "a job");
-
-    // Nothing was begun: nothing is done.
-    fs::write(&runs, "yes\n").unwrap();
-    assert_eq!(settle(), Ok(None));
-
-    // Somebody has the turn: it is theirs, under way or to settle.
-    cut_short();
-    let turn = service::locked(&name, "another", &mut |_| {}).unwrap();
-    assert_eq!(settle(), Ok(None));
-    assert!(said().is_empty());
-    drop(turn);
-
-    // Nobody has: it is started, once, and says for whom it had been stopped.
-    let settled = settle().unwrap().expect("it was open");
-    assert_eq!(
-        (settled.end, settled.began.by.as_str()),
-        (End::Undone, "check unit in run R")
-    );
-    assert_eq!(settle(), Ok(None));
-    assert_eq!(said(), ["start"]);
-
-    // It ran after all: seen, and not started again.
-    cut_short();
-    fs::write(&runs, "yes\n").unwrap();
-    assert_eq!(settle().unwrap().unwrap().end, End::Undone);
-    assert!(said().is_empty());
-
-    // It cannot be started: that is said, and it stays open for the next.
-    cut_short();
-    declare(&broken);
-    assert!(settle().unwrap_err().contains("no such program"));
-    assert_eq!(said(), ["broken"]);
-    declare(&start);
-    assert_eq!(settle().unwrap().unwrap().end, End::Undone);
-    assert_eq!(said(), ["start"]);
-
-    // A configuration restarts it, as a transaction of its own, and after it what had been
-    // cut short is settled: the service is seen to run, and is not started again.
-    cut_short();
-    let restarted = service::restarting(&name, "a configuration", || {
-        assert_eq!(service::transactions(&name).unwrap().open().unwrap().len(), 2);
-        fs::write(&runs, "yes\n").unwrap();
-        Ok(())
-    });
-    assert!(restarted.unwrap().is_ok() && said().is_empty());
-    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
-    // One that fails is left open, and the next job starts the service.
-    let failed = service::restarting(&name, "a configuration", || -> Result<(), _> {
-        fs::write(&runs, "no\n").unwrap();
-        Err(service::Failed {
-            stage: service::Stage::Swap,
-            why: "no room".into(),
-        })
-    });
-    assert_eq!(failed.unwrap().unwrap_err().why, "no room");
-    let settled = settle().unwrap().expect("it was open");
-    assert_eq!(
-        (settled.end, settled.began.effect.as_str()),
-        (End::Uncertain, "restarted")
-    );
-    assert_eq!(said(), ["start"]);
-
-    // The next to borrow it settles it first, and then borrows a service that runs.
-    cut_short();
-    let borrowed = service::borrow(&name, Mode::Stopped, "check next in run S", &mut |_| {}).unwrap();
-    assert_eq!(said(), ["start", "stop"]);
-    borrowed.give_back().unwrap();
-    assert_eq!(said(), ["start"]);
-    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
-    let settled_by: Vec<_> = ends_of(&folder, &name)
-        .iter()
-        .map(|end| end.get("settled_by").and_then(|by| by.as_str()).map(str::to_owned))
-        .collect();
-    let job = Some("a job".to_owned());
-    assert_eq!(
-        settled_by,
-        [
-            job.clone(),
-            job.clone(),
-            job.clone(),
-            Some("a configuration".to_owned()),
-            None,
-            job,
-            Some("check next in run S".to_owned()),
-            None
-        ]
-    );
-    let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
-    let _ = fs::remove_file(&declared);
-    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
-}
-
 /// From every state a service can be left in (what is open on it, up to two, and whether it
 /// runs), everything that can come next does what a model of it says: nothing begun is lost,
 /// nothing is started that runs, and settling ends with the service running and nothing
 /// open, however often it was cut short. What is open and whether it runs is all there is
-/// to a state, so what holds of each step holds of every sequence of them.
+/// to a state, so what holds of each step holds of every sequence of them. Whoever next
+/// borrows a cut-short service also settles it first, recording who settled it.
 #[test]
 fn a_service_left_in_any_state_is_settled_as_the_model_says() {
-    use provable_effect::service;
+    use provable_effect::service::{self, Mode};
     use provable_steps::transaction::End;
     #[derive(Debug, Clone, PartialEq)]
     struct Left {
@@ -21277,9 +21132,18 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
 
     let work = tempfile::tempdir().unwrap();
     let (log, runs) = (work.path().join("log"), work.path().join("runs"));
-    let says = format!("append {} start", log.display());
-    let start = acts(work.path(), "start", &[&says, &format!("write {} yes", runs.display())]);
-    let broken = acts(work.path(), "broken", &[&says, "fail 1 no such program"]);
+    let says = |word: &str| format!("append {} {word}", log.display());
+    let stop = acts(
+        work.path(),
+        "stop",
+        &[&says("stop"), &format!("write {} no", runs.display())],
+    );
+    let start = acts(
+        work.path(),
+        "start",
+        &[&says("start"), &format!("write {} yes", runs.display())],
+    );
+    let broken = acts(work.path(), "broken", &[&says("start"), "fail 1 no such program"]);
     let health = acts(work.path(), "health", &[&format!("file {} holds yes", runs.display())]);
     let folder = service::folder().unwrap();
     fs::create_dir_all(&folder).unwrap();
@@ -21290,7 +21154,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
             "schema": "provable.service.v1",
             "name": name,
             "label": name,
-            "stop": ["/nowhere/stop"],
+            "stop": [stop],
             "start": [start],
             "health": [health],
         });
@@ -21345,7 +21209,13 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                     begin(effect);
                     run(false);
                 }
-                Next::Settled => assert_eq!(settle().unwrap().is_some(), !open.is_empty(), "{case}"),
+                Next::Settled => {
+                    let settled = settle().unwrap();
+                    assert_eq!(settled.is_some(), !open.is_empty(), "{case}");
+                    if let Some(settled) = settled {
+                        assert_eq!(settled.began.by, "one killed", "{case}");
+                    }
+                }
                 Next::SettledWhileHeld => {
                     let turn = service::locked(&name, "another", &mut |_| {}).unwrap();
                     assert_eq!(settle(), Ok(None), "{case}");
@@ -21353,7 +21223,11 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                 }
                 Next::SettledInVain => {
                     declare(&broken);
-                    assert_eq!(settle().is_err(), !open.is_empty() && !running, "{case}");
+                    let outcome = settle();
+                    assert_eq!(outcome.is_err(), !open.is_empty() && !running, "{case}");
+                    if let Err(why) = outcome {
+                        assert!(why.contains("no such program"), "{case}: {why}");
+                    }
                     declare(&start);
                 }
                 Next::SettledAndKilled => {
@@ -21363,6 +21237,11 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                 }
                 Next::Restarted => {
                     let done = service::restarting(&name, "a configuration", || {
+                        assert_eq!(
+                            service::transactions(&name).unwrap().open().unwrap().len(),
+                            open.len() + 1,
+                            "{case}"
+                        );
                         run(true);
                         Ok(())
                     });
@@ -21376,7 +21255,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                             why: "no room".into(),
                         })
                     });
-                    done.unwrap().unwrap_err();
+                    assert_eq!(done.unwrap().unwrap_err().why, "no room", "{case}");
                 }
             }
             let (then, asked) = model(&left, next);
@@ -21392,7 +21271,8 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
             assert_eq!(settle(), Ok(None), "{case}");
             assert_eq!((is_left(), starts()), (ends, asked), "{case}, then settled twice");
             // What was stopped is as it was. Which version runs after anything else was cut
-            // short was not looked at, and is said to be uncertain.
+            // short was not looked at, and is said to be uncertain; and each settled
+            // transaction names who settled it.
             for path in fs::read_dir(&records)
                 .into_iter()
                 .flatten()
@@ -21410,9 +21290,39 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                     (_, true) => End::Kept,
                 };
                 assert_eq!(ended["end"], serde_json::to_value(expected).unwrap(), "{case}: {began}");
+                let expected_settler = match (next, ended["settled_by"].is_null()) {
+                    (_, true) => None,
+                    (Next::Restarted, false) => Some("a configuration"),
+                    (_, false) => Some("a job"),
+                };
+                assert_eq!(ended["settled_by"].as_str(), expected_settler, "{case}: {began}");
             }
         }
     }
+
+    // The next to borrow a cut-short service settles it first, then borrows a running one,
+    // recording itself as `settled_by` (and `None` for its own normal end).
+    let _ = fs::remove_dir_all(&records);
+    let _ = fs::remove_file(&log);
+    declare(&start);
+    begin("stopped");
+    run(false);
+    let said = || {
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        said.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let borrowed = service::borrow(&name, Mode::Stopped, "check next in run S", &mut |_| {}).unwrap();
+    assert_eq!(said(), ["start", "stop"]);
+    borrowed.give_back().unwrap();
+    assert_eq!(said(), ["start"]);
+    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
+    let settled_by: Vec<_> = ends_of(&folder, &name)
+        .iter()
+        .map(|end| end.get("settled_by").and_then(|by| by.as_str()).map(str::to_owned))
+        .collect();
+    assert_eq!(settled_by, [Some("check next in run S".to_owned()), None]);
+
     let _ = fs::remove_dir_all(&records);
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
