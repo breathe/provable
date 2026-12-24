@@ -24,7 +24,7 @@ use provable_judgement::short;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::timestamp;
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::base64;
+use provable_trust::base64::base64;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -15,7 +15,7 @@
 
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::base64;
+use provable_trust::base64::base64;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;

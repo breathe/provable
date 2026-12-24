@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod algorithms;
+pub mod base64;
 pub mod curl;
 pub mod hardware;
 pub mod vault;

@@ -21,7 +21,8 @@ use crate::roots::{Released, mark_used};
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
 use provable_records::{Schema, digest, hash};
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::{Key, base64};
+use provable_trust::base64::{base64, unbase64};
+use provable_trust::hardware::Key;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -2334,7 +2335,7 @@ pub fn signer_of(repository: &Path, commit: &str) -> Option<String> {
     let body = armored
         .strip_prefix("-----BEGIN SSH SIGNATURE-----")?
         .strip_suffix("-----END SSH SIGNATURE-----")?;
-    let bytes = provable_trust::hardware::unbase64(body)?;
+    let bytes = unbase64(body).ok()?;
     // An SSH signature: `SSHSIG`, a version, then the public key as SSH writes a string.
     let rest = bytes.strip_prefix(b"SSHSIG")?.get(4..)?;
     let string = |from: &[u8]| -> Option<Vec<u8>> {

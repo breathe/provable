@@ -6,6 +6,7 @@
 //! and opens a secret. A handle is a file that is useless on any other machine. The key
 //! signs with ECDSA over NIST P-256 and SHA-256 and gives the raw signature, `r` then `s`.
 
+use crate::base64::{base64, unbase64};
 use sha2::{Digest, Sha512};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -171,42 +172,6 @@ pub fn asks_presence(handle: &Path) -> bool {
     std::fs::read_to_string(handle).is_ok_and(|text| text.trim_start().starts_with("mldsa65-presence:"))
 }
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// `bytes` in base64, padded.
-pub fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = u32::from(chunk[0]) << 16
-            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-/// The bytes `text` is the base64 of; none when a character of it is no base64.
-pub fn unbase64(text: &str) -> Option<Vec<u8>> {
-    let mut out = vec![];
-    let (mut n, mut bits) = (0u32, 0);
-    for c in text.bytes().filter(|c| *c != b'=') {
-        n = n << 6 | ALPHABET.iter().position(|a| *a == c)? as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((n >> bits) as u8);
-            n &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
-
 /// `bytes` with its length before it, as SSH writes a string.
 fn string(bytes: &[u8]) -> Vec<u8> {
     let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
@@ -244,7 +209,7 @@ pub fn armor(public: &str, namespace: &str, raw: &[u8; 64]) -> Result<String, St
     if fields.next() != Some("ecdsa-sha2-nistp256") {
         return Err(wrong());
     }
-    let key = fields.next().and_then(unbase64).ok_or_else(wrong)?;
+    let key = fields.next().and_then(|key| unbase64(key).ok()).ok_or_else(wrong)?;
     let mut numbers = mpint(&raw[..32]);
     numbers.extend(mpint(&raw[32..]));
     let mut signature = string(b"ecdsa-sha2-nistp256");

@@ -24,7 +24,8 @@ use provable_judgement::{Pass, Recheck, Since, rechecks, since};
 use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
-use provable_trust::hardware::{Key, base64};
+use provable_trust::base64::{base64, unbase64};
+use provable_trust::hardware::Key;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,11 +85,11 @@ fn object(name: &Name) -> Option<(String, bool, String)> {
 pub fn verifies(public: &str, message: &[u8], signature: &str) -> Result<bool, String> {
     use ml_dsa::signature::Verifier as _;
     use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
-    let key = provable_trust::vault::unbase64(public)?;
+    let key = unbase64(public)?;
     let key = EncodedVerifyingKey::<MlDsa65>::try_from(&key[..])
         .map_err(|_| format!("a key of {} bytes is not an ML-DSA-65 public key", key.len()))?;
     let key = VerifyingKey::<MlDsa65>::decode(&key);
-    let signature = provable_trust::vault::unbase64(signature)?;
+    let signature = unbase64(signature)?;
     let Ok(signature) = EncodedSignature::<MlDsa65>::try_from(&signature[..]) else {
         return Ok(false);
     };

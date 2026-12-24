@@ -1,4 +1,5 @@
 use super::*;
+use crate::base64::unbase64;
 use std::fs;
 
 /// An authority is had only through a route the machine names, and only from a file that is
@@ -652,8 +653,8 @@ fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
     // What the provider is given of the key: its two coordinates, and the name tokens use.
     let key = vault::jwk(&public).unwrap();
     assert_eq!((key["kty"].as_str(), key["crv"].as_str()), (Some("EC"), Some("P-256")));
-    assert_eq!(vault::unbase64(key["x"].as_str().unwrap()).unwrap().len(), 32);
-    assert_eq!(vault::unbase64(key["y"].as_str().unwrap()).unwrap().len(), 32);
+    assert_eq!(unbase64(key["x"].as_str().unwrap()).unwrap().len(), 32);
+    assert_eq!(unbase64(key["y"].as_str().unwrap()).unwrap().len(), 32);
     let kid = vault::key_id(&public);
     assert_eq!(key["kid"].as_str(), Some(kid.as_str()));
 
@@ -715,8 +716,7 @@ fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
         let token = field("subject_token");
         let parts: Vec<&str> = token.split('.').collect();
         assert_eq!(parts.len(), 3, "{token}");
-        let json =
-            |part: &str| -> serde_json::Value { serde_json::from_slice(&vault::unbase64(part).unwrap()).unwrap() };
+        let json = |part: &str| -> serde_json::Value { serde_json::from_slice(&unbase64(part).unwrap()).unwrap() };
         let (header, claims) = (json(parts[0]), json(parts[1]));
         assert_eq!(
             (header["alg"].as_str(), header["kid"].as_str()),
@@ -727,7 +727,7 @@ fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
         assert_eq!(claims["aud"], format!("https:{audience}"));
         assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), 300);
         // The signature is what the hardware key gave, over the first two parts.
-        assert_eq!(vault::unbase64(parts[2]).unwrap(), [b'S'; 64]);
+        assert_eq!(unbase64(parts[2]).unwrap(), [b'S'; 64]);
         (
             200,
             serde_json::json!({ "access_token": "minted", "expires_in": 3600 }).to_string(),
@@ -872,14 +872,13 @@ fn an_apps_token_is_made_by_a_key_the_vault_signs_with() {
             .find_map(|line| line.strip_prefix("Authorization: Bearer "))
             .unwrap();
         let (said, signature) = own.rsplit_once('.').unwrap();
-        assert_eq!(vault::unbase64(signature).unwrap(), b"signed");
+        assert_eq!(unbase64(signature).unwrap(), b"signed");
         assert_eq!(
-            vault::unbase64(&digest.lock().unwrap()).unwrap(),
+            unbase64(&digest.lock().unwrap()).unwrap(),
             sha2::Sha256::digest(said).to_vec()
         );
         let (header, claims) = said.split_once('.').unwrap();
-        let json =
-            |part: &str| -> serde_json::Value { serde_json::from_slice(&vault::unbase64(part).unwrap()).unwrap() };
+        let json = |part: &str| -> serde_json::Value { serde_json::from_slice(&unbase64(part).unwrap()).unwrap() };
         assert_eq!(json(header)["alg"], "RS256");
         let claims = json(claims);
         assert_eq!(claims["iss"], "Iv1.app");
