@@ -1079,6 +1079,13 @@ fn push(flake: &Path, remote: &str, at: &str, reference: &str, turn: Option<&Tur
         .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
 
+/// Have `reference` name `at`, only from the commit it was judged at (`from`; none: only when
+/// there is no such ref): another that moved it meanwhile wins.
+fn move_ref(repository: &Path, reference: &str, at: &str, from: Option<&str>) -> Result<(), String> {
+    let none = "0".repeat(40);
+    git(repository, &["update-ref", reference, at, from.unwrap_or(&none)], None).map(drop)
+}
+
 /// An authority that signs, as a machine has it: a key in a file (one that is kept so, or a
 /// sealed one, unsealed for as long as this value is), or a key its hardware holds.
 pub struct Held {
@@ -1819,10 +1826,7 @@ fn set(
     if channel.source.is_some() {
         git(flake, &["update-ref", &source_reference(&channel.target), commit], None)?;
     }
-    // Only from the commit that was judged: another gate that moved the ref meanwhile wins.
-    let zero = "0".repeat(40);
-    let from = may.from().unwrap_or(&zero);
-    git(flake, &["update-ref", &reference, at, from], None).map(|_| ())
+    move_ref(flake, &reference, at, may.from())
 }
 
 /// Every offer of `channel` for `system`, as `<system>-<offer>` and its store path.
@@ -2093,12 +2097,7 @@ pub fn publish_verified(repository: &Path, proved: &Proved, to: &Publication) ->
     if let Some(remote) = remote {
         push(repository, remote, &at, &reference, to.turn)?;
     }
-    let zero = "0".repeat(40);
-    git(
-        repository,
-        &["update-ref", &reference, &at, before.as_deref().unwrap_or(&zero)],
-        None,
-    )?;
+    move_ref(repository, &reference, &at, before.as_deref())?;
     Ok(VerifiedRef::Moved {
         reference,
         at,
@@ -2199,16 +2198,10 @@ pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result
     let message = format!("{} at {}: {}", took.input, took.commit, took.ended);
     let parents: Vec<&str> = before.iter().map(String::as_str).collect();
     let at = commit_signed(repository, tree.trim(), &message, &parents, &signing)?;
-    let at = at.trim().to_owned();
     if let Some(remote) = to.remote {
         push(repository, remote, &at, &reference, to.turn)?;
     }
-    let zero = "0".repeat(40);
-    git(
-        repository,
-        &["update-ref", &reference, &at, before.as_deref().unwrap_or(&zero)],
-        None,
-    )?;
+    move_ref(repository, &reference, &at, before.as_deref())?;
     Ok(TookSaid {
         reference,
         at,

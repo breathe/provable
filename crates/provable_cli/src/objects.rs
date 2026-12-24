@@ -240,23 +240,10 @@ impl Objects {
                 }
             }
             Objects::Store { .. } => {
-                let mut next: Option<String> = None;
-                loop {
-                    let mut asked = format!("?list-type=2&prefix={}", coded(&format!("{prefix}/")));
-                    if let Some(token) = &next {
-                        asked = format!("?continuation-token={}&{}", coded(token), &asked[1..]);
-                    }
-                    let (status, body) = self.request(&asked, with, None)?;
-                    if status != "200" {
-                        return Err(self.refused(&asked, with, &status, &body));
-                    }
-                    let page = String::from_utf8_lossy(&body);
-                    names.extend(within(&page, "Key"));
-                    next = within(&page, "NextContinuationToken").into_iter().next();
-                    if next.is_none() || within(&page, "IsTruncated").first().map(String::as_str) != Some("true") {
-                        break;
-                    }
-                }
+                self.pages(&format!("&prefix={}", coded(&format!("{prefix}/"))), with, |page| {
+                    names.extend(within(page, "Key"));
+                    Ok(())
+                })?
             }
         }
         names.sort();
@@ -268,17 +255,7 @@ impl Objects {
         if self.get(name, with)?.is_some() {
             return Ok(false);
         }
-        match self {
-            Objects::Folder(folder) => {
-                files::replace(&folder.join(name), bytes)?;
-            }
-            Objects::Store { .. } => {
-                let (status, body) = self.request(name, with, Some(Sends::Bytes(bytes)))?;
-                if status != "200" {
-                    return Err(self.refused(name, with, &status, &body));
-                }
-            }
-        }
+        self.replace(name, bytes, with)?;
         Ok(true)
     }
 
@@ -350,18 +327,9 @@ impl Objects {
                 } else {
                     format!("{prefix}/")
                 };
-                let mut next: Option<String> = None;
-                loop {
-                    let mut asked = format!("?list-type=2&delimiter=%2F&prefix={}", coded(&folder));
-                    if let Some(token) = &next {
-                        asked = format!("?continuation-token={}&{}", coded(token), &asked[1..]);
-                    }
-                    let (status, body) = self.request(&asked, with, None)?;
-                    if status != "200" {
-                        return Err(self.refused(&asked, with, &status, &body));
-                    }
-                    let page = String::from_utf8_lossy(&body);
-                    for contents in within(&page, "Contents") {
+                let asked = format!("&delimiter=%2F&prefix={}", coded(&folder));
+                self.pages(&asked, with, |page| {
+                    for contents in within(page, "Contents") {
                         let (Some(name), Some(written)) = (
                             within(&contents, "Key").into_iter().next(),
                             within(&contents, "LastModified").into_iter().next(),
@@ -377,15 +345,36 @@ impl Objects {
                             ))?;
                         found.push(Listed { name, written });
                     }
-                    next = within(&page, "NextContinuationToken").into_iter().next();
-                    if next.is_none() || within(&page, "IsTruncated").first().map(String::as_str) != Some("true") {
-                        break;
-                    }
-                }
+                    Ok(())
+                })?;
             }
         }
         found.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(found)
+    }
+
+    /// Read what a store lists for `asked`, a page at a time (`ListObjectsV2`).
+    fn pages(
+        &self,
+        asked: &str,
+        with: Option<&Acquired>,
+        mut read: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut from = String::new();
+        loop {
+            let asked = format!("?{from}list-type=2{asked}");
+            let (status, body) = self.request(&asked, with, None)?;
+            if status != "200" {
+                return Err(self.refused(&asked, with, &status, &body));
+            }
+            let page = String::from_utf8_lossy(&body);
+            read(&page)?;
+            let next = within(&page, "NextContinuationToken").into_iter().next();
+            match next.filter(|_| within(&page, "IsTruncated").first().is_some_and(|cut| cut == "true")) {
+                Some(token) => from = format!("continuation-token={}&", coded(&token)),
+                None => return Ok(()),
+            }
+        }
     }
 }
 

@@ -26,7 +26,7 @@ use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
 use provable_trust::hardware::{Helper, base64};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -125,6 +125,28 @@ impl Place {
         })
     }
 
+    /// Whether what is at `at` is signed as it says, by a key that is pinned; the error is
+    /// why its word is not taken.
+    fn vouched(
+        &self,
+        at: &str,
+        (algorithm, public, signature): (&str, &str, &str),
+        message: &[u8],
+    ) -> Result<(), String> {
+        if algorithm != COSIGN || !self.pinned(public) {
+            return Err(format!(
+                "{at} is signed by {algorithm} {}, which is not among the target's passKeys",
+                short(public)
+            ));
+        }
+        match verifies(public, message, signature)? {
+            true => Ok(()),
+            false => Err(format!(
+                "{at}: its signature by {COSIGN} {} does not verify",
+                short(public)
+            )),
+        }
+    }
     /// The record `name` as it is shared, checked: a pass by its signature and its key, a
     /// manifest by its name. None when nothing is shared under the name.
     pub(crate) fn take(&self, name: &Name) -> Result<Option<Taken>, String> {
@@ -149,26 +171,14 @@ impl Place {
         }
         let shared: SharedPass =
             provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared pass: {e}"))?;
-        if shared.algorithm != COSIGN || !self.pinned(&shared.public) {
-            return Err(format!(
-                "{at} is signed by {} {}, which is not among the target's passKeys",
-                shared.algorithm,
-                short(&shared.public)
-            ));
-        }
         if shared.key != hash {
             return Err(format!("{at} holds a pass for another key, {}", shared.key));
         }
-        if !verifies(
-            &shared.public,
+        self.vouched(
+            &at,
+            (&shared.algorithm, &shared.public, &shared.signature),
             &signed(&shared.key, shared.record.as_bytes()),
-            &shared.signature,
-        )? {
-            return Err(format!(
-                "{at}: its signature by {COSIGN} {} does not verify",
-                short(&shared.public)
-            ));
-        }
+        )?;
         Ok(Some(Taken {
             record: shared.record.clone().into_bytes(),
             signed: Some(shared),
@@ -326,8 +336,7 @@ pub fn share(
         url: place.url.clone(),
         ..Default::default()
     };
-    // The key is asked for once, and only when there is something to sign.
-    let mut public: Option<String> = None;
+    let signing = Signing::of(signer, place);
     for name in names {
         let Some((to, true, key)) = object(name) else {
             continue;
@@ -353,20 +362,14 @@ pub fn share(
                 place.objects.put(&to, &bytes, writes)?;
             }
         }
-        let public = match &public {
-            Some(public) => public.clone(),
-            None => public.insert(signing_key(signer, place)?).clone(),
-        };
         let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
-        let signature = signer
-            .helper
-            .sign_bytes(&signer.handle, &signed(&key, text.as_bytes()))?;
+        let (public, signature) = signing.sign(&signed(&key, text.as_bytes()))?;
         let shared = SharedPass {
             key,
             record: text,
             algorithm: COSIGN.into(),
             public,
-            signature: base64(&signature),
+            signature,
         };
         let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
         if place.objects.put(&to, &bytes, writes)? {
@@ -378,23 +381,49 @@ pub fn share(
     Ok(sharing)
 }
 
-/// The public key a machine signs what it shares with, when it is one the target pins.
-fn signing_key(signer: &Signer, place: &Place) -> Result<String, String> {
-    let line = signer.helper.public(&signer.handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != COSIGN {
-        return Err(format!(
-            "the key that signs shared passes is {algorithm:?}: only an {COSIGN} key signs one"
-        ));
+/// A machine's signing of what it shares: its public key is asked for once, and only when
+/// there is something to sign.
+struct Signing<'a> {
+    signer: &'a Signer,
+    place: &'a Place,
+    public: OnceCell<String>,
+}
+
+impl<'a> Signing<'a> {
+    fn of(signer: &'a Signer, place: &'a Place) -> Signing<'a> {
+        Signing {
+            signer,
+            place,
+            public: OnceCell::new(),
+        }
     }
-    if !place.pinned(key) {
-        return Err(format!(
-            "this machine's key ({COSIGN} {}) is not among the target's passKeys, so no gate would take a pass it signed",
-            short(key)
-        ));
+
+    /// The public key, which is one the target pins, and its signature of `message`.
+    fn sign(&self, message: &[u8]) -> Result<(String, String), String> {
+        let public = match self.public.get() {
+            Some(public) => public,
+            None => {
+                let key = self.key()?;
+                self.public.get_or_init(|| key)
+            }
+        };
+        let signature = self.signer.helper.sign_bytes(&self.signer.handle, message)?;
+        Ok((public.clone(), base64(&signature)))
     }
-    Ok(key.to_owned())
+
+    /// The public key of the machine, when it is one the target pins.
+    fn key(&self) -> Result<String, String> {
+        let line = self.signer.helper.public(&self.signer.handle)?;
+        let (algorithm, key) = line.trim().split_once(' ').unwrap_or((&line, ""));
+        let key = key.split_whitespace().next().unwrap_or_default();
+        if algorithm != COSIGN || !self.place.pinned(key) {
+            return Err(format!(
+                "this machine's key ({algorithm} {}) is not among the target's passKeys, which are {COSIGN} keys, so no gate would take its word",
+                short(key)
+            ));
+        }
+        Ok(key.to_owned())
+    }
 }
 
 /// One run of a pass again, as it is shared (`provable/rechecks/<key>/<run>.json` beside
@@ -446,7 +475,7 @@ pub fn share_rechecks(
     signer: &Signer,
     passes: &[Name],
 ) -> Result<usize, String> {
-    let mut public: Option<String> = None;
+    let signing = Signing::of(signer, place);
     let mut written = 0;
     for pass in passes {
         let Some((_, true, key)) = object(pass) else { continue };
@@ -460,20 +489,14 @@ pub fn share_rechecks(
                 .map_err(|e| format!("{name}: {e}"))?
                 .ok_or(format!("{name} is no longer in this machine's records"))?;
             let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
-            let public = match &public {
-                Some(public) => public.clone(),
-                None => public.insert(signing_key(signer, place)?).clone(),
-            };
-            let signature = signer
-                .helper
-                .sign_bytes(&signer.handle, &signed_recheck(&key, &recheck.run, text.as_bytes()))?;
+            let (public, signature) = signing.sign(&signed_recheck(&key, &recheck.run, text.as_bytes()))?;
             let shared = SharedRecheck {
                 key: key.clone(),
                 run: recheck.run.clone(),
                 record: text,
                 algorithm: COSIGN.into(),
                 public,
-                signature: base64(&signature),
+                signature,
             };
             let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
             let to = format!("provable/rechecks/{key}/{}.json", recheck.run);
@@ -501,28 +524,16 @@ impl Place {
             let at = self.objects.named(&name);
             let shared: SharedRecheck =
                 provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared recheck: {e}"))?;
-            if shared.algorithm != COSIGN || !self.pinned(&shared.public) {
-                return Err(format!(
-                    "{at} is signed by {} {}, which is not among the target's passKeys",
-                    shared.algorithm,
-                    short(&shared.public)
-                ));
-            }
             let recheck: Recheck = provable_records::decode(shared.record.as_bytes())
                 .map_err(|e| format!("{at} holds no recheck: {e}"))?;
             if shared.key != key || recheck.key != key || recheck.run != shared.run {
                 return Err(format!("{at} holds a recheck of another pass or run"));
             }
-            if !verifies(
-                &shared.public,
+            self.vouched(
+                &at,
+                (&shared.algorithm, &shared.public, &shared.signature),
                 &signed_recheck(&shared.key, &shared.run, shared.record.as_bytes()),
-                &shared.signature,
-            )? {
-                return Err(format!(
-                    "{at}: its signature by {COSIGN} {} does not verify",
-                    short(&shared.public)
-                ));
-            }
+            )?;
             seen.push(recheck);
         }
         Ok(seen)
@@ -691,19 +702,7 @@ impl Place {
         if let Some(why) = self.of_another(told.project()) {
             return Err(format!("{at} {why}"));
         }
-        let (algorithm, public, signature) = told.signature();
-        if algorithm != COSIGN || !self.pinned(public) {
-            return Err(format!(
-                "{at} is signed by {algorithm} {}, which is not among the target's passKeys",
-                short(public)
-            ));
-        }
-        if !verifies(public, &told.signed(), signature)? {
-            return Err(format!(
-                "{at}: its signature by {COSIGN} {} does not verify",
-                short(public)
-            ));
-        }
+        self.vouched(&at, told.signature(), &told.signed())?;
         Ok(Some(told))
     }
 }
@@ -773,17 +772,8 @@ fn tell<T: OfPart>(
     if place.objects.get(&object, place.reads.as_ref())?.is_some() {
         return Ok(false);
     }
-    let line = signer.helper.public(&signer.handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != COSIGN || !place.pinned(public) {
-        return Err(format!(
-            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its word",
-            short(public)
-        ));
-    }
-    let signature = base64(&signer.helper.sign_bytes(&signer.handle, &told.signed())?);
-    let bytes = project::encode(&told.sealed(public.into(), signature))?;
+    let (public, signature) = Signing::of(signer, place).sign(&told.signed())?;
+    let bytes = project::encode(&told.sealed(public, signature))?;
     place.objects.put(&object, &bytes, writes)
 }
 
