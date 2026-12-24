@@ -124,7 +124,7 @@ pub struct GateReport {
     pub unread_claim: Result<Option<String>, String>,
     /// The run that was of this commit's tree before it was a commit, and how much of what
     /// the target requires it proved: said, and no part of the judgement.
-    pub earlier: Option<crate::earlier::Earlier>,
+    pub earlier: Option<provable_observation::earlier::Earlier>,
 }
 
 impl GateReport {
@@ -858,7 +858,7 @@ pub fn judge(
     let answered = gate.answer(sharing.as_ref(), request, &admission);
     // Looked for once the commit is judged, so it can have had no say in that.
     let earlier = subject.as_ref().and_then(|subject| {
-        crate::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
+        provable_observation::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
     });
     Ok(GateReport {
         earlier,

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// How many runs are looked at, the newest first: one small record is read of each.
-pub const RUNS: usize = 50;
+const RUNS: usize = 50;
 /// And how many of the same tree have their steps read.
 const OF_THE_TREE: usize = 5;
 
