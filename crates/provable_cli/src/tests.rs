@@ -619,6 +619,47 @@ fn no_cache() -> CacheConfig {
     }
 }
 
+/// A cache rooted at `root` with a generous budget, for checks that store outputs or slots.
+fn cache_in(root: &Path) -> CacheConfig {
+    CacheConfig {
+        root: root.into(),
+        budget: Some(1 << 30),
+        slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+    }
+}
+
+/// Options for a run of every check of `.`, with its state in `state` and no cache.
+fn plain_options(state: &Path) -> Options {
+    Options {
+        flake: PathBuf::from("."),
+        state: state.into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    }
+}
+
+/// Options for a gate run on `flake`'s `main` target, publishing, with its state in `state`
+/// and no cache.
+fn plain_gate_options(flake: &Path, state: &Path) -> crate::gate::GateOptions {
+    crate::gate::GateOptions {
+        flake: flake.into(),
+        state: state.into(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+        cache_root: no_cache().root,
+        wait: Default::default(),
+        wait_poll: Default::default(),
+        publish: true,
+        hints: vec![],
+    }
+}
+
 /// The program a test's check runs in place of a script: provable's own test tool (see
 /// `src/test_tool.rs`), built beside this test program, copied to `name` in `dir` and told
 /// its `steps`. It uses nothing of the machine's, and a step that does not hold says which.
@@ -641,17 +682,20 @@ fn publish(
     crate::channel::publish(nix, flake, cache, may, channel, message, to)
 }
 
+/// The program `name` built beside this test binary: the nearest ancestor folder that holds it.
+fn built_binary(name: &str) -> PathBuf {
+    let built = std::env::current_exe().unwrap();
+    built
+        .ancestors()
+        .map(|folder| folder.join(name))
+        .find(|binary| binary.is_file())
+        .unwrap_or_else(|| panic!("{name} is in no folder above {}", built.display()))
+}
+
 /// The test tool copied to `name` in `dir`, with no steps beside it: for a command a flake
 /// declares, which gives the steps as its arguments after `--steps`.
 fn test_tool_as(dir: &Path, name: &str) -> PathBuf {
-    // This test program is somewhere under the folder Cargo built into, and the tool is in
-    // that folder: the nearest one above that holds it.
-    let built = std::env::current_exe().unwrap();
-    let tool = built
-        .ancestors()
-        .map(|folder| folder.join("provable_test_tool"))
-        .find(|tool| tool.is_file())
-        .unwrap_or_else(|| panic!("the test tool is in no folder above {}", built.display()));
+    let tool = built_binary("provable_test_tool");
     let path = dir.join(name);
     fs::copy(&tool, &path).unwrap_or_else(|error| panic!("the test tool {}: {error}", tool.display()));
     path
@@ -739,17 +783,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     );
     let fail = acts(store.path(), "fail", &["warn broken", "exit 3"]);
     let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
     assert!(std::env::var("CARGO_MANIFEST_DIR").is_ok());
@@ -943,17 +977,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
             },
         ],
     );
-    let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let mut options = plain_options(state.path());
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
     for outcome in &report.outcomes {
@@ -1023,14 +1047,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
     .unwrap();
     let options = Options {
         flake: flake.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -1055,18 +1072,7 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
     use provable_steps::runs::{Asked, Kind};
     let repo = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec![
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     let system = NixCli.system().unwrap();
     test_tool_as(repo.path(), "tool");
     fs::create_dir(repo.path().join("src")).unwrap();
@@ -1103,14 +1109,9 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
     let first = git(&["rev-parse", "HEAD"]);
     let options = |of: Of, only: &[&str]| Options {
         flake: repo.path().into(),
-        state: state.path().into(),
         only: only.iter().map(|name| (*name).to_owned()).collect(),
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
         of,
+        ..plain_options(state.path())
     };
     let said = |report: &crate::check::Report, check: &str| {
         fs::read_to_string(report.run_dir.join("logs").join(format!("{check}.log"))).unwrap()
@@ -1220,18 +1221,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     use provable_steps::runs::{Asked, Kind};
     let repo = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec![
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     let system = NixCli.system().unwrap();
     test_tool_as(repo.path(), "tool");
     fs::create_dir(repo.path().join("src")).unwrap();
@@ -1263,14 +1253,9 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
             &NixCli,
             &Options {
                 flake: repo.path().into(),
-                state: state.path().into(),
                 only: only.iter().map(|name| (*name).to_owned()).collect(),
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
                 of,
+                ..plain_options(state.path())
             },
         )
     };
@@ -1382,16 +1367,8 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     let judged = crate::gate::gate(
         &NixCli,
         &crate::gate::GateOptions {
-            flake: repo.path().into(),
-            state: state.path().into(),
-            target: "main".into(),
             commit: Some("main".into()),
-            cache: Default::default(),
-            cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), state.path())
         },
     )
     .unwrap();
@@ -1466,17 +1443,11 @@ fn real_nix_a_run_holds_what_it_reads_until_it_ends() {
 
     let options = Options {
         flake: flake.path().into(),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let report = std::thread::scope(|scope| {
         let run = scope.spawn(|| check(&NixCli, &options).unwrap());
@@ -1583,12 +1554,7 @@ fn real_nix_a_flake_asks_for_a_recheck_behind_every_run() {
         )
         .unwrap();
     };
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
+    let provable = built_binary("provable");
     let checked = || {
         let output = std::process::Command::new(&provable)
             .args(["prove", "--flake"])
@@ -1645,17 +1611,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         ],
     );
     let nix = FakeNix::new(store.path(), vec![spec("moves", &program, &src)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: PathBuf::from("state"),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(&PathBuf::from("state"));
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
     assert!(report.run_dir.is_absolute());
@@ -1776,18 +1732,11 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         .borrow_mut()
         .insert("hooked.drv".into(), dev_env(&variables, "echo hello"));
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache_root.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
 
     let first = check(&nix, &options).unwrap();
@@ -2155,18 +2104,8 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     let cache = tempfile::tempdir().unwrap();
     let options = Options {
         flake: flake.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
 
     // An input the flake does not lock is refused, and provable leaves flake.lock as it was:
@@ -2286,19 +2225,8 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     };
     let nix = FakeNix::new(store.path(), vec![cached("unit", &src1)]);
     let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache_root.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache_root.path()),
+        ..plain_options(state.path())
     };
 
     let first = check(&nix, &options).unwrap();
@@ -2408,17 +2336,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         store.path(),
         vec![timed("a_slow", &hang, Some(1)), timed("b_strays", &leave, None)],
     );
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let gone = |report: &crate::check::Report, name: &str| {
         // In a process namespace of its own (Linux), the job's id as the command says it
         // names a process only there: nothing here can be asked about it by that number.
@@ -3261,19 +3179,8 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
     let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &inputs(1))]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
     let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
@@ -3730,6 +3637,30 @@ fn run_in(dir: &Path, program: &str, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Run `git` in `dir` with the test identity (and no GPG signing), returning its trimmed output.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let mut with = vec![
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    with.extend(args);
+    run_in(dir, "git", &with).trim().to_owned()
+}
+
+/// Run `nix` in `dir` with `nix-command` and `flakes` enabled, returning its full output.
+fn nix_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
 /// The nixpkgs the tests build with (`PROVABLE_TEST_NIXPKGS`), as the fixture flake in
 /// `flake` names it: by its source and content hash, as provable's own `flake.lock` locks
 /// it, with that lock written into the fixture's `flake.lock` for `nix flake lock` to keep.
@@ -3999,11 +3930,7 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
     let src = store.path().join("src");
@@ -4021,16 +3948,8 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
         );
     };
     let options = |publish: bool| GateOptions {
-        flake: repo.path().into(),
-        state: state.clone(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
         publish,
-        hints: vec![],
+        ..plain_gate_options(repo.path(), &state)
     };
     // Commit, run the check there, and gate.
     let gated = |message: &str, publish: bool| {
@@ -4041,14 +3960,7 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
             &nix,
             &Options {
                 flake: repo.path().into(),
-                state: state.clone(),
-                only: vec![],
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&state)
             },
         )
         .unwrap();
@@ -4151,7 +4063,7 @@ fn a_change_line_that_is_not_read_is_found() {
 #[test]
 fn the_gate_admits_a_commit_on_evidence_alone() {
     use crate::build::LockOutcome;
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -4167,18 +4079,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     };
     nix.targets.borrow_mut().insert("main".into(), target);
     *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
-    let mut options = GateOptions {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let mut options = plain_gate_options(Path::new("."), state.path());
     let why = |report: &crate::gate::GateReport, name: &str| {
         let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
         (r.met, r.why.clone().unwrap_or_default())
@@ -4230,21 +4131,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     );
 
     // The check passes and the build is in the cache: admitted, and the lock written.
-    let checked = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let checked = check(&nix, &plain_options(state.path())).unwrap();
     assert!(checked.all_passed());
     nix.cached.borrow_mut().insert("/nix/store/app".into());
     let second = gate(&nix, &options).unwrap();
@@ -4601,16 +4488,8 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         gate(
             &nix,
             &GateOptions {
-                flake: PathBuf::from("."),
-                state: state.path().into(),
-                target: "main".into(),
-                commit: None,
                 cache: with(&[&reader]),
-                cache_root: PathBuf::from("/nonexistent/provable-cache"),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(Path::new("."), state.path())
             },
         )
         .unwrap()
@@ -4711,16 +4590,8 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     let judged = gate(
         &nix,
         &GateOptions {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            target: "main".into(),
-            commit: None,
             cache: with(&[&reader]),
-            cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
+            ..plain_gate_options(Path::new("."), state.path())
         },
     )
     .unwrap();
@@ -4818,14 +4689,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         &NixCli,
         &Options {
             flake: repo.path().into(),
-            state: state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(state.path())
         },
     )
     .unwrap();
@@ -4847,18 +4711,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
 
     // Committed exactly as it was checked: admitted on that evidence, and locked.
     let head = commit("the notes");
-    let options = GateOptions {
-        flake: repo.path().into(),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let options = plain_gate_options(repo.path(), state.path());
     let admitted = gate(&NixCli, &options).unwrap();
     assert_eq!(admitted.admission.commit, head);
     assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
@@ -4938,19 +4791,8 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         ],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache_root.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache_root.path()),
+        ..plain_options(state.path())
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(
@@ -5008,19 +4850,12 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
     };
     let nix = FakeNix::new(store.path(), vec![cached(&inputs(1))]);
     let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache_root.path().into(),
             budget: None,
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
 
     // A slot nobody has used for eight days goes, though the folder is far under budget.
@@ -5076,7 +4911,7 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
 #[test]
 fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     use crate::build::{BuildOptions, build};
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     use crate::nix::{CacheOverride, DeclaredCache};
     let declared = DeclaredCache {
         url: Some("file:///declared".into()),
@@ -5194,18 +5029,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     let built = build(&nix, &options).unwrap();
     assert!(built.report.all_passed(), "{built:#?}");
     assert_eq!(built.report.outcomes[0].record.output["binary_cache"], "file:///mine");
-    let mut judged = GateOptions {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let mut judged = plain_gate_options(Path::new("."), state.path());
     let refused = gate(&nix, &judged).unwrap();
     assert!(!refused.admission.admitted);
     assert!(
@@ -5311,18 +5135,13 @@ fn real_nix_a_large_workspaces_description_is_placed_at_once() {
         &NixCli,
         &Options {
             flake: flake.path().into(),
-            state: state.path().into(),
             only: vec!["compile".into(), "tests".into()],
             cache: CacheConfig {
                 root: cache.path().into(),
                 budget: None,
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(state.path())
         },
     )
     .unwrap();
@@ -5497,18 +5316,13 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
     let (state_one, state_two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let options = |flake: &Path, state: &Path| Options {
         flake: flake.into(),
-        state: state.into(),
         only: vec!["compile".into(), "tests".into()],
         cache: CacheConfig {
             root: cache.path().into(),
             budget: None,
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state)
     };
     let step = |report: &crate::check::Report, name: &str| {
         report
@@ -5674,18 +5488,12 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
 
     let mut options = Options {
         flake: project.path().into(),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             budget: None,
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let report = check(&NixCli, &options).unwrap();
     let mut ended = states(&report);
@@ -5807,14 +5615,14 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         ("misspelt", "unknown attribute timout"),
         ("overreaching", "a member declares nothing else"),
     ] {
-        let refused = std::process::Command::new("nix")
-            .args([
+        let refused = nix_in(
+            project.path(),
+            &[
                 "eval",
                 "--raw",
                 &format!("{}#{check}.command", project.path().display()),
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         let error = String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success() && error.contains(said), "{error}");
     }
@@ -5904,18 +5712,12 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
         &NixCli,
         &Options {
             flake: project.path().into(),
-            state: state.path().into(),
-            only: vec![],
             cache: CacheConfig {
                 root: cache.path().into(),
                 budget: None,
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(state.path())
         },
     )
     .unwrap();
@@ -5939,22 +5741,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
         "-qm",
         "from the template",
     ]);
-    let gated = crate::gate::gate(
-        &NixCli,
-        &crate::gate::GateOptions {
-            flake: project.path().into(),
-            state: state.path().into(),
-            target: "main".into(),
-            commit: None,
-            cache: Default::default(),
-            cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
-        },
-    )
-    .unwrap();
+    let gated = crate::gate::gate(&NixCli, &plain_gate_options(project.path(), state.path())).unwrap();
     assert!(gated.admission.admitted, "{:#?}", gated.admission);
 }
 
@@ -5982,18 +5769,10 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
     let prove = |of: Of, only: &[&str]| {
         let options = Options {
             flake: repo.path().into(),
-            state: state.path().into(),
             only: only.iter().map(|name| (*name).to_owned()).collect(),
-            cache: CacheConfig {
-                root: cache.path().into(),
-                budget: Some(1 << 30),
-                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-            },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
+            cache: cache_in(cache.path()),
             of,
+            ..plain_options(state.path())
         };
         // As `prove --target` runs what a target requires, when checks are given.
         match only {
@@ -6016,16 +5795,10 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
     };
     let gate = |commit: &str| {
         let options = crate::gate::GateOptions {
-            flake: repo.path().into(),
-            state: state.path().into(),
             target: target.clone(),
             commit: Some(commit.into()),
-            cache: Default::default(),
-            cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            wait: Default::default(),
-            wait_poll: Default::default(),
             publish: false,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), state.path())
         };
         crate::gate::gate(&NixCli, &options).unwrap().admission
     };
@@ -6246,18 +6019,11 @@ fn a_step_that_ends_early_says_what_it_got_to() {
     };
     let nix = FakeNix::new(store.path(), vec![stamps.clone()]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let ran = || {
         let report = check(&nix, &options).unwrap();
@@ -6327,19 +6093,8 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     };
     let nix = FakeNix::new(store.path(), sources());
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
     let path = |report: &crate::check::Report, index: usize| {
@@ -6441,12 +6196,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         only: vec!["same".into(), "stamp".into()],
         cache: options.cache.clone(),
         flake: options.flake.clone(),
-        state: options.state.clone(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(&options.state)
     };
     let remade = check(&nix, &named).unwrap();
     assert_eq!(
@@ -6508,15 +6258,10 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     let again = check(
         &nix,
         &Options {
-            only: vec![],
             cache: options.cache.clone(),
             flake: options.flake.clone(),
-            state: options.state.clone(),
-            interrupted: Default::default(),
             recheck: true,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(&options.state)
         },
     )
     .unwrap();
@@ -6604,19 +6349,8 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
     ];
     let nix = FakeNix::new(store.path(), specs);
     let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let in_store = || {
         let mut names: Vec<_> = fs::read_dir(store.path())
@@ -6663,7 +6397,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
     assert!(in_store()[0].ends_with("-e_good-outputs"));
 
     // A root that cannot be made: the check ran and passed, and still has no pass.
-    options.cache.root = PathBuf::from("/nonexistent/provable-cache");
+    options.cache.root = no_cache().root;
     options.only = vec!["e_good".into()];
     options.state = tempfile::tempdir().unwrap().keep();
     let unrooted = check(&nix, &options).unwrap();
@@ -6691,11 +6425,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
             check: "e_good".into(),
             command: vec![],
             state: state.path().into(),
-            cache: CacheConfig {
-                root: cache.path().into(),
-                budget: Some(1 << 30),
-                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-            },
+            cache: cache_in(cache.path()),
         },
     )
     .unwrap();
@@ -6741,18 +6471,8 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     .unwrap();
     let options = Options {
         flake: flake.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -6803,13 +6523,8 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     let named = Options {
         only: vec!["answer".into()],
         flake: options.flake.clone(),
-        state: options.state.clone(),
         cache: options.cache.clone(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(&options.state)
     };
     let required = crate::check::check_required(&NixCli, &named, &[], None, None).unwrap();
     assert_eq!(states(&required), [("answer".into(), State::Reused)], "{required:#?}");
@@ -6833,7 +6548,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
 /// differ run it, naming the files. The gate and `provable run` read the producer's pass.
 #[test]
 fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ() {
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -6868,19 +6583,8 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     };
     let nix = FakeNix::new(store.path(), vec![consumer(), producer(&source("src1", "one\n", "x"))]);
     let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -6968,18 +6672,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
-    let gate_options = GateOptions {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let gate_options = plain_gate_options(Path::new("."), state.path());
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
     assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
@@ -7139,11 +6832,7 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
         flake: repo.path().into(),
         state: state.path().into(),
         target: target.into(),
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
+        cache: cache_in(cache.path()),
         binary_cache: Default::default(),
         wait: Default::default(),
         hints: vec![],
@@ -7239,19 +6928,9 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
     let nix = FakeNix::new(store.path(), specs(&folder("one", "1\n"), &data, false));
     let run = |only: &[&str]| {
         let options = Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
             only: only.iter().map(|name| (*name).to_owned()).collect(),
-            cache: CacheConfig {
-                root: cache.path().into(),
-                budget: Some(1 << 30),
-                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-            },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            cache: cache_in(cache.path()),
+            ..plain_options(state.path())
         };
         let report = check(&nix, &options).unwrap();
         let made = report.outcomes[1].record.output["outputs"]["path"].as_str().unwrap();
@@ -7330,19 +7009,10 @@ fn missing_outputs_are_made_again_for_a_check_whose_pass_is_not_taken() {
     ];
     let nix = FakeNix::new(store.path(), specs);
     let options = |recheck: bool| Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
         only: vec!["link".into()],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
+        cache: cache_in(cache.path()),
         recheck,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let run = |recheck: bool| {
         let report = check(&nix, &options(recheck)).unwrap();
@@ -7446,18 +7116,8 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
     .unwrap();
     let options = Options {
         flake: flake.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -7530,19 +7190,8 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
         ],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let first = check(&nix, &options).unwrap();
     assert_eq!(
@@ -7678,19 +7327,8 @@ fn a_check_on_a_graphics_processor_keeps_its_shaders_in_a_cache_of_its_own() {
         }],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let run = || {
         let report = check(&nix, &options).unwrap();
@@ -7865,19 +7503,8 @@ fn a_shell_whose_derivation_is_gone_says_what_let_it_go() {
         }],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let cause = || {
         let report = check(&nix, &options).unwrap();
@@ -8060,19 +7687,12 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     );
     *nix.collected_under.borrow_mut() = Some(cache.path().into());
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             budget: None,
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     // Each gc step recorded in the state folder, oldest first.
     let gc_steps = || -> Vec<serde_json::Value> {
@@ -8193,19 +7813,8 @@ fn a_collection_begun_during_a_run_waits_for_the_next_look() {
     *nix.collected_under.borrow_mut() = Some(cache.path().into());
     *nix.collects_while_realising.borrow_mut() = Some(cache.path().into());
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("compile".to_owned(), State::Succeeded)]);
@@ -8363,19 +7972,8 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
     };
     let nix = FakeNix::new(store.path(), vec![producer(&src1), fast.clone(), slow.clone()]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
 
     let first = check(&nix, &options).unwrap();
@@ -8476,16 +8074,11 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
         gate(
             &nix,
             &GateOptions {
-                flake: PathBuf::from("."),
-                state: state.path().into(),
                 target: target.into(),
                 commit: Some("commit-1".into()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
                 publish: false,
-                hints: vec![],
+                ..plain_gate_options(Path::new("."), state.path())
             },
         )
         .unwrap()
@@ -8616,7 +8209,7 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
 /// `provable run` take a member with the same variables.
 #[test]
 fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     use crate::nix::DeclaredMember;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -8682,19 +8275,8 @@ fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
     };
     let nix = FakeNix::new(store.path(), vec![producer.clone(), declared(1, 1)]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     // What a run of the family as declared did to each member, and what it fetched.
     let run = |family: Spec| {
@@ -8752,22 +8334,7 @@ fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
-    let admitted = gate(
-        &nix,
-        &GateOptions {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            target: "main".into(),
-            commit: None,
-            cache: Default::default(),
-            cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
-        },
-    )
-    .unwrap();
+    let admitted = gate(&nix, &plain_gate_options(Path::new("."), state.path())).unwrap();
     assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
     assert!(nix.realised.borrow().is_empty());
     let prepared = prepare_run(
@@ -8855,7 +8422,7 @@ fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
 /// producer's pass, and `provable run` takes one member by name.
 #[test]
 fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_differs() {
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -8898,19 +8465,8 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let both = [("a.txt", "one\n"), ("b.txt", "two\n"), ("note.md", "x")];
     let nix = FakeNix::new(store.path(), vec![family(), producer(&source("src1", &both))]);
     let mut options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -9041,18 +8597,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
-    let gate_options = GateOptions {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let gate_options = plain_gate_options(Path::new("."), state.path());
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
     assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
@@ -9254,19 +8799,8 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
     let one = source("src1", "one\n");
     let nix = FakeNix::new(store.path(), specs(&one, "data"));
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let all = |compile: State, link: State, test: State| {
         vec![
@@ -9358,19 +8892,8 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
     let passing = acts(store.path(), "passing", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &failing, &src)]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
     let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
@@ -9497,19 +9020,12 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
     // Room for two of the three outputs, which are the same size.
     let size = 11 + make.len() as u64 + 1;
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             budget: Some(2 * size),
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -9548,7 +9064,7 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
 /// `needs` it does not start when it failed; and the gate still reads its pass.
 #[test]
 fn generated_content_must_be_what_is_committed_and_update_writes_it() {
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     use crate::run::update;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -9594,18 +9110,8 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let nix = FakeNix::new(store.path(), specs(&one));
     let options = Options {
         flake: tree.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let both = |pin: State, build: State| vec![("z_pin".to_owned(), pin), ("a_build".to_owned(), build)];
 
@@ -9632,13 +9138,8 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let alone = Options {
         only: vec!["a_build".into()],
         flake: options.flake.clone(),
-        state: options.state.clone(),
         cache: options.cache.clone(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(&options.state)
     };
     assert_eq!(
         states(&check(&nix, &alone).unwrap()),
@@ -9671,18 +9172,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
-    let gate_options = GateOptions {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        target: "main".into(),
-        commit: None,
-        cache: Default::default(),
-        cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
-    };
+    let gate_options = plain_gate_options(Path::new("."), state.path());
     assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
 
     // `provable update` writes what is generated into the working tree, and nothing when it
@@ -9768,17 +9258,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         ..spec("unit", &tool, &src)
     };
     let nix = FakeNix::new(store.path(), vec![on_host(true)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let record = &report.outcomes[0].record;
@@ -9846,19 +9326,8 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
     };
     let nix = FakeNix::new(store.path(), specs(&["BUILD"]));
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -9939,17 +9408,7 @@ fn a_step_says_what_the_store_gained_while_it_ran() {
             registered(5, 7, false, &[]),
         ],
     ]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let said = &report.outcomes[0].record.output["store"];
@@ -10057,8 +9516,14 @@ fn the_stores_database_says_what_was_registered_after_a_point() {
     assert_eq!(
         read.after,
         [
-            registered_at(2, "/nix/store/b", 20, true, &[]),
-            registered_at(3, "/nix/store/c", 0, false, &["cache.example-1", "other-1"])
+            crate::nix::Registered {
+                path: "/nix/store/b".into(),
+                ..registered(2, 20, true, &[])
+            },
+            crate::nix::Registered {
+                path: "/nix/store/c".into(),
+                ..registered(3, 0, false, &["cache.example-1", "other-1"])
+            }
         ]
     );
     assert!(
@@ -10080,13 +9545,6 @@ fn the_stores_database_says_what_was_registered_after_a_point() {
     let added = crate::nix::Added::of(&many);
     assert_eq!((added.paths, added.largest.len()), (25, crate::nix::ADDED_LARGEST));
     assert_eq!((added.largest[0].bytes, added.largest[19].bytes), (250, 60));
-}
-
-fn registered_at(id: u64, path: &str, bytes: u64, built_here: bool, signers: &[&str]) -> crate::nix::Registered {
-    crate::nix::Registered {
-        path: path.into(),
-        ..registered(id, bytes, built_here, signers)
-    }
 }
 
 /// A check whose network provable cut is started with Nix told to substitute, and no other
@@ -10133,17 +9591,7 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
         ..spec("unit", &tool, &src)
     };
     let nix = FakeNix::new(store.path(), vec![declared(false)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let log = fs::read_to_string(report.run_dir.join("logs/unit.log")).unwrap();
@@ -10204,17 +9652,7 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
         ..spec("unit", &tool, &src)
     };
     let nix = FakeNix::new(store.path(), vec![declared(false)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let record = &report.outcomes[0].record;
@@ -10323,17 +9761,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         ..spec("unit", &tool, &src)
     };
     let nix = FakeNix::new(store.path(), vec![declared(false)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
     let said = record.output["network"].as_str().unwrap().to_owned();
@@ -10417,19 +9845,9 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
         ],
     );
     let options = |only: &[&str]| Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
         only: only.iter().map(|name| name.to_string()).collect(),
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let flake = PathBuf::from(".").canonicalize().unwrap();
     let locks = cache.path().join("locks");
@@ -10479,26 +9897,6 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     assert!(!report.outcomes[0].record.output.contains_key("waited_for_run_seconds"));
 }
 
-/// Options for a run of every check of `.`, with its state and cache folders in `state` and
-/// `cache`.
-fn plain_options(state: &Path, cache: &Path) -> Options {
-    Options {
-        flake: PathBuf::from("."),
-        state: state.into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    }
-}
-
 /// A run and a build that begin while a garbage collection holds the store wait for it, and
 /// each step says for how long, apart from the evaluation, which had not begun.
 #[test]
@@ -10533,7 +9931,10 @@ fn a_wait_for_a_collection_is_no_part_of_the_evaluation() {
         )
     };
 
-    let options = plain_options(state.path(), cache.path());
+    let options = Options {
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
+    };
     let collection = collecting();
     let report = check(&nix, &options).unwrap();
     collection.join().unwrap();
@@ -10578,7 +9979,10 @@ fn a_build_the_interrupt_stopped_is_no_failure_to_build() {
     fs::create_dir(&src).unwrap();
     let tool = acts(store.path(), "tool", &["say fine"]);
     let nix = FakeNix::new(store.path(), vec![spec("look", &tool, &src)]);
-    let options = plain_options(state.path(), cache.path());
+    let options = Options {
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
+    };
     *nix.interrupts.borrow_mut() = Some(options.interrupted.clone());
     let report = check(&nix, &options).unwrap();
     assert!(report.interrupted);
@@ -10594,7 +9998,10 @@ fn a_build_the_interrupt_stopped_is_no_failure_to_build() {
 
     // Raised for another run, not this one: here it is a build that failed.
     *nix.interrupts.borrow_mut() = Some(Default::default());
-    let options = plain_options(state.path(), cache.path());
+    let options = Options {
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
+    };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("look".into(), State::Failed)], "{report:#?}");
     assert_eq!(report.outcomes[0].record.cause.as_ref().unwrap().code, "realise_failed");
@@ -10620,19 +10027,8 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
     };
     let nix = FakeNix::new(store.path(), vec![locking(&["screen", "app"])]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
 
     // Another check holds one of the locks until this check has taken the lock before it
@@ -10717,25 +10113,8 @@ fn admit(
 /// A git repository with one empty commit for each of `subjects` on its branch, and the
 /// commits' ids, in order.
 fn commits(repo: &Path, subjects: &[&str]) -> Vec<String> {
-    let git = |args: &[&str]| run_in(repo, "git", args);
-    git(&["init", "-q", "-b", "main"]);
-    subjects
-        .iter()
-        .map(|subject| {
-            git(&[
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                subject,
-            ]);
-            git(&["rev-parse", "HEAD"]).trim().to_owned()
-        })
-        .collect()
+    git_in(repo, &["init", "-q", "-b", "main"]);
+    subjects.iter().map(|subject| commits_more(repo, subject)).collect()
 }
 
 /// A target's channel offers the outputs of a check it requires. The gate publishes an
@@ -10786,33 +10165,16 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         .insert("main".into(), target(&[("app", "release")]));
     let checked = Options {
         flake: repo.path().into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: CacheConfig {
-            root: cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(cache.path()),
+        ..plain_options(state.path())
     };
     let gated = |commit: &str| {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(commit.into()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -11008,16 +10370,9 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -11191,16 +10546,9 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -11344,16 +10692,9 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -11549,16 +10890,9 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
             let report = gate_for(
                 &nix,
                 &GateOptions {
-                    flake: repo.path().into(),
-                    state: state.path().into(),
-                    target: "main".into(),
                     commit: Some(commit.into()),
-                    cache: Default::default(),
                     cache_root: cache.path().into(),
-                    wait: Default::default(),
-                    wait_poll: Default::default(),
-                    publish: true,
-                    hints: vec![],
+                    ..plain_gate_options(repo.path(), state.path())
                 },
                 Caller {
                     onto: by_a_take.then_some(&onto),
@@ -11829,17 +11163,7 @@ fn what_fell_short_is_named_in_one_line() {
             spec("zeta", &fail, &src),
         ],
     );
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let report = check(&nix, &options).unwrap();
     assert_eq!(
         report.short_of().as_deref(),
@@ -11866,17 +11190,7 @@ fn a_run_says_what_most_of_what_ran_ran_for() {
     };
     let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let run = |sources: [&PathBuf; 3]| {
         *nix.specs.borrow_mut() = ["one", "three", "two"]
             .iter()
@@ -12214,19 +11528,13 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
                 cache: crate::nix::CacheOverride {
                     routes,
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -12243,16 +11551,10 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     let judged = gate(
         &nix,
         &GateOptions {
-            flake: repo.path().into(),
-            state: state.path().into(),
-            target: "main".into(),
             commit: Some(ids[0].clone()),
-            cache: Default::default(),
             cache_root: cache.path().into(),
-            wait: Default::default(),
-            wait_poll: Default::default(),
             publish: false,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), state.path())
         },
     )
     .unwrap();
@@ -12389,19 +11691,13 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
                 cache: CacheOverride {
                     routes: provable_trust::Routes::read(&written).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -12687,19 +11983,13 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(commit.into()),
                 cache: CacheOverride {
                     routes: provable_trust::Routes::read(&written).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -12822,9 +12112,6 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     let elsewhere = gate(
         &nix,
         &GateOptions {
-            flake: repo.path().into(),
-            state: other_state.path().into(),
-            target: "main".into(),
             commit: Some(second.clone()),
             cache: CacheOverride {
                 url: Some("file:///the/same/cache/by/another/name".into()),
@@ -12832,10 +12119,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
                 ..Default::default()
             },
             cache_root: cache.path().into(),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), other_state.path())
         },
     )
     .unwrap();
@@ -13033,9 +12317,6 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(commit.into()),
                 cache: crate::nix::CacheOverride {
                     routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
@@ -13044,8 +12325,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
                 cache_root: cache.path().into(),
                 wait: Some(std::time::Duration::from_millis(wait)),
                 wait_poll: std::time::Duration::from_millis(10),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -13784,16 +13064,9 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         let report = gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(commit.into()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap();
@@ -13903,16 +13176,9 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     nix.targets.borrow_mut().insert("main".into(), only_source.clone());
     *nix.builds.borrow_mut() = Some(builds(Some(&fourth), vec![]));
     let options = |commit: &str| GateOptions {
-        flake: repo.path().into(),
-        state: state.path().into(),
-        target: "main".into(),
         commit: Some(commit.into()),
-        cache: Default::default(),
         cache_root: cache.path().into(),
-        wait: Default::default(),
-        wait_poll: Default::default(),
-        publish: true,
-        hints: vec![],
+        ..plain_gate_options(repo.path(), state.path())
     };
     let report = gate(&nix, &options(&fourth)).unwrap();
     assert!(report.admission.admitted, "{:#?}", report.admission);
@@ -14233,16 +13499,9 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let report = gate(
         &nix,
         &GateOptions {
-            flake: repo.path().into(),
-            state: state.path().into(),
-            target: "main".into(),
             commit: Some(ids[0].clone()),
-            cache: Default::default(),
             cache_root: cache.path().into(),
-            wait: Default::default(),
-            wait_poll: Default::default(),
-            publish: true,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), state.path())
         },
     )
     .unwrap();
@@ -14629,20 +13888,11 @@ fn a_change_admitted_elsewhere_is_read_where_its_channel_is_published() {
             .unwrap();
         let tip = String::from_utf8(tip.stdout).unwrap().trim().to_owned();
         let (tree, said) = (format!("{commit}^{{tree}}"), format!("main at {commit}"));
-        let mut make = vec![
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit-tree",
-            &tree,
-            "-m",
-            &said,
-        ];
+        let mut make = vec!["commit-tree", &tree, "-m", &said];
         if !tip.is_empty() {
             make.extend(["-p", &tip]);
         }
-        let made = run_in(at, "git", &make).trim().to_owned();
+        let made = git_in(at, &make);
         run_in(at, "git", &["update-ref", "refs/provable/channel/main", &made]);
         made
     };
@@ -15062,14 +14312,7 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     assert_eq!(git(&["rev-parse", "refs/provable/source/main"]).trim(), commit);
 
     let reference = format!("git+file://{}?ref=refs/provable/channel/main", repo.display());
-    let nix = |args: &[&str]| {
-        std::process::Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command flakes"])
-            .args(args)
-            .current_dir(&repo)
-            .output()
-            .unwrap()
-    };
+    let nix = |args: &[&str]| nix_in(&repo, args);
     let evaluated = |attribute: &str| {
         let output = nix(&["eval", "--raw", &format!("{reference}#{attribute}")]);
         assert!(output.status.success(), "{attribute}: {output:?}");
@@ -15205,22 +14448,8 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
 
 /// One more empty commit on the current branch of `repo`, and its id.
 fn commits_more(repo: &Path, subject: &str) -> String {
-    run_in(
-        repo,
-        "git",
-        &[
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            subject,
-        ],
-    );
-    run_in(repo, "git", &["rev-parse", "HEAD"]).trim().to_owned()
+    git_in(repo, &["commit", "-q", "--allow-empty", "-m", subject]);
+    git_in(repo, &["rev-parse", "HEAD"])
 }
 
 /// Real Nix: a published channel is a flake whose package is the admitted store path
@@ -15370,14 +14599,7 @@ fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
         "git+file://{}?ref=refs/provable/channel/main",
         repo.path().canonicalize().unwrap().display()
     );
-    let nix = |args: &[&str]| {
-        std::process::Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command flakes"])
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .unwrap()
-    };
+    let nix = |args: &[&str]| nix_in(repo.path(), args);
     let evaluated = |attribute: &str| {
         let output = nix(&["eval", "--raw", &format!("{reference}#{attribute}")]);
         assert!(output.status.success(), "{output:?}");
@@ -15916,18 +15138,7 @@ fn real_nix_routes_and_pins_are_read_from_the_declared_authorities() {
             "let plib = import {}/lib.nix {{ lib = import {nixpkgs}/lib; }}; in {expression}",
             helpers.display()
         );
-        let output = std::process::Command::new("nix")
-            .args([
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "eval",
-                "--impure",
-                "--json",
-                "--expr",
-                &whole,
-            ])
-            .output()
-            .unwrap();
+        let output = nix_in(&helpers, &["eval", "--impure", "--json", "--expr", &whole]);
         match output.status.success() {
             true => Ok(String::from_utf8(output.stdout).unwrap()),
             false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
@@ -16016,18 +15227,7 @@ in {{
 }}"#,
             helpers = helpers.display()
         );
-        let output = std::process::Command::new("nix")
-            .args([
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "eval",
-                "--impure",
-                "--json",
-                "--expr",
-                &expression,
-            ])
-            .output()
-            .unwrap();
+        let output = nix_in(&helpers, &["eval", "--impure", "--json", "--expr", &expression]);
         match output.status.success() {
             true => Ok(serde_json::from_slice(&output.stdout).unwrap()),
             false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
@@ -17282,10 +16482,9 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
 
 /// A Git repository at `dir` with one commit of what is there.
 fn committed(dir: &Path) {
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-    run_in(dir, "git", &["init", "-q", "-b", "main"]);
-    run_in(dir, "git", &["add", "-A"]);
-    run_in(dir, "git", &[&identity[..], &["commit", "-q", "-m", "first"]].concat());
+    git_in(dir, &["init", "-q", "-b", "main"]);
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "-m", "first"]);
 }
 
 /// A flake's key is the same while its tracked files are, and another when one changes, is
@@ -17954,16 +17153,10 @@ fn a_hint_reaches_a_machine_that_listens_and_a_gate_sends_them() {
         crate::gate::gate(
             &nix,
             &crate::gate::GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(ids[0].clone()),
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
                 hints: vec![address.clone(), "127.0.0.1:9".to_owned()],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -18062,20 +17255,13 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         gate(
             &nix,
             &GateOptions {
-                flake: PathBuf::from("."),
-                state: state.into(),
-                target: "main".into(),
-                commit: None,
                 cache: CacheOverride {
                     url: Some(format!("file://{}", shared.path().display())),
                     public_keys: vec!["test-1:key".into()],
                     routes: routes.clone(),
                 },
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(Path::new("."), state)
             },
         )
         .unwrap()
@@ -18094,19 +17280,8 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     let ran = check(
         &nix,
         &Options {
-            flake: PathBuf::from("."),
-            state: first.path().into(),
-            only: vec![],
-            cache: CacheConfig {
-                root: cache.path().into(),
-                budget: Some(1 << 30),
-                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-            },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            cache: cache_in(cache.path()),
+            ..plain_options(first.path())
         },
     )
     .unwrap();
@@ -18794,16 +17969,12 @@ fn declared_authorities_are_made_locked_and_endorsed_by_a_key_already_trusted() 
 #[test]
 fn the_gate_refuses_a_key_no_trusted_key_endorsed() {
     use crate::authorities::{Declared, endorse, sync};
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
     let helper = post_quantum_helper(keys.path());
@@ -18844,33 +18015,11 @@ fn the_gate_refuses_a_key_no_trusted_key_endorsed() {
             &nix,
             &Options {
                 flake: repo.path().into(),
-                state: state.clone(),
-                only: vec![],
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&state)
             },
         )
         .unwrap();
-        let report = gate(
-            &nix,
-            &GateOptions {
-                flake: repo.path().into(),
-                state: state.clone(),
-                target: "main".into(),
-                commit: None,
-                cache: Default::default(),
-                cache_root: PathBuf::from("/nonexistent/provable-cache"),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
-            },
-        )
-        .unwrap();
+        let report = gate(&nix, &plain_gate_options(repo.path(), &state)).unwrap();
         let requirement = report
             .admission
             .requirements
@@ -19790,9 +18939,6 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
         let here = tempfile::tempdir().unwrap();
         let there = tempfile::tempdir().unwrap();
         let options = |state: &Path, wait: u64, publish: bool| GateOptions {
-            flake: repo.path().into(),
-            state: state.into(),
-            target: "main".into(),
             commit: Some(commit.clone()),
             cache: CacheOverride {
                 url: Some(format!("file://{}", shared.path().display())),
@@ -19803,7 +18949,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
             wait: Some(std::time::Duration::from_millis(wait)),
             wait_poll: std::time::Duration::from_millis(10),
             publish,
-            hints: vec![],
+            ..plain_gate_options(repo.path(), state)
         };
         // The gate here, with a wait that a refusal ends long before its time.
         let gated = |wait: u64| {
@@ -19825,14 +18971,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
                     &nix,
                     &Options {
                         flake: repo.path().into(),
-                        state: there.path().into(),
-                        only: vec![],
-                        cache: no_cache(),
-                        interrupted: Default::default(),
-                        recheck: false,
-                        jobs: 1,
-                        select: Default::default(),
-                        of: Default::default(),
+                        ..plain_options(there.path())
                     },
                 )
                 .unwrap();
@@ -19996,10 +19135,6 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
     };
     nix.targets.borrow_mut().insert("main".into(), target);
     let options = |state: &Path| GateOptions {
-        flake: repo.path().into(),
-        state: state.into(),
-        target: "main".into(),
-        commit: None,
         cache: CacheOverride {
             url: Some(format!("file://{}", shared.path().display())),
             public_keys: vec!["test-1:key".into()],
@@ -20007,9 +19142,8 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
         },
         cache_root: cache.path().into(),
         wait: None,
-        wait_poll: Default::default(),
         publish: false,
-        hints: vec![],
+        ..plain_gate_options(repo.path(), state)
     };
     let (mine, its) = (options(here.path()), options(there.path()));
     let asks = |checks: &[&str]| {
@@ -20035,14 +19169,8 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
         there_is(&|| {
             let run = Options {
                 flake: repo.path().into(),
-                state: there.path().into(),
                 only: vec!["slow".into()],
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(there.path())
             };
             check(&nix, &run).unwrap();
             let judged = judge(&nix, &its, Some(at), Default::default()).unwrap();
@@ -20181,7 +19309,7 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
 /// and that pass is not reused here again.
 #[test]
 fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
-    use crate::gate::{GateOptions, gate};
+    use crate::gate::gate;
     use provable_judgement::{Tally, seen_since, tally};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -20205,15 +19333,8 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
         check(
             &nix,
             &Options {
-                flake: PathBuf::from("."),
-                state: state.path().into(),
-                only: vec![],
-                cache: no_cache(),
-                interrupted: Default::default(),
                 recheck,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(state.path())
             },
         )
         .unwrap()
@@ -20285,23 +19406,9 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     };
     nix.targets.borrow_mut().insert("main".into(), target);
     let gated = || {
-        gate(
-            &nix,
-            &GateOptions {
-                flake: PathBuf::from("."),
-                state: state.path().into(),
-                target: "main".into(),
-                commit: None,
-                cache: Default::default(),
-                cache_root: PathBuf::from("/nonexistent/provable-cache"),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
-            },
-        )
-        .unwrap()
-        .admission
+        gate(&nix, &plain_gate_options(Path::new("."), state.path()))
+            .unwrap()
+            .admission
     };
     let refused = gated();
     assert!(!refused.admitted);
@@ -20419,21 +19526,7 @@ fn the_gate_waits_for_another_systems_passes() {
     // admitted there on its own pass, which it shares.
     let its_state = tempfile::tempdir().unwrap();
     *nix.system.borrow_mut() = "other-system".into();
-    let ran = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: its_state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let ran = check(&nix, &plain_options(its_state.path())).unwrap();
     assert!(ran.all_passed(), "{ran:#?}");
     let its = gated(its_state.path(), there.path(), &other_routes, 0);
     assert!(its.admission.admitted && its.waited.is_empty(), "{:#?}", its.admission);
@@ -20562,20 +19655,15 @@ fn the_gate_waits_for_another_systems_passes() {
     let report = gate(
         &nix,
         &GateOptions {
-            flake: PathBuf::from("."),
-            state: lone.path().into(),
-            target: "main".into(),
-            commit: None,
             cache: CacheOverride {
                 url: Some(format!("file://{}", empty.path().display())),
                 public_keys: vec!["test-1:key".into()],
                 routes: gating_routes.clone(),
             },
             cache_root: cache.path().into(),
-            wait: Default::default(),
             wait_poll: std::time::Duration::from_millis(10),
             publish: false,
-            hints: vec![],
+            ..plain_gate_options(Path::new("."), lone.path())
         },
     )
     .unwrap();
@@ -20598,36 +19686,17 @@ fn the_gate_waits_for_another_systems_passes() {
     *nix.system.borrow_mut() = "other-system".into();
     let its = tempfile::tempdir().unwrap();
     let answering = GateOptions {
-        flake: PathBuf::from("."),
-        state: its.path().into(),
-        target: "main".into(),
-        commit: None,
         cache: CacheOverride {
             url: Some(format!("file://{}", apart.path().display())),
             public_keys: vec!["test-1:key".into()],
             routes: other_routes.clone(),
         },
         cache_root: cache.path().into(),
-        wait: Default::default(),
-        wait_poll: Default::default(),
         publish: false,
-        hints: vec![],
+        ..plain_gate_options(Path::new("."), its.path())
     };
     assert_eq!(crate::gate::taking(&nix, &answering, None), Ok(true));
-    let ran = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: its.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    );
+    let ran = check(&nix, &plain_options(its.path()));
     assert!(ran.unwrap().all_passed());
     let answered = gate(&nix, &answering).unwrap();
     assert_eq!(answered.answered, Some(Ok(true)));
@@ -20653,10 +19722,6 @@ fn the_gate_waits_for_another_systems_passes() {
         raise.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let waiting = GateOptions {
-        flake: PathBuf::from("."),
-        state: stopped.path().into(),
-        target: "main".into(),
-        commit: None,
         cache: CacheOverride {
             url: Some(format!("file://{}", nobody.path().display())),
             public_keys: vec!["test-1:key".into()],
@@ -20665,8 +19730,7 @@ fn the_gate_waits_for_another_systems_passes() {
         cache_root: cache.path().into(),
         wait: Some(std::time::Duration::from_secs(60)),
         wait_poll: std::time::Duration::from_secs(60),
-        publish: true,
-        hints: vec![],
+        ..plain_gate_options(Path::new("."), stopped.path())
     };
     let began = std::time::Instant::now();
     let caller = crate::gate::Caller {
@@ -20705,20 +19769,14 @@ fn the_gate_waits_for_another_systems_passes() {
     // passes are shared, once. The gate that waits then says a machine is working on it,
     // and since when: silence from a machine at work, and no longer anyone's guess.
     let taking = GateOptions {
-        flake: PathBuf::from("."),
-        state: its_state.path().into(),
-        target: "main".into(),
-        commit: None,
         cache: CacheOverride {
             url: Some(format!("file://{}", here.path().display())),
             public_keys: vec!["test-1:key".into()],
             routes: other_routes.clone(),
         },
         cache_root: cache.path().into(),
-        wait: Default::default(),
-        wait_poll: Default::default(),
         publish: false,
-        hints: vec![],
+        ..plain_gate_options(Path::new("."), its_state.path())
     };
     // Before that, when it has the request and it is not its turn, it says so, once: a busy
     // machine is not taken for one that is away.
@@ -20775,21 +19833,7 @@ fn the_gate_waits_for_another_systems_passes() {
     fs::write(third.join("a.txt"), "three\n").unwrap();
     *nix.specs.borrow_mut() = vec![spec("unit", &failing, &third)];
     *nix.system.borrow_mut() = "other-system".into();
-    let ran = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: its_state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let ran = check(&nix, &plain_options(its_state.path())).unwrap();
     assert!(!ran.all_passed());
     // A recheck started behind that run has a step of the check too, which ran nothing:
     // it is not the run that says how the check ended at this commit. (It was once read as
@@ -20806,20 +19850,14 @@ fn the_gate_waits_for_another_systems_passes() {
     let judged = gate(
         &nix,
         &GateOptions {
-            flake: PathBuf::from("."),
-            state: its_state.path().into(),
-            target: "main".into(),
-            commit: None,
             cache: CacheOverride {
                 url: Some(format!("file://{}", here.path().display())),
                 public_keys: vec!["test-1:key".into()],
                 routes: other_routes.clone(),
             },
             cache_root: cache.path().into(),
-            wait: Default::default(),
-            wait_poll: Default::default(),
             publish: false,
-            hints: vec![],
+            ..plain_gate_options(Path::new("."), its_state.path())
         },
     )
     .unwrap();
@@ -20887,18 +19925,12 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
         vec![spec("first", &pass, &src), spec("second", &pass, &src)],
     );
     let options = |only: &[&str]| Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
         only: only.iter().map(|name| name.to_string()).collect(),
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
@@ -21019,18 +20051,11 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         vec![spec("a_slow", &slow, &src), spec("b_quick", &quick, &src)],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let passed = check(&nix, &options).unwrap();
     assert!(passed.all_passed());
@@ -21292,19 +20317,8 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     let ran = check(
         &nix,
         &Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            only: vec![],
-            cache: CacheConfig {
-                root: cache.path().into(),
-                budget: Some(1 << 30),
-                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-            },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            cache: cache_in(cache.path()),
+            ..plain_options(state.path())
         },
     )
     .unwrap();
@@ -21379,17 +20393,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let unit = acts(store.path(), "unit", &["say running", &format!("await {watched}")]);
     let later = acts(store.path(), "later", &["say after"]);
     let specs = || vec![spec("later", &later, &src), spec("unit", &unit, &src)];
-    let options = |state: &Path| Options {
-        flake: PathBuf::from("."),
-        state: state.into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = |state: &Path| plain_options(state);
     // Started as `PROGRAM --root PID --out FILE`: $2 is this process, $4 the file. It says
     // it is ready, waits for the step `unit` to start, and says that this process started
     // one that opened three files; then something later than the step's end, so the step
@@ -21682,15 +20686,8 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     let unit = acts(store.path(), "unit", &["say running", "sleep 0.5"]);
     let state = tempfile::tempdir().unwrap();
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
         recheck: true,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let nix = FakeNix::new(store.path(), vec![spec("unit", &unit, &src)]);
     // A socket's path may hold about a hundred bytes, and a folder of the test's own is near
@@ -21910,12 +20907,7 @@ fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() 
 fn provable_mark_makes_plants_lists_and_scans() {
     let folder = tempfile::tempdir().unwrap();
     let marks = folder.path().join("marks");
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
+    let provable = built_binary("provable");
     let run = |arguments: &[&str]| {
         let output = std::process::Command::new(&provable)
             .arg("mark")
@@ -22047,21 +21039,7 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
         ..spec("unit", &tool, &src)
     };
     let nix = FakeNix::new(store.path(), vec![declared]);
-    let report = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let report = check(&nix, &plain_options(state.path())).unwrap();
     let record = &report.outcomes[0].record;
     assert_eq!(record.state, State::Failed, "{record:#?}");
     let cause = record.cause.as_ref().unwrap();
@@ -22628,15 +21606,8 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     };
     let nix = FakeNix::new(store.path(), vec![borrowing(&passes, &name, "stopped")]);
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
         recheck: true,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let ran = |spec: Spec| {
         *nix.specs.borrow_mut() = vec![spec];
@@ -22820,12 +21791,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         Ok(Ok(true)),
         "a command that holds the turn waited for it"
     );
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
+    let provable = built_binary("provable");
     let mut stopping = std::process::Command::new(&provable)
         .args([
             "machine",
@@ -23132,17 +22098,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let tool = acts(store.path(), "tool", &["say done"]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let ran = check(&nix, &options).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)]);
     let again = check(&nix, &options).unwrap();
@@ -23270,21 +22226,7 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
         ],
     );
     let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
-    let ran = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let ran = check(&nix, &plain_options(state.path())).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
     let log = fs::read_to_string(ran.run_dir.join("logs/unit.log")).unwrap();
     let events = crate::sample::events(&crate::events::file(&ran.run_dir, "unit")).unwrap();
@@ -23674,15 +22616,9 @@ fn a_test_that_hangs_is_named_while_it_runs_and_after() {
         std::thread::spawn(move || {
             let nix = FakeNix::new(&store, vec![spec("unit", &tool, &src)]);
             let options = Options {
-                flake: PathBuf::from("."),
-                state,
-                only: vec![],
-                cache: no_cache(),
                 interrupted: stop,
                 recheck: true,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&state)
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes.into_iter().next().unwrap().record)
@@ -23819,15 +22755,9 @@ fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
         std::thread::spawn(move || {
             let nix = FakeNix::new(&store, vec![spec("unit", &tool, &src)]);
             let options = Options {
-                flake: PathBuf::from("."),
-                state,
-                only: vec![],
-                cache: no_cache(),
                 interrupted: stop,
                 recheck: true,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&state)
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes[0].record.state)
@@ -24157,12 +23087,7 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
             "event progress done:=2 of:=2",
         ],
     );
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
+    let provable = built_binary("provable");
     let command = |arguments: &[&str]| {
         let mut command = std::process::Command::new(&provable);
         command.args(arguments).env("HOME", home.path());
@@ -24330,12 +23255,7 @@ fn a_deployment_run_by_hand_is_in_the_deployments_log_too() {
     let work = tempfile::tempdir().unwrap();
     let log = work.path().join("deploy.log");
     let install = acts(work.path(), "install", &["say installing $1"]);
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
+    let provable = built_binary("provable");
     let run = |arguments: &[&str]| {
         let output = std::process::Command::new(&provable)
             .args(arguments)
@@ -24454,19 +23374,13 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
         gate(
             &nix,
             &GateOptions {
-                flake: repo.path().into(),
-                state: state.path().into(),
-                target: "main".into(),
                 commit: Some(commit.to_owned()),
                 cache: crate::nix::CacheOverride {
                     routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(repo.path(), state.path())
             },
         )
         .unwrap()
@@ -24503,21 +23417,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     keep(&refused);
 
     // The check passes and the gate admits: every link is there.
-    let checked = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let checked = check(&nix, &plain_options(state.path())).unwrap();
     assert!(checked.all_passed());
     let report = gated(&ids[0]);
     assert!(
@@ -24935,11 +23835,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     use provable_steps::attempt::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     // Where the branch is, and a checkout of it that a person works in.
     let upstream = all_path.join("upstream");
     fs::create_dir(&upstream).unwrap();
@@ -25101,11 +23997,7 @@ fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
     use provable_steps::attempt::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     let upstream = all_path.join("upstream");
     fs::create_dir(&upstream).unwrap();
     git(&upstream, &["init", "-q", "-b", "main"]);
@@ -25207,11 +24099,7 @@ fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
     use std::os::unix::fs::PermissionsExt;
     let all = tempfile::tempdir().unwrap();
     let (origin, work) = (all.path().join("origin.git"), all.path().join("work"));
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     git(
         all.path(),
         &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()],
@@ -25295,11 +24183,7 @@ fn a_turn_lasts_until_its_push_has_ended() {
     use std::os::unix::fs::PermissionsExt;
     let all = tempfile::tempdir().unwrap();
     let (origin, work) = (all.path().join("origin.git"), all.path().join("work"));
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     let place = origin.to_str().unwrap();
     git(all.path(), &["init", "-q", "--bare", "-b", "main", place]);
     git(all.path(), &["init", "-q", "-b", "main", work.to_str().unwrap()]);
@@ -25358,11 +24242,7 @@ fn a_turn_lasts_until_its_push_has_ended() {
 fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
     let all = tempfile::tempdir().unwrap();
     let all = all.path().canonicalize().unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     // The publisher: two commits, and a channel that names the second.
     let publisher = all.join("publisher");
     fs::create_dir(&publisher).unwrap();
@@ -25428,11 +24308,7 @@ fn a_take_works_in_a_state_folder_named_from_where_it_was_started() {
 /// which neither does. What it is after each change, with whether `used` is then built from
 /// something different.
 fn a_repository_of_crates(folder: &Path) -> (String, Vec<(&'static str, String, bool)>) {
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(folder, "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(folder, args);
     let write = |file: &str, text: &str| {
         fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
         fs::write(folder.join(file), text).unwrap();
@@ -25522,11 +24398,7 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
     let publisher = all_path.join("publisher");
     let (first, after) = a_repository_of_crates(&publisher);
     let url = format!("file://{}", publisher.display());
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     for (number, (what, commit, changes)) in after.iter().enumerate() {
         // The publisher's gate admitted that commit.
         git(&publisher, &["checkout", "-q", "-B", "channel", commit]);
@@ -25659,18 +24531,17 @@ fn real_nix_the_pin_check_takes_a_crate_at_another_commit_only_when_it_is_the_sa
          in pkgs.linkFarm \"pins\" {{ {commands} }}",
         helpers.display()
     );
-    let built = std::process::Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes"])
-        .args([
+    let built = nix_in(
+        &helpers,
+        &[
             "build",
             "--impure",
             "--no-link",
             "--print-out-paths",
             "--expr",
             &expression,
-        ])
-        .output()
-        .unwrap();
+        ],
+    );
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let programs = PathBuf::from(String::from_utf8(built.stdout).unwrap().trim());
     for (number, (what, input_at, changes)) in cases.iter().enumerate() {
@@ -25711,11 +24582,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     };
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(dir, "git", &with).trim().to_owned()
-    };
+    let git = git_in;
     // The publisher: a commit, and a channel whose record says the gate admitted it.
     let publisher = all_path.join("publisher");
     fs::create_dir(&publisher).unwrap();
@@ -26292,17 +25159,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
             spec("c_quick", &quick, &src),
         ],
     );
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let names = |report: &crate::check::Report| -> Vec<String> {
         report.outcomes.iter().map(|outcome| outcome.name.clone()).collect()
     };
@@ -26334,11 +25191,7 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
     git(&["add", "-A"]);
@@ -26371,14 +25224,7 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
             &nix,
             &Options {
                 flake: repo.path().into(),
-                state: state.clone(),
-                only: vec![],
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&state)
             },
         )
         .unwrap();
@@ -26499,15 +25345,8 @@ fn a_runs_folder_is_there_for_each_step_however_often_its_removal_is_tried() {
         names.iter().map(|name| spec(name, &passes, &src)).collect(),
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
         jobs: 4,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let done = AtomicBool::new(false);
     let report = std::thread::scope(|threads| {
@@ -26574,18 +25413,12 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
         ],
     );
     let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
         jobs: 4,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -26700,17 +25533,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
         ..spec("collect", &collect, &src)
     };
     let nix = FakeNix::new(store.path(), vec![weekly, spec("unit", &pass, &src)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let every = check(&nix, &options).unwrap();
     assert_eq!(states(&every), [("unit".into(), State::Succeeded)]);
     assert_eq!(last_ran(state.path(), "collect"), None);
@@ -26738,14 +25561,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
         &nix,
         &Options {
             only: vec!["collect".into()],
-            jobs: 1,
-            interrupted: Default::default(),
-            flake: PathBuf::from("."),
-            state: state.path().into(),
-            cache: no_cache(),
-            recheck: false,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(state.path())
         },
     )
     .unwrap();
@@ -26800,17 +25616,7 @@ fn a_check_that_runs_only_when_named_is_never_due_and_runs_when_asked() {
         ..spec("view_cost", &measure, &src)
     };
     let nix = FakeNix::new(store.path(), vec![on_demand, spec("unit", &pass, &src)]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.clone(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(&state);
     // A run of every check leaves it out, and nothing makes it due.
     let every = check(&nix, &options).unwrap();
     assert_eq!(states(&every), [("unit".into(), State::Succeeded)]);
@@ -26871,17 +25677,7 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
         ..spec(name, program, &src)
     };
     let nix = FakeNix::new(store.path(), vec![hourly("idle", &measure, Some(75))]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let Ok(Due::Ran(asleep)) = due(&nix, &options) else {
         panic!("idle was due")
     };
@@ -26961,18 +25757,12 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
         }],
     );
     let options = |state: &Path| Options {
-        flake: PathBuf::from("."),
-        state: state.into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
         jobs: 4,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state)
     };
     let window = |report: &crate::check::Report| {
         let process = &report.outcomes[0].record.processes[0];
@@ -27111,18 +25901,12 @@ fn a_confined_check_runs_once_more_when_the_machines_system_is_updated() {
             &nix,
             &Options {
                 flake: checkout.into(),
-                state: checkout.join(".provable"),
-                only: vec![],
                 cache: CacheConfig {
                     root: cache.path().into(),
                     budget: None,
                     slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
                 },
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&checkout.join(".provable"))
             },
         )
         .unwrap();
@@ -27138,16 +25922,8 @@ fn a_confined_check_runs_once_more_when_the_machines_system_is_updated() {
         gate(
             &nix,
             &GateOptions {
-                flake: first.path().into(),
-                state: first.path().join(".provable"),
-                target: "main".into(),
-                commit: None,
-                cache: Default::default(),
                 cache_root: cache.path().into(),
-                wait: Default::default(),
-                wait_poll: Default::default(),
-                publish: true,
-                hints: vec![],
+                ..plain_gate_options(first.path(), &first.path().join(".provable"))
             },
         )
         .unwrap()
@@ -27286,18 +26062,14 @@ fn a_pass_made_in_one_checkout_is_found_from_another() {
     let of = |checkout: &Path, only: &[&str], recheck: bool| {
         let options = Options {
             flake: checkout.into(),
-            state: checkout.join(".provable"),
             only: only.iter().map(|name| name.to_string()).collect(),
             cache: CacheConfig {
                 root: cache.path().into(),
                 budget: None,
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
-            interrupted: Default::default(),
             recheck,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(&checkout.join(".provable"))
         };
         let report = check(&nix(), &options).unwrap();
         let ended = report.outcomes.into_iter();
@@ -27350,16 +26122,10 @@ fn a_pass_made_in_one_checkout_is_found_from_another() {
     let report = gate(
         &nix,
         &GateOptions {
-            flake: second.path().into(),
-            state: second.path().join(".provable"),
-            target: "main".into(),
-            commit: None,
-            cache: Default::default(),
             cache_root: cache.path().into(),
             wait: None,
-            wait_poll: Default::default(),
             publish: false,
-            hints: vec![],
+            ..plain_gate_options(second.path(), &second.path().join(".provable"))
         },
     )
     .unwrap();
@@ -27378,18 +26144,12 @@ fn two_runs_that_need_one_key_run_its_check_once() {
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
     let options = |interrupted: &std::sync::Arc<std::sync::atomic::AtomicBool>| Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
         interrupted: interrupted.clone(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let seen = |what: &dyn Fn() -> bool| {
         let began = std::time::Instant::now();
@@ -27585,17 +26345,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
             detached("slow", "sleep 30", Some(1)),
         ],
     );
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let began = std::time::Instant::now();
     let report = check(&nix, &options).unwrap();
     let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
@@ -27653,17 +26403,7 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let release = store.path().join("release");
     let tool = acts(store.path(), "tool", &[&format!("await {}", release.display())]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let sampled = || {
         sample(&Asked {
             state: state.path().into(),
@@ -27753,17 +26493,7 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     );
     let lint = acts(store.path(), "lint", &[]);
     let nix = FakeNix::new(store.path(), vec![]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let run = |src: &Path| {
         *nix.specs.borrow_mut() = vec![spec("unit", &suite, src), spec("lint", &lint, src)];
         assert!(check(&nix, &options).unwrap().all_passed());
@@ -27879,15 +26609,8 @@ fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
         vec![spec("steady", &steady, &src), spec("fickle", &fickle, &src)],
     );
     let options = |recheck: bool| Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
         recheck,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     // Each runs once, a pass stands in for each once, and each pass is run again and holds.
     assert!(check(&nix, &options(false)).unwrap().all_passed());
@@ -28037,17 +26760,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     };
     let reader = acts(store.path(), "reader", &["take A a.txt", "file sub/c.txt exists"]);
     let nix = FakeNix::new(store.path(), vec![]);
-    let options = Options {
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let run = |src: &Path| {
         *nix.specs.borrow_mut() = vec![spec("unit", &reader, src)];
         let report = check(&nix, &options).unwrap();
@@ -28058,19 +26771,8 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     // is up to date opens none of its sources), so its reads would predict what is false.
     let kept_cache = tempfile::tempdir().unwrap();
     let caching = Options {
-        cache: CacheConfig {
-            root: kept_cache.path().into(),
-            budget: Some(1 << 30),
-            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
-        },
-        flake: PathBuf::from("."),
-        state: state.path().into(),
-        only: vec![],
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        cache: cache_in(kept_cache.path()),
+        ..plain_options(state.path())
     };
     *nix.specs.borrow_mut() = vec![Spec {
         cache: vec!["BUILD_CACHE".into()],
@@ -28161,15 +26863,8 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         check(
             &nix,
             &Options {
-                flake: PathBuf::from("."),
-                state: repository.join(".provable"),
                 only,
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&repository.join(".provable"))
             },
         )
         .unwrap()
@@ -28413,15 +27108,8 @@ fn status_says_where_each_repository_stands_from_its_records() {
         check(
             &nix,
             &Options {
-                flake: PathBuf::from("."),
-                state: folder.join(".provable"),
                 only,
-                cache: no_cache(),
-                interrupted: Default::default(),
-                recheck: false,
-                jobs: 1,
-                select: Default::default(),
-                of: Default::default(),
+                ..plain_options(&folder.join(".provable"))
             },
         )
         .unwrap()
@@ -28704,18 +27392,11 @@ fn status_says_where_each_repository_stands_from_its_records() {
     check(
         &nix,
         &Options {
-            flake: PathBuf::from("."),
-            state: fresh.join(".provable"),
-            only: vec![],
             cache: CacheConfig {
                 root: published.clone(),
                 ..no_cache()
             },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(&fresh.join(".provable"))
         },
     )
     .unwrap();
@@ -28764,21 +27445,7 @@ fn a_check_says_what_it_found_in_a_line() {
             },
         ],
     );
-    let report = check(
-        &nix,
-        &Options {
-            flake: PathBuf::from("."),
-            state: repository.path().join(".provable"),
-            only: vec![],
-            cache: no_cache(),
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
-        },
-    )
-    .unwrap();
+    let report = check(&nix, &plain_options(&repository.path().join(".provable"))).unwrap();
     let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
     assert_eq!(record("measured").output["summary"], "45.5 M instr/s · 1.02% CPU");
     // Said too when it could not observe now.
@@ -29152,11 +27819,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
     let all = tempfile::tempdir().unwrap();
     let repository = all.path().join("app");
     fs::create_dir(&repository).unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(&repository, "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(&repository, args);
     git(&["init", "-q", "-b", "main"]);
     let (earlier, newer) = ("1".repeat(40), "2".repeat(40));
     let now = std::time::SystemTime::now();
@@ -29310,11 +27973,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     use crate::claims::{Bearing, judge};
     let repo = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
     let pin = |rev: char| {
@@ -29502,17 +28161,7 @@ fn passes_stored_under_the_folders_old_name_are_reused_and_an_older_provable_fin
     fs::create_dir(&src).unwrap();
     let says = |name: &str| spec(name, &acts(store.path(), name, &["say done"]), &src);
     let nix = FakeNix::new(store.path(), vec![says("one")]);
-    let options = Options {
-        flake: ".".into(),
-        state: state.path().into(),
-        only: vec![],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-    };
+    let options = plain_options(state.path());
     let (old, new) = (state.path().join("verdicts"), state.path().join("passes"));
     let pass = |outcome: &crate::check::Outcome| format!("{}.json", outcome.record.key.as_ref().unwrap());
     let first = check(&nix, &options).unwrap();
@@ -29572,11 +28221,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
     let parent = git(&["rev-parse", "HEAD"]);
@@ -29656,14 +28301,8 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     let nix = FakeNix::new(store.path(), vec![old]);
     let options = Options {
         flake: repo.path().into(),
-        state: state.path().into(),
         only: vec!["idle".into()],
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     *nix.head.borrow_mut() = Some(parent.clone());
     for _ in 0..3 {
@@ -29711,11 +28350,7 @@ fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
     git(&["add", "-A"]);
@@ -29746,14 +28381,8 @@ fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     );
     let options_for = |only: &[&str]| Options {
         flake: repo.path().into(),
-        state: state.clone(),
         only: only.iter().map(|name| name.to_string()).collect(),
-        cache: no_cache(),
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(&state)
     };
     let options = options_for(&[]);
     // The check run at HEAD, as its own schedule runs it.
@@ -29848,11 +28477,7 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
     let parent = git(&["rev-parse", "HEAD"]);
@@ -29886,17 +28511,12 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
     let cache = tempfile::tempdir().unwrap();
     let options = Options {
         flake: repo.path().into(),
-        state: state.path().into(),
         only: vec!["idle".into()],
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
-        interrupted: Default::default(),
-        recheck: false,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
+        ..plain_options(state.path())
     };
     let mut runs = vec![];
     let mut read = |at: &str, name: &str, wakeups: &str, alone: bool| {
@@ -29974,11 +28594,7 @@ fn a_metrics_claim_is_judged_by_the_readings_on_either_side() {
     use crate::claims::{Bearing, judge};
     let repo = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(repo.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(repo.path(), args);
     git(&["init", "-q", "-b", "main"]);
     // A commit with this message, admitted.
     let commit = |message: &str| {
@@ -30178,11 +28794,7 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
         "tests/test_calc.py",
         "from calc import absolute\n\n\ndef test_positive():\n    assert absolute(3) == 3\n",
     );
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(project.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(project.path(), args);
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "-A"]);
     run_in(
@@ -30460,11 +29072,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
     let zero = "\n    #[test]\n    fn zero() {\n        assert_eq!(halve(0), 0);\n    }\n";
     let four = "\n    #[test]\n    fn four() {\n        assert_eq!(halve(4), 2);\n    }\n";
     lib("x / 3", zero);
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(project.path(), "git", &with).trim().to_owned()
-    };
+    let git = |args: &[&str]| git_in(project.path(), args);
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "-A"]);
     run_in(project.path(), "nix", &["flake", "lock"]);
