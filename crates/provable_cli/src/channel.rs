@@ -2242,26 +2242,26 @@ pub fn taken_commits(repository: &Path, reference: &str) -> Vec<(String, Took)> 
     let commits = git(repository, &["rev-list", &limit, reference, "--"], None).unwrap_or_default();
     let commits: Vec<&str> = commits.lines().collect();
     let asked: String = commits.iter().map(|at| format!("{at}:took.json\n")).collect();
-    let Ok(all) = git(repository, &["cat-file", "--batch"], Some(asked.as_bytes())) else {
+    let mut git = crate::git::command();
+    git.arg("-C")
+        .arg(repository)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped());
+    let Ok(all) = crate::git::finish(&mut git, "cat-file --batch", Some(asked.as_bytes())) else {
         return vec![];
     };
-    // Of each, `<object> blob <bytes>` and then the bytes, or `<name> missing`.
-    let mut rest = all.as_str();
+    // Of each, `<object> <type> <bytes>`, the bytes and a line's end; or `<name> missing`.
+    let mut rest = all.as_slice();
     commits
         .into_iter()
         .filter_map(|at| {
-            let (head, after) = rest.split_once('\n')?;
-            let Some(length) = head
-                .rsplit_once(" blob ")
-                .and_then(|(_, length)| length.parse::<usize>().ok())
-            else {
-                rest = after;
-                return None;
-            };
-            // The last is without the line's end it was written with, which [`git`] trims.
-            let json = after.get(..length).unwrap_or(after);
-            rest = after.get(length + 1..).unwrap_or_default();
-            let took = provable_records::decode::<Took>(json.as_bytes()).ok()?;
+            let end = rest.iter().position(|byte| *byte == b'\n')?;
+            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+            rest = &rest[end + 1..];
+            let length: usize = head.rsplit_once(' ')?.1.parse().ok()?;
+            let object = rest.get(..length)?;
+            rest = rest.get(length + 1..).unwrap_or_default();
+            let took = provable_records::decode::<Took>(object).ok()?;
             Some((at.to_owned(), took))
         })
         .collect()

@@ -112,7 +112,7 @@ impl Machine {
             cache: &self.cache(),
             deploy: None,
             machines,
-            machine: &Default::default(),
+            machine: &Ok(Default::default()),
         })
     }
 }
@@ -165,6 +165,7 @@ fn what_is_behind_is_named_once_until_all_have_come() {
     assert_eq!(waits.act, "middle takes it by itself at its next look");
 
     // Its take fails, which wants a commit: that is said with what the take said.
+    fs::remove_file(machine.at("middle").join(".provable").join(begun)).unwrap();
     let record = format!("takes/tool/2-{}.json", &next[..12]);
     let failed = "checks failed: unit";
     machine.record("middle", &record, "tool", &next, TakeEnded::LockNotMoved, failed);
@@ -237,24 +238,129 @@ fn a_deployment_is_behind_its_own_targets_channel_only() {
 }
 
 /// What gives no answer leaves it not known whether all have come: a machine, the remote a
-/// channel is published to, or a place where no repository has run.
+/// channel is published to, this machine's own file, or a place where no repository has run.
+/// Each is said once, however many channels there are.
 #[test]
 fn what_does_not_answer_is_not_converged() {
-    let machine = Machine::new(&["tool"]);
+    let machine = Machine::new(&["tool", "app"]);
     assert_eq!(machine.look(&[]).stands, State::NotSeen);
-    machine.admits("tool", "one", None);
+    let one = machine.admits("tool", "one", None);
+    machine.moves("tool", "other", &one);
     assert_eq!(machine.look(&[]).stands, State::Done);
-    let found = machine.look(&[("host".to_owned(), Err("no route to it".to_owned()))]);
-    assert_eq!(each(&found), [("tool", "deployed", "host", State::Unread)]);
-    assert_eq!(found.stands, State::Unread);
+    let unread = |found: Converged| -> Vec<String> {
+        assert_eq!((found.stands, each(&found)), (State::Unread, vec![]), "{found:#?}");
+        assert!(said(&found).pop().unwrap().starts_with("not known: "));
+        found.unread.into_iter().map(|one| one.who).collect()
+    };
+    let gone = [("host".to_owned(), Err("no route to it".to_owned()))];
+    assert_eq!(unread(machine.look(&gone)), ["host"]);
+    let file = Err("it is not JSON".to_owned());
+    let found = converge(&Around {
+        cache: &machine.cache(),
+        deploy: None,
+        machines: &[],
+        machine: &file,
+    });
+    assert_eq!(unread(found), ["this machine's file"]);
+    // `app` has no channel here, and may have one there.
+    let nowhere = ["remote", "add", "origin", "/nonexistent/repository"];
+    run_in(&machine.at("app"), "git", &nowhere);
+    let found = unread(machine.look(&[]));
+    assert!(found.len() == 1 && found[0].starts_with("origin of "), "{found:?}");
+}
+
+/// A repository may have taken a commit on its branch before the channel its machine follows
+/// names that: the machine is behind, and no other line says so.
+#[test]
+fn a_deployment_waits_for_its_channel_to_name_what_was_taken() {
+    let machine = Machine::new(&["tool", "app"]);
+    let first = machine.admits("tool", "one", None);
+    let app = machine.admits("app", "takes one", Some(&first));
+    let second = machine.admits("tool", "two", None);
+    machine.took("app", "tool", &second);
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(each(&found), [("tool", "deployed", "host: system", State::Waiting)]);
+    // Its channel names it, and the machine is behind that: the one line says why.
+    machine.admits("app", "takes two", Some(&second));
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(each(&found), [("app", "deployed", "host: system", State::Waiting)]);
+}
+
+/// A take is held when it found something out. One that came to nothing is tried again by
+/// itself, and so is one being tried now, whatever the one before it found.
+#[test]
+fn a_take_that_is_tried_again_waits_and_is_not_held() {
+    let made = Made {
+        made: "1".repeat(40),
+        moved: vec![],
+        run: None,
+    };
+    let ends = [
+        (TakeEnded::Error, State::Waiting),
+        (TakeEnded::Interrupted { commit: made.clone() }, State::Waiting),
+        (TakeEnded::AdmittedNotPushed { commit: made.clone() }, State::Waiting),
+        (TakeEnded::ChannelNotPublished { commit: made.clone() }, State::Waiting),
+        (TakeEnded::GateRefused { commit: made }, State::Held),
+    ];
+    for (ended, stands) in ends {
+        let machine = Machine::new(&["tool", "app"]);
+        let tool = machine.admits("tool", "one", None);
+        let named = ended.name();
+        let record = format!("takes/tool/2026-01-01T000000000Z-{}.json", &tool[..12]);
+        machine.record("app", &record, "tool", &tool, ended, "as it was");
+        let found = machine.look(&[]);
+        assert_eq!(each(&found), [("tool", "taken", "app", stands)], "{named}");
+        // Where the whole of it is, for whoever is to act.
+        let whole = found.between[0].record.clone().unwrap();
+        assert!(whole.ends_with(&record) && Path::new(&whole).is_file(), "{whole}");
+        assert_eq!(
+            said(&found).iter().any(|line| line.contains(&whole)),
+            stands == State::Held
+        );
+        machine.record("app", "take/tool.begun.json", "tool", &tool, TakeEnded::Error, "");
+        assert_eq!(machine.look(&[]).stands, State::Waiting, "{named}");
+    }
+}
+
+/// A repository is one, whatever its checkout is called and however it is heard of; and it
+/// has taken a commit when anyone saw that it did.
+#[test]
+fn a_repository_heard_of_under_two_names_is_one() {
+    let machine = Machine::new(&["tool", "checkout"]);
+    let first = machine.admits("tool", "one", None);
+    machine.took("checkout", "tool", &first);
+    let second = machine.admits("tool", "two", None);
+    let published = machine.at("app.git");
     run_in(
-        &machine.at("tool"),
+        &machine.at("checkout"),
         "git",
-        &["remote", "add", "origin", "/nonexistent/tool"],
+        &["init", "-q", "--bare", published.to_str().unwrap()],
     );
-    let found = machine.look(&[]);
-    assert_eq!(each(&found), [("tool", "published", "tool's origin", State::Unread)]);
-    assert_eq!(found.stands, State::Unread);
+    let origin = ["remote", "add", "origin", published.to_str().unwrap()];
+    run_in(&machine.at("checkout"), "git", &origin);
+    let there = |commit: &str, ended: &str| {
+        let take = serde_json::json!({ "input": "tool", "commit": commit, "ended": ended,
+            "at": "2026-01-02T00:00:00.000Z", "said": "as it says" });
+        let status = serde_json::json!({ "repositories": [{ "folder": "/srv/app", "takes": [take] }] });
+        [("host".to_owned(), Ok(status))]
+    };
+    // A worktree of it that sorts first is not what it is called by.
+    let worktree = machine.at("a-worktree");
+    let add = ["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()];
+    commits_more(&machine.at("checkout"), "its own");
+    run_in(&machine.at("checkout"), "git", &add);
+    fs::create_dir(worktree.join(".provable")).unwrap();
+    crate::status::publish(&machine.cache(), &worktree.join(".provable")).unwrap();
+    // Held there, by a newer word than the record here, which is of the commit before.
+    let found = machine.look(&there(&second, "checks_failed"));
+    assert_eq!(each(&found), [("tool", "taken", "checkout", State::Held)]);
+    assert_eq!(
+        found.between[0].record.as_deref(),
+        Some("the takes of /srv/app, on host")
+    );
+    // Taken there: the older record here says nothing against it.
+    let found = machine.look(&there(&second, "admitted"));
+    assert_eq!((found.stands, each(&found)), (State::Done, vec![]), "{found:#?}");
 }
 
 /// Two repositories that take each other are both said, and the look ends.
@@ -297,12 +403,23 @@ fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
     let reference = taken_reference("tool");
     publish_taken(&app, &first, &Default::default()).unwrap();
     let empty = run_in(&app, "git", &["hash-object", "-w", "-t", "tree", "/dev/null"]);
-    let nothing = run_in(
-        &app,
-        "git",
-        &["commit-tree", empty.trim(), "-m", "nothing", "-p", &reference],
+    let entry = format!("040000 tree {}\ttook.json\n", empty.trim());
+    let folder = crate::git::finish(
+        crate::git::command()
+            .arg("-C")
+            .arg(&app)
+            .arg("mktree")
+            .stdin(std::process::Stdio::piped()),
+        "mktree",
+        Some(entry.as_bytes()),
     );
-    run_in(&app, "git", &["update-ref", &reference, nothing.trim()]);
+    let folder = String::from_utf8(folder.unwrap()).unwrap();
+    // A commit without the file, and one where that name is a folder.
+    for tree in [empty.trim(), folder.trim()] {
+        let made = ["commit-tree", tree, "-m", "nothing", "-p", &reference];
+        let made = run_in(&app, "git", &made);
+        run_in(&app, "git", &["update-ref", &reference, made.trim()]);
+    }
     publish_taken(&app, &last, &Default::default()).unwrap();
     let read: Vec<Took> = taken_commits(&app, &reference)
         .into_iter()

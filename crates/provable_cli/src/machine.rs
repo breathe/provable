@@ -46,7 +46,7 @@ pub struct Taker {
 }
 
 /// An address as two spellings of it compare: without a trailing slash or `.git`.
-fn plain(address: &str) -> &str {
+pub(crate) fn plain(address: &str) -> &str {
     let address = address.trim_end_matches('/');
     address.strip_suffix(".git").unwrap_or(address).trim_end_matches('/')
 }
@@ -83,11 +83,17 @@ impl Schema for Machine {
     const SCHEMA: &'static str = "provable.machine.v1";
 }
 
-/// What this machine's file says. One that cannot be read is said and says nothing.
+/// What this machine's file says, and why when it cannot be read.
+pub fn here() -> Result<Machine, String> {
+    file().map_or_else(|| Ok(Machine::default()), |file| read(&file))
+}
+
+/// The same, where one that cannot be read is said and says nothing.
 pub fn known() -> Machine {
-    file()
-        .and_then(|file| read(&file).map_err(|why| eprintln!("provable: {why}")).ok())
-        .unwrap_or_default()
+    here().unwrap_or_else(|why| {
+        eprintln!("provable: {why}");
+        Machine::default()
+    })
 }
 
 /// The file, when the user has a configuration folder.

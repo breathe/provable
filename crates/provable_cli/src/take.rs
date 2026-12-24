@@ -100,6 +100,18 @@ pub struct Differed {
     pub run_before: String,
 }
 
+impl From<&(String, String, String)> for Differed {
+    /// As a repository says it of its takes, which names no run.
+    fn from((check, before, after): &(String, String, String)) -> Differed {
+        Differed {
+            check: check.clone(),
+            before: before.clone(),
+            after: after.clone(),
+            run_before: String::new(),
+        }
+    }
+}
+
 /// The steps recorded in a run's folder, each with its name, in the order they were declared.
 fn steps(run: &Path) -> Vec<(String, serde_json::Value)> {
     let folder = fs::read_dir(run.join("steps")).into_iter().flatten().flatten();
@@ -297,6 +309,11 @@ pub enum TakeEnded {
     Error,
 }
 
+/// Whether a take that ended so, by the name of it, is tried again ([`TakeEnded::learnt_nothing`]).
+pub fn tried_again(ended: &str) -> bool {
+    ["channel_not_published", "admitted_not_pushed", "interrupted", "error"].contains(&ended)
+}
+
 impl TakeEnded {
     /// The name the record holds for it.
     pub fn name(&self) -> &'static str {
@@ -320,23 +337,12 @@ impl TakeEnded {
     /// when the take was cut short or the trouble was in carrying it out (publishing,
     /// pushing, an interruption, an error): nothing was learnt, and it is tried again.
     pub fn holds(&self) -> bool {
-        match self {
-            TakeEnded::LockNotMoved
-            | TakeEnded::CompanionFailed
-            | TakeEnded::ChecksFailed { .. }
-            | TakeEnded::BuildsFailed { .. }
-            | TakeEnded::GateRefused { .. } => true,
-            TakeEnded::ChannelNotPublished { .. }
-            | TakeEnded::AdmittedNotPushed { .. }
-            | TakeEnded::Admitted { .. }
-            | TakeEnded::Interrupted { .. }
-            | TakeEnded::Error => false,
-        }
+        !matches!(self, TakeEnded::Admitted { .. }) && !self.learnt_nothing()
     }
 
     /// Whether it ended with nothing learnt of the two commits, and so is tried again.
     pub fn learnt_nothing(&self) -> bool {
-        !self.holds() && !matches!(self, TakeEnded::Admitted { .. })
+        tried_again(self.name())
     }
 
     /// The commit that was made, where the take got that far.
@@ -688,7 +694,7 @@ fn crates_moved(checkout: &Path, holding: &Path, url: &str, to: &str) -> Result<
 }
 
 /// The name a take's record has.
-fn recorded_as(record: &TakeRecord) -> Result<Name, String> {
+pub fn recorded_as(record: &TakeRecord) -> Result<Name, String> {
     Name::new(format!(
         "takes/{}/{}-{}.json",
         record.input,

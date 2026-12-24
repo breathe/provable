@@ -14,6 +14,7 @@
 
 use crate::brought::{Brought, Fetched};
 use crate::git::{git, is_after, short};
+use crate::take::{Differed, differed_said};
 use provable_records::{DirectoryStore, Name};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -39,7 +40,7 @@ impl provable_records::Schema for TakerKey {
 /// How many of the channel's newest moves are read to find the one that names a commit.
 pub const CHANNEL_MOVES: usize = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Done,
@@ -48,6 +49,7 @@ pub enum State {
     /// Something said no, and says why.
     Held,
     /// No record here says, and all that was asked answered.
+    #[default]
     NotSeen,
     /// Something asked gave no answer, and why: this says nothing of the change.
     Unread,
@@ -85,7 +87,7 @@ struct Wants {
 
 /// One thing a stage is made of: a system's checks, a repository's take, a machine's
 /// deployment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Part {
     pub who: String,
     pub state: State,
@@ -94,6 +96,10 @@ pub struct Part {
     /// For a deployment that follows another channel than the one asked of: whose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follows: Option<Follows>,
+    /// For a take: where the whole of what is known of it is, its record or the ref that says
+    /// it, with the machine or the repository that has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
     pub said: String,
 }
 
@@ -316,9 +322,13 @@ fn deployed(
     })
 }
 
-/// A take's standing with a commit beside the change's.
-fn standing(order: &[&str], commit: &str, theirs: &str, took: bool, said: &str) -> Option<(State, String)> {
-    match (beside(order, commit, theirs), took) {
+/// A take's standing with a commit beside the change's, by the name of how it `ended`.
+fn standing(order: &[&str], commit: &str, theirs: &str, ended: &str, said: &str) -> Option<(State, String)> {
+    let beside = beside(order, commit, theirs);
+    if matches!(beside, Beside::Same | Beside::After) && crate::take::tried_again(ended) {
+        return Some((State::Waiting, format!("it came to nothing and is tried again: {said}")));
+    }
+    match (beside, ended == "admitted") {
         (Beside::Same, true) => Some((State::Done, said.to_owned())),
         (Beside::Same, false) => Some((State::Held, said.to_owned())),
         (Beside::After, true) => Some((State::Done, format!("stands on a later commit, {}", short(theirs)))),
@@ -444,11 +454,10 @@ pub fn change(asked: &Asked) -> Change {
                 said.push_str(&format!("; {why}"));
             }
             Part {
-                follows: None,
                 who: system.clone(),
                 state: if met == all { State::Done } else { State::Waiting },
-                at: None,
                 said,
+                ..Default::default()
             }
         })
         .collect();
@@ -651,23 +660,32 @@ pub fn change(asked: &Asked) -> Change {
             else {
                 continue;
             };
-            let took = record.ended.name() == "admitted";
+            let ended = record.ended.name();
+            let Some((mut stands, mut said)) = standing(&order, commit, &record.commit, ended, &record.said) else {
+                continue;
+            };
+            let mut at = record.at.clone();
+            // One going on is newer than any that ended.
             let trying = crate::take::open(&state, input).filter(|open| ours(&open.commit));
-            if let Some((state, mut said)) = standing(&order, commit, &record.commit, took, &record.said) {
-                if let (State::Waiting, Some(trying)) = (state, trying) {
-                    said.push_str(&format!(", and trying {} since {}", short(&trying.commit), trying.at));
-                }
-                taken.push(Part {
-                    follows: None,
-                    who: folder.file_name().map_or_else(
-                        || folder.display().to_string(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
-                    state,
-                    at: Some(record.at.clone()),
-                    said,
-                });
+            if let Some(trying) = trying.filter(|_| stands != State::Done) {
+                (stands, at) = (State::Waiting, trying.at);
+                said.push_str(&format!(", and trying {}", short(&trying.commit)));
             }
+            let whole = crate::take::recorded_as(record).map(|name| state.join(name.as_str()));
+            taken.push(Part {
+                who: folder.file_name().map_or_else(
+                    || folder.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                state: stands,
+                at: Some(at),
+                said,
+                record: whole
+                    .ok()
+                    .filter(|file| file.is_file())
+                    .map(|file| file.display().to_string()),
+                ..Default::default()
+            });
         }
     }
     // And each repository asked: what it says of its own takes where its channel is
@@ -697,11 +715,10 @@ pub fn change(asked: &Asked) -> Change {
             Ok(refs) => refs,
             Err(why) => {
                 taken.push(Part {
-                    follows: None,
                     who: name.to_owned(),
                     state: State::Unread,
-                    at: None,
                     said: why,
+                    ..Default::default()
                 });
                 continue;
             }
@@ -770,28 +787,31 @@ pub fn change(asked: &Asked) -> Change {
                 signed
             });
             if let Some((_, took)) = signed.next() {
-                let words = match took.failed.is_empty() {
-                    true => took.ended.replace('_', " "),
-                    false => format!("{}: {}", took.ended.replace('_', " "), took.failed.join(", ")),
-                };
-                if let Some((state, said)) = standing(&order, commit, &took.commit, took.ended == "admitted", &words) {
+                let mut words = took.ended.replace('_', " ");
+                if !took.failed.is_empty() {
+                    words.push_str(&format!(": {}", took.failed.join(", ")));
+                }
+                let differed: Vec<Differed> = took.differed.iter().map(Differed::from).collect();
+                if let Some(differed) = differed_said(&differed, None) {
+                    words.push_str(&format!("; {differed}"));
+                }
+                if let Some((state, said)) = standing(&order, commit, &took.commit, &took.ended, &words) {
                     seen = true;
                     taken.push(Part {
-                        follows: None,
                         who: who.clone(),
                         state,
                         at: Some(took.at.clone()),
                         said,
+                        record: Some(format!("{} of {address}", crate::channel::taken_reference(&took.input))),
+                        ..Default::default()
                     });
                 }
             }
         }
         if !seen {
             taken.push(Part {
-                follows: None,
                 who,
                 state: State::NotSeen,
-                at: None,
                 said: match (unsigned, &remembered) {
                     (0, _) => "it says nothing of a take of this repository's commits".into(),
                     (unsigned, Some(_)) if asked.signed_by.is_empty() && declared.is_empty() => format!(
@@ -808,6 +828,7 @@ pub fn change(asked: &Asked) -> Change {
                          {unsigned} unsigned or signed by another were not read"
                     ),
                 },
+                ..Default::default()
             });
         }
     }
@@ -839,11 +860,10 @@ pub fn change(asked: &Asked) -> Change {
             Ok(status) => status,
             Err(why) => {
                 running.push(Part {
-                    follows: None,
                     who: machine.clone(),
                     state: State::Unread,
-                    at: None,
                     said: format!("it gave no status: {why}"),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -871,14 +891,15 @@ pub fn change(asked: &Asked) -> Change {
                     continue;
                 };
                 let said = take["said"].as_str().unwrap_or_default();
-                if let Some((state, said)) = standing(&order, commit, theirs, ended == "admitted", said) {
+                if let Some((state, said)) = standing(&order, commit, theirs, ended, said) {
                     let folder = repository["folder"].as_str().unwrap_or("a repository");
                     taken.push(Part {
-                        follows: None,
                         who: format!("{machine}: {}", folder.rsplit('/').next().unwrap_or(folder)),
                         state,
                         at: take["at"].as_str().map(str::to_owned),
                         said,
+                        record: Some(format!("the takes of {folder}, on {machine}")),
+                        ..Default::default()
                     });
                 }
             }
@@ -939,6 +960,7 @@ pub fn change(asked: &Asked) -> Change {
                 state,
                 at: wants.at.clone(),
                 said,
+                ..Default::default()
             });
             continue;
         }
@@ -954,6 +976,7 @@ pub fn change(asked: &Asked) -> Change {
                     state,
                     at: None,
                     said: format!("{said}, by {by} at {}", short(&wants.commit)),
+                    ..Default::default()
                 };
                 match alike
                     .iter_mut()
@@ -985,27 +1008,25 @@ pub fn change(asked: &Asked) -> Change {
                 .is_some_and(|rest| rest.starts_with(": "))
         }) {
             running.push(Part {
-                follows: None,
                 who: machine.clone(),
                 state: State::NotSeen,
-                at: None,
                 said: "no deployment there is known to want a commit of this repository".into(),
+                ..Default::default()
             });
         }
     }
     for (machine, (names, unread)) in unknown {
         running.push(Part {
-            follows: None,
             who: machine.to_owned(),
             state: match unread {
                 Some(_) => State::Unread,
                 None => State::NotSeen,
             },
-            at: None,
             said: match unread {
                 Some(why) => format!("what brings {} is not known: {why}", names.join(", ")),
                 None => format!("no repository here has the commit wanted by {}", names.join(", ")),
             },
+            ..Default::default()
         });
     }
     // A repository may be heard twice, by its take's record here and by its own word: it is
@@ -1029,11 +1050,9 @@ pub fn change(asked: &Asked) -> Change {
     let once: Vec<Part> = each
         .into_iter()
         .map(|(who, state)| Part {
-            follows: None,
             who: who.to_owned(),
             state,
-            at: None,
-            said: String::new(),
+            ..Default::default()
         })
         .collect();
     let taken = Stage {
@@ -1065,11 +1084,8 @@ pub fn change(asked: &Asked) -> Change {
         stands: of(&stages
             .iter()
             .map(|stage| Part {
-                follows: None,
-                who: String::new(),
                 state: stage.state,
-                at: None,
-                said: String::new(),
+                ..Default::default()
             })
             .collect::<Vec<_>>()),
         stages,

@@ -14,8 +14,9 @@ run and nothing is judged: whoever is to act does it, and runs this again.
                     Default: 0
   --cache DIR       The cache folder, which says what has run on this machine.
                     Default: as for `provable prove`
-  --json            Print one JSON document (provable.converge.v1): `stands`, `channels`
-                    and `between`, one entry for each thing that is not there
+  --json            Print one JSON document (provable.converge.v1): `stands`, `channels`,
+                    `between`, one entry for each thing that is not there, and `unread`,
+                    what gave no answer
 
 Bring everything up to date: run this, commit what it says is held, and run it again.
 
