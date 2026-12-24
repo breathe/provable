@@ -708,6 +708,14 @@ fn begun(input: &str) -> Result<Name, String> {
     Name::new(format!("take/{input}.begun.json")).map_err(|e| e.to_string())
 }
 
+/// The take of `input` that has begun and has no end: one going on, or one cut short that the
+/// next take settles.
+pub fn open(state: &Path, input: &str) -> Option<TakeRecord> {
+    provable_records::read(&DirectoryStore::new(state), &begun(input).ok()?)
+        .ok()
+        .flatten()
+}
+
 fn end(state: &Path, input: &str) -> Result<(), String> {
     let path = state.join(begun(input)?.as_str());
     match fs::remove_file(&path) {

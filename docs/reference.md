@@ -33,6 +33,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable deploy` | Runs, checks and approves this machine's deployments | [deploy.txt](../crates/provable_cli/src/help/deploy.txt) |
 | `provable deploy want` | Says what a deployment wants | [deploy_want.txt](../crates/provable_cli/src/help/deploy_want.txt) |
 | `provable status` | Says where repositories and this machine stand | [status.txt](../crates/provable_cli/src/help/status.txt) |
+| `provable converge` | Says what keeps repositories and deployments from the newest admitted commits | [converge.txt](../crates/provable_cli/src/help/converge.txt) |
 | `provable show change` | Says where one commit stands, stage by stage | [show_change.txt](../crates/provable_cli/src/help/show_change.txt) |
 | `provable show board` | Prints a page of where the newest changes stand | [show_board.txt](../crates/provable_cli/src/help/show_board.txt) |
 | `provable show due` | Says what a commit still lacks, and what of it is asked for | [show_due.txt](../crates/provable_cli/src/help/show_due.txt) |
@@ -76,6 +77,7 @@ A field that is not known is left out or null, as its type says. A name that end
 |---|---|---|
 | `provable.status` | `provable status --json` | `Status` in [status.rs](../crates/provable_cli/src/status.rs) |
 | `provable.change` | `provable show change --json`, and a list of them by `show board --json` | `Change` in [change.rs](../crates/provable_cli/src/change.rs) |
+| `provable.converge` | `provable converge --json` | `Converged` in [converge.rs](../crates/provable_cli/src/converge.rs) |
 | `provable.taken` | `provable show taken --json` | `taken_json` in [take.rs](../crates/provable_cli/src/take.rs) |
 | `provable.costs` | `provable show costs --json` | `Costs` in [costs.rs](../crates/provable_cli/src/costs.rs) |
 | `provable.check_costs` | `provable show costs CHECK --json` | `CheckCosts` in [costs.rs](../crates/provable_cli/src/costs.rs) |

@@ -17,6 +17,7 @@ pub mod channel;
 pub mod check;
 pub mod claims;
 pub mod collect;
+pub mod converge;
 pub mod costs;
 pub mod crates;
 pub mod deploy;

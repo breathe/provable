@@ -2239,10 +2239,31 @@ pub fn taken_said(repository: &Path, reference: &str) -> Vec<Took> {
 /// the ref that says it: what a signature is checked of ([`signed_by`]).
 pub fn taken_commits(repository: &Path, reference: &str) -> Vec<(String, Took)> {
     let limit = format!("--max-count={TAKEN_READ}");
-    git(repository, &["rev-list", &limit, reference, "--"], None)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|at| Some((at.to_owned(), taken_at(repository, at)?)))
+    let commits = git(repository, &["rev-list", &limit, reference, "--"], None).unwrap_or_default();
+    let commits: Vec<&str> = commits.lines().collect();
+    let asked: String = commits.iter().map(|at| format!("{at}:took.json\n")).collect();
+    let Ok(all) = git(repository, &["cat-file", "--batch"], Some(asked.as_bytes())) else {
+        return vec![];
+    };
+    // Of each, `<object> blob <bytes>` and then the bytes, or `<name> missing`.
+    let mut rest = all.as_str();
+    commits
+        .into_iter()
+        .filter_map(|at| {
+            let (head, after) = rest.split_once('\n')?;
+            let Some(length) = head
+                .rsplit_once(" blob ")
+                .and_then(|(_, length)| length.parse::<usize>().ok())
+            else {
+                rest = after;
+                return None;
+            };
+            // The last is without the line's end it was written with, which [`git`] trims.
+            let json = after.get(..length).unwrap_or(after);
+            rest = after.get(length + 1..).unwrap_or_default();
+            let took = provable_records::decode::<Took>(json.as_bytes()).ok()?;
+            Some((at.to_owned(), took))
+        })
         .collect()
 }
 

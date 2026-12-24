@@ -52,6 +52,17 @@ fn plain(address: &str) -> &str {
 }
 
 impl Machine {
+    /// [`Machine::takers_of`], with the addresses its Git remotes have.
+    pub fn followers(&self, repository: &std::path::Path) -> Vec<Taker> {
+        let remotes = crate::git::git(repository, &["config", "--get-regexp", r"^remote\..*\.url$"]);
+        let remotes: Vec<String> = remotes
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+            .collect();
+        self.takers_of(repository, &remotes)
+    }
+
     /// The repositories this machine says follow the one checked out at `repository`,
     /// whose remotes have the addresses `remotes`.
     pub fn takers_of(&self, repository: &std::path::Path, remotes: &[String]) -> Vec<Taker> {
@@ -70,6 +81,13 @@ impl Machine {
 
 impl Schema for Machine {
     const SCHEMA: &'static str = "provable.machine.v1";
+}
+
+/// What this machine's file says. One that cannot be read is said and says nothing.
+pub fn known() -> Machine {
+    file()
+        .and_then(|file| read(&file).map_err(|why| eprintln!("provable: {why}")).ok())
+        .unwrap_or_default()
 }
 
 /// The file, when the user has a configuration folder.
@@ -97,13 +115,7 @@ pub fn told(variable: &str) -> Option<String> {
     if let Some(set) = std::env::var(variable).ok().filter(|set| !set.is_empty()) {
         return Some(set);
     }
-    let machine = match read(&file()?) {
-        Ok(machine) => machine,
-        Err(why) => {
-            eprintln!("provable: {why}");
-            return None;
-        }
-    };
+    let machine = known();
     match variable {
         "PROVABLE_BINARY_CACHE" => machine.binary_cache,
         "PROVABLE_AUTHORITIES" => machine.authorities,

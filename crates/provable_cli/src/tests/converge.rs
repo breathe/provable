@@ -1,0 +1,312 @@
+//! What stands between here and converged, over repositories that take each other
+//! (`crate::converge`).
+
+use super::*;
+use crate::change::State;
+use crate::converge::{Around, Converged, converge, said};
+use crate::take::{Made, TakeEnded, TakeRecord};
+
+/// Repositories that have all run on one machine. Their folders sort against the order they
+/// take each other in: `tool` is taken by `middle`, and `middle` by `app`.
+struct Machine {
+    all: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new(names: &[&str]) -> Machine {
+        let machine = Machine {
+            all: tempfile::tempdir().unwrap(),
+        };
+        for name in names {
+            let folder = machine.at(name);
+            fs::create_dir_all(folder.join(".provable")).unwrap();
+            run_in(&folder, "git", &["init", "-q", "-b", "main"]);
+            for (key, value) in [("user.name", "test"), ("user.email", "test@example.invalid")] {
+                run_in(&folder, "git", &["config", key, value]);
+            }
+            crate::status::publish(&machine.cache(), &folder.join(".provable")).unwrap();
+        }
+        machine
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.all.path().join(name)
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.at("cache")
+    }
+
+    /// A new commit of `name`, which its gate admits: its channel's next move. It locks
+    /// `input` at the commit given.
+    fn admits(&self, name: &str, subject: &str, input: Option<&str>) -> String {
+        let folder = self.at(name);
+        if let Some(rev) = input {
+            let lock = serde_json::json!({ "root": "root", "nodes": {
+                "root": { "inputs": { "input": "input" } },
+                "input": { "locked": { "type": "git", "rev": rev } },
+            } });
+            fs::write(folder.join("flake.lock"), lock.to_string()).unwrap();
+            run_in(&folder, "git", &["add", "flake.lock"]);
+        }
+        let commit = commits_more(&folder, subject);
+        self.moves(name, "main", &commit);
+        commit
+    }
+
+    /// The next move of the channel of `target`, which names `commit`.
+    fn moves(&self, name: &str, target: &str, commit: &str) {
+        let folder = self.at(name);
+        let reference = &format!("refs/provable/channel/{target}");
+        let (tree, subject) = (format!("{commit}^{{tree}}"), format!("{target} at {commit}"));
+        let before = run_in(&folder, "git", &["for-each-ref", "--format=%(objectname)", reference]);
+        let mut make = vec!["commit-tree", &tree, "-m", &subject];
+        if !before.is_empty() {
+            make.extend(["-p", before.trim()]);
+        }
+        let moved = run_in(&folder, "git", &make);
+        run_in(&folder, "git", &["update-ref", reference, moved.trim()]);
+    }
+
+    /// A take of `commit` of `input`, as `name` records it.
+    fn record(&self, name: &str, record: &str, input: &str, commit: &str, ended: TakeEnded, said: &str) {
+        let zeros = "0".repeat(40);
+        let taken = TakeRecord {
+            input: input.into(),
+            commit: commit.into(),
+            channel_commit: zeros.clone(),
+            from: zeros.clone(),
+            branch: "main".into(),
+            branch_at: zeros,
+            at: "2026-01-01T00:00:00.000Z".into(),
+            said: said.into(),
+            span: None,
+            span_unread: None,
+            differed: vec![],
+            ended,
+        };
+        let store = DirectoryStore::new(self.at(name).join(".provable"));
+        let record = provable_records::Name::new(record).unwrap();
+        provable_records::create(&store, &record, &taken).unwrap();
+    }
+
+    fn took(&self, name: &str, input: &str, commit: &str) {
+        let made = Made {
+            made: "1".repeat(40),
+            moved: vec![],
+            run: None,
+        };
+        let record = format!("takes/{input}/1-{}.json", &commit[..12]);
+        self.record(
+            name,
+            &record,
+            input,
+            commit,
+            TakeEnded::Admitted { commit: made },
+            "admitted",
+        );
+    }
+
+    fn look(&self, machines: &[(String, Result<serde_json::Value, String>)]) -> Converged {
+        converge(&Around {
+            cache: &self.cache(),
+            deploy: None,
+            machines,
+            machine: &Default::default(),
+        })
+    }
+}
+
+/// A machine whose one deployment is in place at `commit`, which is of target `main`.
+fn deploys_at(commit: &str) -> [(String, Result<serde_json::Value, String>); 1] {
+    let system = serde_json::json!({ "name": "system", "target": "main", "commit": commit, "in_place": true,
+        "waiting": { "deployment": "system", "attempts": 1 } });
+    [(
+        "host".to_owned(),
+        Ok(serde_json::json!({ "machine": { "deploying": [system] } })),
+    )]
+}
+
+fn each(found: &Converged) -> Vec<(&str, &str, &str, State)> {
+    let behind = found.between.iter();
+    behind
+        .map(|one| (one.newest.repository.as_str(), one.stage, one.who.as_str(), one.state))
+        .collect()
+}
+
+/// Converging, turn by turn: each thing that is behind is named once, under the channel it is
+/// behind, those that others wait on first, until every take and deployment is there.
+#[test]
+fn what_is_behind_is_named_once_until_all_have_come() {
+    let machine = Machine::new(&["tool", "middle", "app"]);
+    let tool = machine.admits("tool", "one", None);
+    let middle = machine.admits("middle", "takes one", Some(&tool));
+    let app = machine.admits("app", "takes that", Some(&middle));
+    machine.took("middle", "tool", &tool);
+    machine.took("app", "middle", &middle);
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!((found.stands, each(&found)), (State::Done, vec![]), "{found:#?}");
+    let order: Vec<&str> = found.channels.iter().map(|one| one.repository.as_str()).collect();
+    assert_eq!(order, ["tool", "middle", "app"]);
+    assert!(said(&found).last().unwrap().starts_with("converged: 3 channels"));
+
+    // The first moves, and nobody has taken it yet. The one that takes it has begun to.
+    let next = machine.admits("tool", "two", None);
+    let (error, begun) = (TakeEnded::Error, "take/tool.begun.json");
+    machine.record("middle", begun, "tool", &next, error, "");
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(each(&found), [("tool", "taken", "middle", State::Waiting)]);
+    assert_eq!(found.stands, State::Waiting);
+    let waits = &found.between[0];
+    assert!(
+        waits.said.contains(&tool[..12]) && waits.said.contains(&format!("trying {}", &next[..12])),
+        "{waits:?}"
+    );
+    assert_eq!(waits.act, "middle takes it by itself at its next look");
+
+    // Its take fails, which wants a commit: that is said with what the take said.
+    let record = format!("takes/tool/2-{}.json", &next[..12]);
+    let failed = "checks failed: unit";
+    machine.record("middle", &record, "tool", &next, TakeEnded::LockNotMoved, failed);
+    // And what `app` takes has moved too, which it comes to by itself: it waits on nothing
+    // held, and is said after.
+    machine.admits("middle", "of its own", Some(&tool));
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(
+        each(&found),
+        [
+            ("tool", "taken", "middle", State::Held),
+            ("middle", "taken", "app", State::Waiting)
+        ]
+    );
+    assert_eq!(found.stands, State::Held);
+    assert_eq!(found.between[0].said, failed);
+    assert_eq!(
+        found.between[0].act,
+        "a commit in middle, or in tool where the change there is at fault"
+    );
+    let last = said(&found).pop().unwrap();
+    assert!(
+        last.starts_with("held: 1 ") && last.ends_with("1 on their way"),
+        "{last}"
+    );
+}
+
+/// A deployment that is behind by another repository's commit is left to that repository's
+/// take only where the take was heard of. Else nothing would say that it is behind.
+#[test]
+fn a_deployment_behind_by_a_take_nobody_heard_of_is_said() {
+    let machine = Machine::new(&["tool", "app"]);
+    let tool = machine.admits("tool", "one", None);
+    let app = machine.admits("app", "takes one", Some(&tool));
+    machine.admits("tool", "two", None);
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(each(&found), [("tool", "deployed", "host: system", State::Waiting)]);
+    assert!(
+        found.between[0].act.starts_with("app takes it"),
+        "{:?}",
+        found.between[0]
+    );
+    // By what it deploys, `app` is known to stand behind `tool`, though it sorts before.
+    assert_eq!(found.channels[0].repository, "tool");
+    // Once the take is heard of, it says so and the deployment is not said again.
+    machine.took("app", "tool", &tool);
+    let found = machine.look(&deploys_at(&app));
+    assert_eq!(each(&found), [("tool", "taken", "app", State::Waiting)]);
+}
+
+/// A deployment follows its own target's channel, and is not behind another target's of the
+/// same repository.
+#[test]
+fn a_deployment_is_behind_its_own_targets_channel_only() {
+    let machine = Machine::new(&["tool"]);
+    let first = machine.admits("tool", "one", None);
+    let second = machine.admits("tool", "two", None);
+    machine.moves("tool", "other", &first);
+    machine.moves("tool", "other", &second);
+    let found = machine.look(&deploys_at(&first));
+    assert_eq!(found.channels.len(), 2);
+    assert_eq!(each(&found), [("tool", "deployed", "host: system", State::Waiting)]);
+    assert_eq!(found.between[0].newest.target, "main");
+    // With no channel of its own to be said under, it is said under the one there is.
+    let channel = "refs/provable/channel/main";
+    run_in(&machine.at("tool"), "git", &["update-ref", "-d", channel]);
+    let found = machine.look(&deploys_at(&first));
+    assert_eq!(found.between.len(), 1);
+    assert_eq!(found.between[0].newest.target, "other");
+}
+
+/// What gives no answer leaves it not known whether all have come: a machine, the remote a
+/// channel is published to, or a place where no repository has run.
+#[test]
+fn what_does_not_answer_is_not_converged() {
+    let machine = Machine::new(&["tool"]);
+    assert_eq!(machine.look(&[]).stands, State::NotSeen);
+    machine.admits("tool", "one", None);
+    assert_eq!(machine.look(&[]).stands, State::Done);
+    let found = machine.look(&[("host".to_owned(), Err("no route to it".to_owned()))]);
+    assert_eq!(each(&found), [("tool", "deployed", "host", State::Unread)]);
+    assert_eq!(found.stands, State::Unread);
+    run_in(
+        &machine.at("tool"),
+        "git",
+        &["remote", "add", "origin", "/nonexistent/tool"],
+    );
+    let found = machine.look(&[]);
+    assert_eq!(each(&found), [("tool", "published", "tool's origin", State::Unread)]);
+    assert_eq!(found.stands, State::Unread);
+}
+
+/// Two repositories that take each other are both said, and the look ends.
+#[test]
+fn repositories_that_take_each_other_are_both_said() {
+    let machine = Machine::new(&["one", "other"]);
+    let one = machine.admits("one", "first", None);
+    let other = machine.admits("other", "first", Some(&one));
+    machine.took("other", "one", &one);
+    machine.took("one", "other", &other);
+    machine.admits("one", "second", Some(&other));
+    machine.admits("other", "second", Some(&one));
+    let mut behind: Vec<String> = machine.look(&[]).between.into_iter().map(|one| one.who).collect();
+    behind.sort();
+    assert_eq!(behind, ["one", "other"]);
+}
+
+/// What a repository said of its takes is read whole, past a commit that holds no such word.
+#[test]
+fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
+    use crate::channel::{Took, publish_taken, taken_commits, taken_reference};
+    let machine = Machine::new(&["app"]);
+    let app = machine.at("app");
+    let took = |commit: &str, failed: &str| Took {
+        project: None,
+        input: "tool".into(),
+        commit: commit.repeat(40),
+        channel_commit: "0".repeat(40),
+        from: "0".repeat(40),
+        branch: "main".into(),
+        branch_at: "1".repeat(40),
+        made: None,
+        at: "2026-01-01T00:00:00.000Z".into(),
+        ended: "checks_failed".into(),
+        failed: vec![failed.into()],
+        differed: vec![],
+    };
+    // A name of more bytes than letters, so that a length read as letters is seen.
+    let (first, last) = (took("a", "é, ü and ñ"), took("b", "unit"));
+    let reference = taken_reference("tool");
+    publish_taken(&app, &first, &Default::default()).unwrap();
+    let empty = run_in(&app, "git", &["hash-object", "-w", "-t", "tree", "/dev/null"]);
+    let nothing = run_in(
+        &app,
+        "git",
+        &["commit-tree", empty.trim(), "-m", "nothing", "-p", &reference],
+    );
+    run_in(&app, "git", &["update-ref", &reference, nothing.trim()]);
+    publish_taken(&app, &last, &Default::default()).unwrap();
+    let read: Vec<Took> = taken_commits(&app, &reference)
+        .into_iter()
+        .map(|(_, took)| took)
+        .collect();
+    assert_eq!(read, [last, first]);
+}

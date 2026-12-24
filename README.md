@@ -37,6 +37,8 @@ Built today, on macOS and Linux:
   doing now, whether marked data or files outside a check's own folders reached it, how
   long runs take to say something and where that time goes, and where each repository
   stands, as a document a program that shows it can rely on.
+- **Bringing everything up to date** (`provable converge`): what keeps each repository and
+  deployment from the newest admitted commits, and whose it is to act.
 - **What the records say** (`provable show`): `show change` says where one commit
   stands, stage by stage (proved, admitted, published, taken by the repositories that
   take it, deployed to the machines that do), what each stage waits on and what holds it,

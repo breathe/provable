@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 mod attempt;
+mod converge;
 mod take;
 
 /// What a fake keeps and changes as it is asked, readable from the threads a run's steps
@@ -2748,7 +2749,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!(
         admit answer ask attempt audit authorities brought build change channel check claims collect
-        costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
+        converge costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs order outstanding passes project publish reach reads recheck red root roots run
         sample schedule shared shell signal status subject take tree turn
     );
@@ -2851,6 +2852,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let printed = [
         "provable.attempt_shown",
         "provable.change",
+        "provable.converge",
         "provable.check_costs",
         "provable.costs",
         "provable.keys",
@@ -7129,8 +7131,11 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
     };
     nix.targets.borrow_mut().insert("required".into(), required);
     nix.targets.borrow_mut().insert("offering".into(), offering);
+    // The channel of `offering` is published, so into a repository of the test's own.
+    let repo = tempfile::tempdir().unwrap();
+    commits(repo.path(), &["one"]);
     let options = |target: &str| AdmitOptions {
-        flake: PathBuf::from("."),
+        flake: repo.path().into(),
         state: state.path().into(),
         target: target.into(),
         cache: CacheConfig {

@@ -30,6 +30,17 @@ const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 const NOT_NOW: u8 = 75;
 use std::process::ExitCode;
 
+/// The machines to tell to look, when no option names one: the variable's, or the file's.
+fn told_to_look() -> Vec<String> {
+    provable_cli::machine::told(HINTS_VARIABLE)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What `command` was asked could not be tried or read, and why.
 fn fail(command: &str, why: impl std::fmt::Display) -> ExitCode {
     eprintln!("provable {command}: {why}");
@@ -123,6 +134,7 @@ const USAGE: &str = "usage, what a person types:
        provable take INPUT TARGET            move the lock file to what an input's channel admitted, through this gate
        provable gate                         one turn of this repository's gate: take, prove what is due, admit what its branch brings
        provable status [DIR ...]            where each repository and this machine stand
+       provable converge                     what keeps every repository and deployment from the newest admitted commits
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable ask TARGET [CHECK ...]       ask other machines for evidence of a commit, and go on
        provable show due TARGET              what a commit still lacks, what of it is asked for, and since when it is put off
@@ -149,6 +161,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable guide docs
        provable show costs [--state DIR] [--runs N] [--json] [CHECK]
        provable show keys [--state DIR] [--runs N] [--json]
+       provable converge [--machine HOST ...] [--hint HOST:PORT ...] [--wait SECONDS] [--cache DIR] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
        provable machine gc [--cache DIR] [--binary-cache URL --cache-authority NAME [--routes FILE]]
@@ -268,6 +281,13 @@ enum Request {
         machines: Vec<String>,
         takers: Vec<String>,
         signed_by: Vec<String>,
+        wait: u64,
+        json: bool,
+    },
+    Converge {
+        cache: Option<PathBuf>,
+        machines: Vec<String>,
+        hints: Vec<String>,
         wait: u64,
         json: bool,
     },
@@ -1354,6 +1374,33 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 _ => Err(format!("provable guide: its one subject is docs\n{USAGE}")),
             };
         }
+        Some(c) if c == "converge" => {
+            let wrong = |what: &str| format!("provable converge: {what}\n{USAGE}");
+            let (mut cache, mut machines, mut hints, mut wait, mut json) = (None, vec![], vec![], 0, false);
+            while let Some(arg) = args.next() {
+                let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                match arg.as_str() {
+                    "--json" => json = true,
+                    "--cache" => cache = Some(PathBuf::from(value("a folder")?)),
+                    "--machine" => machines.push(value("a machine, as ssh reaches it")?),
+                    "--hint" => hints.push(value("HOST:PORT")?),
+                    "--wait" => {
+                        let given = value("a number of seconds")?;
+                        wait = given
+                            .parse()
+                            .map_err(|_| wrong(&format!("--wait takes a number of seconds, not {given:?}")))?;
+                    }
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            return Ok(Request::Converge {
+                cache,
+                machines,
+                hints,
+                wait,
+                json,
+            });
+        }
         Some(c) if c == "status" => {
             let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
             let (mut folders, mut json, mut cache) = (vec![], false, None);
@@ -1859,13 +1906,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     }
     // The machines to tell: the flags', or without any the variable's.
     if hints.is_empty() {
-        hints = provable_cli::machine::told(HINTS_VARIABLE)
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|hint| !hint.is_empty())
-            .map(str::to_owned)
-            .collect();
+        hints = told_to_look();
     }
     let cache = match cache_root.or_else(CacheConfig::default_root) {
         Some(root) => CacheConfig {
@@ -4164,22 +4205,8 @@ fn main() -> ExitCode {
             };
             let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
             let deploy = provable_cli::deploy::default_root();
-            // Who takes this repository, and by which keys, as the machine's file says: a
-            // file that cannot be read is said and names none.
-            let remotes: Vec<String> =
-                provable_cli::git::git(&flake, &["config", "--get-regexp", r"^remote\..*\.url$"])
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
-                    .collect();
-            let declared = provable_cli::machine::file()
-                .and_then(|file| {
-                    provable_cli::machine::read(&file)
-                        .map_err(|why| eprintln!("provable: {why}"))
-                        .ok()
-                })
-                .map(|machine| machine.takers_of(&flake, &remotes))
-                .unwrap_or_default();
+            // Who takes this repository, and by which keys, as the machine's file says.
+            let declared = provable_cli::machine::known().followers(&flake);
             // Another machine's word for what it deploys and takes: its own status.
             let ask = |machine: &String| provable_cli::reach::status(machine);
             // The board: the newest changes, each read as one is, with every machine asked
@@ -4269,6 +4296,40 @@ fn main() -> ExitCode {
             match found.stands {
                 State::Done => ExitCode::SUCCESS,
                 _ => ExitCode::from(1),
+            }
+        }
+        Request::Converge {
+            cache,
+            machines,
+            hints,
+            wait,
+            json,
+        } => {
+            use provable_cli::change::State;
+            use provable_cli::converge;
+            let Some(cache) = cache.or_else(provable_cli::cache::CacheConfig::default_root) else {
+                return fail("converge", "this machine has no cache folder: say where with --cache");
+            };
+            let options = converge::Options {
+                cache,
+                deploy: provable_cli::deploy::default_root(),
+                machines,
+                hints: match hints.is_empty() {
+                    true => told_to_look(),
+                    false => hints,
+                },
+                wait: std::time::Duration::from_secs(wait),
+            };
+            let found = converge::wait(&options, &mut |line| eprintln!("{line}"));
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&found).expect("plain data")),
+                false => converge::said(&found).iter().for_each(|line| println!("{line}")),
+            }
+            match found.stands {
+                State::Done => ExitCode::SUCCESS,
+                State::Held => ExitCode::from(1),
+                State::Waiting => ExitCode::from(NOT_NOW),
+                State::Unread | State::NotSeen => ExitCode::from(2),
             }
         }
         request @ (Request::Costs { .. } | Request::Keys { .. }) => {

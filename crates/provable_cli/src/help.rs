@@ -20,6 +20,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("deploy", include_str!("help/deploy.txt")),
     ("deploy want", include_str!("help/deploy_want.txt")),
     ("status", include_str!("help/status.txt")),
+    ("converge", include_str!("help/converge.txt")),
     ("show change", include_str!("help/show_change.txt")),
     ("show board", include_str!("help/show_board.txt")),
     ("ask", include_str!("help/ask.txt")),

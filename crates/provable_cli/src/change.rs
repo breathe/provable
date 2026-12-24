@@ -54,7 +54,7 @@ pub enum State {
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             State::Done => "done",
             State::Waiting => "waiting",
@@ -91,7 +91,20 @@ pub struct Part {
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// For a deployment that follows another channel than the one asked of: whose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Follows>,
     pub said: String,
+}
+
+/// The channel a deployment follows, which says the rest of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Follows {
+    /// Another repository's, whose commit brings this one.
+    Repository(String),
+    /// Another target's, of this repository.
+    Target(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -188,7 +201,12 @@ fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
 /// The commits `target`'s channel has named, as its remotes and this checkout have it, newest
 /// first.
 pub fn admitted(repository: &Path, target: &str) -> Vec<String> {
-    let reference = furthest(repository, target, &published(repository));
+    named(repository, target, &published(repository))
+}
+
+/// As [`admitted`], with what its remotes said.
+pub fn named(repository: &Path, target: &str, channels: &[Published]) -> Vec<String> {
+    let reference = furthest(repository, target, channels);
     let moves = moves(repository, target, &reference).unwrap_or_default();
     moves.into_iter().map(|(_, _, admitted)| admitted).collect()
 }
@@ -430,6 +448,7 @@ pub fn change(asked: &Asked) -> Change {
                 said.push_str(&format!("; {why}"));
             }
             Part {
+                follows: None,
                 who: system.clone(),
                 state: if met == all { State::Done } else { State::Waiting },
                 at: None,
@@ -637,8 +656,13 @@ pub fn change(asked: &Asked) -> Change {
                 continue;
             };
             let took = record.ended.name() == "admitted";
-            if let Some((state, said)) = standing(&order, commit, &record.commit, took, &record.said) {
+            let trying = crate::take::open(&state, input).filter(|open| ours(&open.commit));
+            if let Some((state, mut said)) = standing(&order, commit, &record.commit, took, &record.said) {
+                if let (State::Waiting, Some(trying)) = (state, trying) {
+                    said.push_str(&format!(", and trying {} since {}", short(&trying.commit), trying.at));
+                }
                 taken.push(Part {
+                    follows: None,
                     who: folder.file_name().map_or_else(
                         || folder.display().to_string(),
                         |name| name.to_string_lossy().into_owned(),
@@ -677,6 +701,7 @@ pub fn change(asked: &Asked) -> Change {
             Ok(refs) => refs,
             Err(why) => {
                 taken.push(Part {
+                    follows: None,
                     who: name.to_owned(),
                     state: State::Unread,
                     at: None,
@@ -737,21 +762,18 @@ pub fn change(asked: &Asked) -> Change {
         let mut seen = false;
         let mut unsigned = 0;
         {
-            let said: Vec<crate::channel::Took> = said_by_it
-                .into_iter()
-                .filter(|(at, _)| {
-                    let signed = !checked || crate::channel::signed_by(asked.repository, at, &keys).unwrap_or(false);
-                    unsigned += usize::from(!signed);
-                    signed
-                })
-                .map(|(_, took)| took)
-                .collect();
-            let ours = |taken: &str| taken == commit || order.contains(&taken);
-            let took = said
+            // The newest word of this commit, else of another of this repository's, that is
+            // signed as asked.
+            let of_it = said_by_it.iter().filter(|(_, took)| took.commit == commit);
+            let of_ours = said_by_it
                 .iter()
-                .find(|took| took.commit == commit)
-                .or_else(|| said.iter().find(|took| ours(&took.commit)));
-            if let Some(took) = took {
+                .filter(|(_, took)| took.commit != commit && order.contains(&took.commit.as_str()));
+            let mut signed = of_it.chain(of_ours).filter(|(at, _)| {
+                let signed = !checked || crate::channel::signed_by(asked.repository, at, &keys).unwrap_or(false);
+                unsigned += usize::from(!signed);
+                signed
+            });
+            if let Some((_, took)) = signed.next() {
                 let words = match took.failed.is_empty() {
                     true => took.ended.replace('_', " "),
                     false => format!("{}: {}", took.ended.replace('_', " "), took.failed.join(", ")),
@@ -759,6 +781,7 @@ pub fn change(asked: &Asked) -> Change {
                 if let Some((state, said)) = standing(&order, commit, &took.commit, took.ended == "admitted", &words) {
                     seen = true;
                     taken.push(Part {
+                        follows: None,
                         who: who.clone(),
                         state,
                         at: Some(took.at.clone()),
@@ -769,6 +792,7 @@ pub fn change(asked: &Asked) -> Change {
         }
         if !seen {
             taken.push(Part {
+                follows: None,
                 who,
                 state: State::NotSeen,
                 at: None,
@@ -819,6 +843,7 @@ pub fn change(asked: &Asked) -> Change {
             Ok(status) => status,
             Err(why) => {
                 running.push(Part {
+                    follows: None,
                     who: machine.clone(),
                     state: State::Unread,
                     at: None,
@@ -853,6 +878,7 @@ pub fn change(asked: &Asked) -> Change {
                 if let Some((state, said)) = standing(&order, commit, theirs, ended == "admitted", said) {
                     let folder = repository["folder"].as_str().unwrap_or("a repository");
                     taken.push(Part {
+                        follows: None,
                         who: format!("{machine}: {}", folder.rsplit('/').next().unwrap_or(folder)),
                         state,
                         at: take["at"].as_str().map(str::to_owned),
@@ -912,6 +938,7 @@ pub fn change(asked: &Asked) -> Change {
         };
         if let Some((state, said)) = stands(&wants.commit) {
             running.push(Part {
+                follows: (wants.target != asked.target).then(|| Follows::Target(wants.target.clone())),
                 who: format!("{}: {named}", wants.machine),
                 state,
                 at: wants.at.clone(),
@@ -926,6 +953,7 @@ pub fn change(asked: &Asked) -> Change {
                     continue;
                 };
                 let part = Part {
+                    follows: Some(Follows::Repository(by.clone())),
                     who: String::new(),
                     state,
                     at: None,
@@ -961,6 +989,7 @@ pub fn change(asked: &Asked) -> Change {
                 .is_some_and(|rest| rest.starts_with(": "))
         }) {
             running.push(Part {
+                follows: None,
                 who: machine.clone(),
                 state: State::NotSeen,
                 at: None,
@@ -970,6 +999,7 @@ pub fn change(asked: &Asked) -> Change {
     }
     for (machine, (names, unread)) in unknown {
         running.push(Part {
+            follows: None,
             who: machine.to_owned(),
             state: match unread {
                 Some(_) => State::Unread,
@@ -1003,6 +1033,7 @@ pub fn change(asked: &Asked) -> Change {
     let once: Vec<Part> = each
         .into_iter()
         .map(|(who, state)| Part {
+            follows: None,
             who: who.to_owned(),
             state,
             at: None,
@@ -1038,6 +1069,7 @@ pub fn change(asked: &Asked) -> Change {
         stands: of(&stages
             .iter()
             .map(|stage| Part {
+                follows: None,
                 who: String::new(),
                 state: stage.state,
                 at: None,
