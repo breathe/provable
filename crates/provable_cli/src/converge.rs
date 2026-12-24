@@ -7,7 +7,7 @@
 //! order the repositories take each other. Nothing is run, and nothing is judged again.
 
 use crate::brought::Fetched;
-use crate::change::{Asked, Follows, Part, State, change, named, published};
+use crate::change::{Asked, Change, Follows, Part, State, change, named, published};
 use crate::git::{git, short};
 use crate::machine::{Machine, plain};
 use serde::Serialize;
@@ -164,45 +164,36 @@ fn says_more(one: &Part, other: &Part) -> bool {
 
 /// Look once.
 pub fn converge(around: &Around) -> Converged {
-    let fetched = Fetched::default();
-    let folders = crate::status::registered(around.cache);
-    let names = names(&folders);
-    let named_as = |name: &str| names.get(name).cloned().unwrap_or_else(|| name.to_owned());
-    let mut unread: Vec<Unread> = vec![];
+    let mut looking = Looking::default();
     for (host, status) in around.machines {
         if let Err(why) = status {
-            unread.push(Unread {
-                who: host.clone(),
-                said: format!("it gave no status, so what it takes and runs is not known: {why}"),
-            });
+            looking.unread(
+                host.clone(),
+                format!("it gave no status, so what it takes and runs is not known: {why}"),
+            );
         }
     }
     let nobody = Machine::default();
     let machine = around.machine.as_ref().unwrap_or_else(|why| {
-        unread.push(Unread {
-            who: "this machine's file".into(),
-            said: format!("who else takes what is not known: {why}"),
-        });
+        looking.unread(
+            "this machine's file".into(),
+            format!("who else takes what is not known: {why}"),
+        );
         &nobody
     });
-
+    let folders = crate::status::registered(around.cache);
+    looking.names = names(&folders);
+    let fetched = Fetched::default();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    // Each repository followed, with one that takes it.
-    let mut takes: BTreeSet<(String, String)> = BTreeSet::new();
-    let (mut channels, mut between) = (vec![], vec![]);
-    // What follows another channel than the one it is behind.
-    let mut elsewhere: Vec<(Follows, Between)> = vec![];
     for folder in &folders {
-        let repository = named_as(&last(&folder.display().to_string()));
         let remotes = published(folder);
-        for (remote, why) in remotes
-            .iter()
-            .filter_map(|remote| Some((&remote.remote, remote.channels.as_ref().err()?)))
-        {
-            unread.push(Unread {
-                who: format!("{remote} of {}", folder.display()),
-                said: format!("it may have admitted a later commit: {why}"),
-            });
+        for remote in &remotes {
+            if let Err(why) = &remote.channels {
+                looking.unread(
+                    format!("{} of {}", remote.remote, folder.display()),
+                    format!("it may have admitted a later commit: {why}"),
+                );
+            }
         }
         for target in targets(folder, &remotes) {
             let Some(commit) = named(folder, &target, &remotes).into_iter().next() else {
@@ -227,100 +218,153 @@ pub fn converge(around: &Around) -> Converged {
                 fetched: &fetched,
             });
             let newest = Newest {
-                repository: repository.clone(),
+                repository: looking.named_as(&last(&folder.display().to_string())),
                 target,
                 commit,
                 subject: found.subject.clone(),
             };
-            let parts = |name: &str| {
-                let stage = found.stages.iter().find(|stage| stage.stage == name);
-                stage.map(|stage| stage.parts.clone()).unwrap_or_default()
-            };
-            // A repository is heard by its records here, by its own word, and by another
-            // machine's, which names it behind that machine.
-            let mut taken: BTreeMap<String, Part> = BTreeMap::new();
-            for part in parts("taken") {
-                let who = part.who.split(", as it says").next().unwrap_or_default();
-                let who = named_as(who.rsplit(": ").next().unwrap_or(who));
-                if taken.get(&who).is_none_or(|other| says_more(&part, other)) {
-                    taken.insert(who, part);
-                }
-            }
-            takes.extend(taken.keys().map(|who| (repository.clone(), who.clone())));
-            let taken = taken.into_iter().map(|(who, part)| ("taken", who, part));
-            // What gave no answer is said once, and not for each channel.
-            let deployed = parts("deployed").into_iter();
-            let deployed = deployed.filter(|part| !unread.iter().any(|one| one.who == part.who));
-            let deployed = deployed.map(|part| ("deployed", part.who.clone(), part));
-            for (stage, who, part) in taken.chain(deployed) {
-                let by = match &part.follows {
-                    Some(Follows::Repository(by)) => Some(named_as(by)),
-                    _ => None,
-                };
-                takes.extend(by.iter().map(|by| (repository.clone(), by.clone())));
-                if matches!(part.state, State::Done | State::NotSeen) {
-                    continue;
-                }
-                let one = Between {
-                    newest: newest.clone(),
-                    stage,
-                    state: part.state,
-                    at: part.at,
-                    said: part.said,
-                    record: part.record,
-                    act: act(stage, part.state, &who, &repository, by.as_deref()),
-                    who,
-                };
-                match (part.follows, by) {
-                    (_, Some(by)) => elsewhere.push((Follows::Repository(by), one)),
-                    (Some(follows), _) => elsewhere.push((follows, one)),
-                    (None, _) => between.push(one),
-                }
-            }
-            channels.push(newest);
+            looking.channel(newest, found);
         }
     }
-    // A deployment that follows another target's channel is said under that one, where there
-    // is one. One that is behind by another repository's commit is left out only where another
-    // line says why: that the repository has not taken this, or that the same machine is behind
-    // that repository's own channel.
-    let host = |who: &str| who.split(": ").next().unwrap_or_default().to_owned();
-    let said_elsewhere = |follows: &Follows, one: &Between| match follows {
-        Follows::Target(target) => channels
-            .iter()
-            .any(|newest: &Newest| newest.repository == one.newest.repository && newest.target == *target),
-        Follows::Repository(by) => between.iter().any(|other: &Between| match other.stage {
-            "taken" => other.newest == one.newest && other.who == *by,
-            _ => other.newest.repository == *by && host(&other.who) == host(&one.who),
-        }),
-    };
-    let rest: Vec<Between> = elsewhere
-        .into_iter()
-        .filter(|(follows, one)| !said_elsewhere(follows, one))
-        .map(|(_, one)| one)
-        .collect();
-    between.extend(rest);
+    looking.converged()
+}
 
-    let depths = depths(&takes);
-    let depth = |repository: &str| depths.get(repository).copied().unwrap_or(0);
-    channels.sort_by_key(|newest| depth(&newest.repository));
-    // What is held comes before what moves by itself, among what waits on nothing nearer.
-    between.sort_by_key(|one: &Between| (depth(&one.newest.repository), one.state != State::Held));
+/// What a look at every channel has found so far.
+#[derive(Default)]
+struct Looking {
+    /// What each checkout's repository is called, by the folder's name.
+    names: BTreeMap<String, String>,
+    channels: Vec<Newest>,
+    between: Vec<Between>,
+    /// What follows another channel than the one it is behind.
+    elsewhere: Vec<(Follows, Between)>,
+    /// Each repository followed, with one that takes it.
+    takes: BTreeSet<(String, String)>,
+    unread: Vec<Unread>,
+}
 
-    let any = |state: State| between.iter().any(|one| one.state == state);
-    let stands = match () {
-        _ if any(State::Held) => State::Held,
-        _ if any(State::Waiting) => State::Waiting,
-        _ if any(State::Unread) || !unread.is_empty() => State::Unread,
-        _ if channels.is_empty() => State::NotSeen,
-        _ => State::Done,
-    };
-    Converged {
-        schema: SCHEMA,
-        stands,
-        channels,
-        between,
-        unread,
+impl Looking {
+    fn unread(&mut self, who: String, said: String) {
+        self.unread.push(Unread { who, said });
+    }
+
+    fn named_as(&self, name: &str) -> String {
+        self.names.get(name).cloned().unwrap_or_else(|| name.to_owned())
+    }
+
+    /// The channel whose newest commit is `newest`, and what is not at that commit, of what
+    /// was `found` of it.
+    fn channel(&mut self, newest: Newest, found: Change) {
+        let parts = |name: &str| {
+            let stage = found.stages.iter().find(|stage| stage.stage == name);
+            stage.map(|stage| stage.parts.clone()).unwrap_or_default()
+        };
+        // A repository is heard by its records here, by its own word, and by another
+        // machine's, which names it behind that machine.
+        let mut taken: BTreeMap<String, Part> = BTreeMap::new();
+        for part in parts("taken") {
+            let who = part.who.split(", as it says").next().unwrap_or_default();
+            let who = self.named_as(who.rsplit(": ").next().unwrap_or(who));
+            if taken.get(&who).is_none_or(|other| says_more(&part, other)) {
+                taken.insert(who, part);
+            }
+        }
+        let repository = &newest.repository;
+        self.takes
+            .extend(taken.keys().map(|who| (repository.clone(), who.clone())));
+        for (who, part) in taken {
+            self.part(&newest, "taken", who, part);
+        }
+        for part in parts("deployed") {
+            // What gave no answer is said once, and not for each channel.
+            if !self.unread.iter().any(|one| one.who == part.who) {
+                self.part(&newest, "deployed", part.who.clone(), part);
+            }
+        }
+        self.channels.push(newest);
+    }
+
+    /// One that takes or runs the commits of a channel, and may be behind its newest.
+    fn part(&mut self, newest: &Newest, stage: &'static str, who: String, part: Part) {
+        let by = match &part.follows {
+            Some(Follows::Repository(by)) => Some(self.named_as(by)),
+            _ => None,
+        };
+        let repository = &newest.repository;
+        self.takes.extend(by.iter().map(|by| (repository.clone(), by.clone())));
+        if matches!(part.state, State::Done | State::NotSeen) {
+            return;
+        }
+        let one = Between {
+            newest: newest.clone(),
+            stage,
+            state: part.state,
+            at: part.at,
+            said: part.said,
+            record: part.record,
+            act: act(stage, part.state, &who, repository, by.as_deref()),
+            who,
+        };
+        match (part.follows, by) {
+            (_, Some(by)) => self.elsewhere.push((Follows::Repository(by), one)),
+            (Some(follows), _) => self.elsewhere.push((follows, one)),
+            (None, _) => self.between.push(one),
+        }
+    }
+
+    /// Whether a line under another channel says why `one` is behind. A deployment that
+    /// follows another target's channel is said under that one, where there is one. One that
+    /// is behind by another repository's commit is left out only where another line says why:
+    /// that the repository has not taken this, or that the same machine is behind that
+    /// repository's own channel.
+    fn said_elsewhere(&self, follows: &Follows, one: &Between) -> bool {
+        let host = |who: &str| who.split(": ").next().unwrap_or_default().to_owned();
+        match follows {
+            Follows::Target(target) => self
+                .channels
+                .iter()
+                .any(|newest| newest.repository == one.newest.repository && newest.target == *target),
+            Follows::Repository(by) => self.between.iter().any(|other| match other.stage {
+                "taken" => other.newest == one.newest && other.who == *by,
+                _ => other.newest.repository == *by && host(&other.who) == host(&one.who),
+            }),
+        }
+    }
+
+    fn converged(mut self) -> Converged {
+        let elsewhere = std::mem::take(&mut self.elsewhere).into_iter();
+        let rest = elsewhere.filter(|(follows, one)| !self.said_elsewhere(follows, one));
+        let rest: Vec<Between> = rest.map(|(_, one)| one).collect();
+        let Looking {
+            mut channels,
+            mut between,
+            takes,
+            unread,
+            ..
+        } = self;
+        between.extend(rest);
+
+        let depths = depths(&takes);
+        let depth = |repository: &str| depths.get(repository).copied().unwrap_or(0);
+        channels.sort_by_key(|newest| depth(&newest.repository));
+        // What is held comes before what moves by itself, among what waits on nothing nearer.
+        between.sort_by_key(|one: &Between| (depth(&one.newest.repository), one.state != State::Held));
+
+        let any = |state: State| between.iter().any(|one| one.state == state);
+        let stands = match () {
+            _ if any(State::Held) => State::Held,
+            _ if any(State::Waiting) => State::Waiting,
+            _ if any(State::Unread) || !unread.is_empty() => State::Unread,
+            _ if channels.is_empty() => State::NotSeen,
+            _ => State::Done,
+        };
+        Converged {
+            schema: SCHEMA,
+            stands,
+            channels,
+            between,
+            unread,
+        }
     }
 }
 

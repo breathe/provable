@@ -19,7 +19,7 @@
 
 use crate::channel;
 use crate::git::short;
-use crate::shared::Runs;
+use crate::shared::{Place, Runs, Taken};
 use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
@@ -292,149 +292,20 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
 pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     crate::passes::settle(&options.state)?;
     let store = DirectoryStore::new(&options.state);
-    let prefix = Name::new(format!("admissions/{}/{commit}", options.target)).map_err(|e| e.to_string())?;
-    let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
-    names.sort_by_key(Name::to_string);
-    let again = format!(
-        "run provable admit --only-judge {} --rev {commit}, which judges from the passes there are and runs nothing",
-        options.target
-    );
-    if names.is_empty() {
-        return Err(format!(
-            "no admission of {} at {commit} is in {}; {again}",
-            options.target,
-            options.state.display()
-        ));
-    }
-    // Run ids sort as time does: the newest that admitted it, else the newest.
-    let mut read: Vec<(Name, Admitted)> = vec![];
-    let mut unread = vec![];
-    for name in names {
-        match provable_records::read::<Admitted>(&store, &name) {
-            Ok(Some(admission)) => read.push((name, admission)),
-            Ok(None) => {}
-            Err(error) => unread.push(format!("{name}: {error}")),
-        }
-    }
-    let chosen = read
-        .iter()
-        .rposition(|(_, admission)| admission.admitted)
-        .or(read.len().checked_sub(1));
-    let Some(chosen) = chosen else {
-        return Err(format!(
-            "no admission of {} at {commit} can be read as this provable writes one (an earlier provable's does \
-             not name the passes it rests on): {}; {again}",
-            options.target,
-            unread.join("; ")
-        ));
-    };
-    let (name, admission) = read.swap_remove(chosen);
-
-    // Where the passes of other machines are shared, when that is to be asked: the place
-    // and the keys the admission itself names, so what is checked now is what the gate
-    // checked then.
+    let (name, admission) = admission(&store, options, &commit)?;
     let place = match (options.shared, &admission.shared) {
-        (true, Some(shared)) => Some(crate::shared::Place {
-            objects: crate::objects::Objects::of(&shared.url)?,
-            url: shared.url.clone(),
-            // The authority the gate read the cache as, as this machine has it: had by
-            // name for this reading, and gone with it.
-            reads: match &shared.read_authority {
-                Some(authority) => Some(crate::deploy::machine_routes(None)?.acquire(authority).map_err(
-                    |refusal| {
-                        format!(
-                            "the passes are shared in {}, read as the authority {authority}, which this machine \
-                                 does not have: {refusal}",
-                            shared.url
-                        )
-                    },
-                )?),
-                None => None,
-            },
-            keys: shared.keys.clone(),
-            // Only passes are read here, and they name none.
-            project: None,
-        }),
+        (true, Some(shared)) => Some(place(shared)?),
         _ => None,
     };
-    let requirements = admission
-        .requirements
-        .into_iter()
-        .map(|mut required| {
-            let pass = required.pass.as_ref().map(|key| {
-                let name = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string());
-                let record = name
-                    .clone()
-                    .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));
-                // What was seen of it since: this machine's runs of it again, and, asked to,
-                // those other machines shared signed.
-                let again = Runs::of(&store, key, place.as_ref());
-                let seen = again.since();
-                let watched = || again.runs.values().filter_map(|recheck| recheck.observed.as_ref());
-                let (mut held, mut unread) = match record {
-                    Ok(held) => (held, None),
-                    Err(why) => (None, Some(why)),
-                };
-                // A pass that is not here and that the admission took signed is read from
-                // where it is shared, its signature checked against the pinned keys. One
-                // that cannot be read so is not taken on the admission's word: that was
-                // what was asked not to be done.
-                let mut read_from = None;
-                if let (None, Some(_), Some(place)) = (&held, &required.signed_by, &place) {
-                    let taken = name.and_then(|name| place.take(&name)).and_then(|taken| match taken {
-                        Some(crate::shared::Taken {
-                            record,
-                            signed: Some(shared),
-                        }) => provable_records::decode::<Pass>(&record)
-                            .map(|pass| (pass, shared.public))
-                            .map_err(|e| format!("what is shared in {} is not a pass: {e}", place.url)),
-                        _ => Err(format!("nothing is shared for it in {}", place.url)),
-                    });
-                    match taken {
-                        Ok((pass, signer)) => {
-                            held = Some(pass);
-                            required.signed_by = Some(signer);
-                            read_from = Some(place.url.clone());
-                        }
-                        Err(why) => {
-                            required.signed_by = None;
-                            unread = Some(why);
-                        }
-                    }
-                }
-                PassLink {
-                    named: key.clone(),
-                    // A host check's pass says nothing of confinement; another's that says
-                    // nothing was made before passes said, where nothing is known to have
-                    // confined it.
-                    confined: held.as_ref().and_then(|pass| match required.host {
-                        true => None,
-                        false => Some(pass.confined.clone().unwrap_or_else(|| "none".into())),
-                    }),
-                    marks: held.as_ref().and_then(|pass| pass.marks.clone()),
-                    run: held.as_ref().map(|pass| pass.run.clone()),
-                    held: held.map(|pass| pass.key.to_string()),
-                    watched: watched().count(),
-                    observed: watched().next_back().cloned(),
-                    runs: seen.runs,
-                    failed: seen.failed,
-                    newest_failed: seen.newest_failed.is_some(),
-                    signed_by: required.signed_by.clone(),
-                    unread,
-                    read_from,
-                    elsewhere: again.runs.len() - again.here.len(),
-                    unseen: again.unseen.clone(),
-                }
-            });
-            RequirementLink {
-                name: format!("{} {}/{}", required.kind, required.system, required.name),
-                met: required.met,
-                pass,
-                said: required.evidence.or(required.why),
-            }
-        })
-        .collect();
-
+    let requirement = |mut required: Required| RequirementLink {
+        name: format!("{} {}/{}", required.kind, required.system, required.name),
+        met: required.met,
+        pass: required
+            .pass
+            .take()
+            .map(|key| pass(&store, key, &required, place.as_ref())),
+        said: required.evidence.or(required.why),
+    };
     let channel = match &admission.channel_keys {
         None => None,
         Some(keys) => Some(match channel::named(&options.flake, &options.target, &commit, keys)? {
@@ -459,10 +330,140 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
         admitted: admission.admitted,
         admission_target: admission.target,
         admission_commit: admission.commit,
-        requirements,
+        requirements: admission.requirements.into_iter().map(requirement).collect(),
         require_confined: admission.require_confined,
         channel,
     })
+}
+
+/// The newest admission of `commit` that admitted it, else the newest.
+fn admission(store: &DirectoryStore, options: &Options, commit: &str) -> Result<(Name, Admitted), String> {
+    let target = &options.target;
+    let prefix = Name::new(format!("admissions/{target}/{commit}")).map_err(|e| e.to_string())?;
+    let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
+    names.sort_by_key(Name::to_string);
+    let again = format!(
+        "run provable admit --only-judge {target} --rev {commit}, which judges from the passes there are and runs nothing"
+    );
+    if names.is_empty() {
+        return Err(format!(
+            "no admission of {target} at {commit} is in {}; {again}",
+            options.state.display()
+        ));
+    }
+    // Run ids sort as time does.
+    let mut read: Vec<(Name, Admitted)> = vec![];
+    let mut unread = vec![];
+    for name in names {
+        match provable_records::read::<Admitted>(store, &name) {
+            Ok(Some(admission)) => read.push((name, admission)),
+            Ok(None) => {}
+            Err(error) => unread.push(format!("{name}: {error}")),
+        }
+    }
+    let admitted = read.iter().rposition(|(_, admission)| admission.admitted);
+    match admitted.or(read.len().checked_sub(1)) {
+        Some(chosen) => Ok(read.swap_remove(chosen)),
+        None => Err(format!(
+            "no admission of {target} at {commit} can be read as this provable writes one (an earlier provable's \
+             does not name the passes it rests on): {}; {again}",
+            unread.join("; ")
+        )),
+    }
+}
+
+/// Where the passes of other machines are shared: the place and the keys the admission
+/// itself names, so what is checked now is what the gate checked then.
+fn place(shared: &provable_judgement::SharedFrom) -> Result<Place, String> {
+    // The authority the gate read the cache as, as this machine has it: had by name for this
+    // reading, and gone with it.
+    let read_as = |authority: &String| {
+        let had = crate::deploy::machine_routes(None)?.acquire(authority);
+        had.map_err(|refusal| {
+            format!(
+                "the passes are shared in {}, read as the authority {authority}, which this machine does not have: \
+                 {refusal}",
+                shared.url
+            )
+        })
+    };
+    Ok(Place {
+        objects: crate::objects::Objects::of(&shared.url)?,
+        url: shared.url.clone(),
+        reads: shared.read_authority.as_ref().map(read_as).transpose()?,
+        keys: shared.keys.clone(),
+        // Only passes are read here, and they name none.
+        project: None,
+    })
+}
+
+/// The pass under `key` that a requirement rests on, as it is now.
+fn pass(store: &DirectoryStore, key: String, required: &Required, place: Option<&Place>) -> PassLink {
+    let name = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string());
+    let read = |name: &Name| provable_records::read::<Pass>(store, name).map_err(|e| e.to_string());
+    let (mut held, mut unread) = match name.as_ref().map_err(Clone::clone).and_then(read) {
+        Ok(held) => (held, None),
+        Err(why) => (None, Some(why)),
+    };
+    let mut signed_by = required.signed_by.clone();
+    // A pass that is not here and that the admission took signed is read from where it is
+    // shared, its signature checked against the pinned keys. One that cannot be read so is
+    // not taken on the admission's word: that was what was asked not to be done.
+    let mut read_from = None;
+    if let (None, Some(_), Some(place)) = (&held, &signed_by, place) {
+        match name.and_then(|name| shared_pass(place, &name)) {
+            Ok((pass, signer)) => {
+                held = Some(pass);
+                signed_by = Some(signer);
+                read_from = Some(place.url.clone());
+            }
+            Err(why) => {
+                signed_by = None;
+                unread = Some(why);
+            }
+        }
+    }
+    // What was seen of it since: this machine's runs of it again, and, asked to, those other
+    // machines shared signed.
+    let again = Runs::of(store, &key, place);
+    let seen = again.since();
+    let watched = || again.runs.values().filter_map(|recheck| recheck.observed.as_ref());
+    PassLink {
+        named: key,
+        // A host check's pass says nothing of confinement; another's that says nothing was
+        // made before passes said, where nothing is known to have confined it.
+        confined: held
+            .as_ref()
+            .filter(|_| !required.host)
+            .map(|pass| pass.confined.clone().unwrap_or_else(|| "none".into())),
+        marks: held.as_ref().and_then(|pass| pass.marks.clone()),
+        run: held.as_ref().map(|pass| pass.run.clone()),
+        held: held.map(|pass| pass.key.to_string()),
+        watched: watched().count(),
+        observed: watched().next_back().cloned(),
+        runs: seen.runs,
+        failed: seen.failed,
+        newest_failed: seen.newest_failed.is_some(),
+        signed_by,
+        unread,
+        read_from,
+        elsewhere: again.runs.len() - again.here.len(),
+        unseen: again.unseen.clone(),
+    }
+}
+
+/// The pass shared as `name` in `place`, and the pinned key that signed it.
+fn shared_pass(place: &Place, name: &Name) -> Result<(Pass, String), String> {
+    match place.take(name)? {
+        Some(Taken {
+            record,
+            signed: Some(shared),
+        }) => match provable_records::decode::<Pass>(&record) {
+            Ok(pass) => Ok((pass, shared.public)),
+            Err(error) => Err(format!("what is shared in {} is not a pass: {error}", place.url)),
+        },
+        _ => Err(format!("nothing is shared for it in {}", place.url)),
+    }
 }
 
 /// The chain as a term of `proofs/evidence.lean`, with what this provable judged of it as a

@@ -11,7 +11,7 @@
 
 use provable_steps::runs::{self, Unread};
 use provable_trust::algorithms::{Surface, migration, standing};
-use provable_trust::{FAMILIES, Form, Routes};
+use provable_trust::{FAMILIES, Form, Had, Refusal, Route, Routes};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -80,7 +80,7 @@ pub struct Ambient {
     pub variable: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Audit {
     pub authorities: Vec<Authority>,
     pub keys: Vec<Key>,
@@ -157,180 +157,189 @@ pub fn audit(
     variables: &[String],
     public: &dyn Fn(&str) -> Result<String, String>,
 ) -> Audit {
-    let mut findings = vec![];
-    let mut replaceable = vec![];
-    let mut authorities = vec![];
+    let mut audit = Audit::default();
     for (name, route) in routes.named() {
-        let had = routes.check(name);
         let named: Vec<&Use> = declared.authorities.iter().filter(|u| u.authority == *name).collect();
+        audit.authority(name, route, routes.check(name), &named, public);
+    }
+    for authority in &mut audit.authorities {
+        authority.last_used = uses.get(&authority.name).cloned();
+    }
+    for used in &declared.authorities {
+        if !routes.named().any(|(name, _)| *name == used.authority) {
+            audit.findings.push(format!(
+                "{}: {} names it, and this machine has no route for it",
+                used.authority, used.by
+            ));
+        }
+    }
+    for (list, key) in &declared.keys {
+        let bare = bare(key);
+        let holds = |a: &&Authority| a.public_key.as_deref() == Some(bare.as_str());
+        audit.keys.push(Key {
+            list: list.clone(),
+            algorithm: algorithm_of(key),
+            standing: standing(&algorithm_of(key)).said().to_owned(),
+            held_by: audit.authorities.iter().find(holds).map(|a| a.name.clone()),
+            key: bare,
+        });
+    }
+    audit.lists(&declared.unpinned);
+    audit.signers();
+    audit.ambient(variables);
+    audit
+}
+
+impl Audit {
+    /// What the route `name` is, whether what it needs is here (`had`), and what the flake
+    /// names it for.
+    fn authority(
+        &mut self,
+        name: &str,
+        route: &Route,
+        had: Result<Had, Refusal>,
+        named: &[&Use],
+        public: &dyn Fn(&str) -> Result<String, String>,
+    ) {
         let (mut algorithm, mut public_key) = (named.iter().find_map(|u| u.algorithm.clone()), None);
-        let form = match route.form {
-            Form::File => "file",
-            Form::Sealed => "sealed",
-            Form::Hardware => "hardware",
-            Form::Vault => "vault",
-        };
         if route.form == Form::Hardware && had.is_ok() {
             match public(name) {
                 Ok(line) => {
                     algorithm = Some(algorithm_of(&line));
                     public_key = Some(bare(&line));
                 }
-                Err(why) => findings.push(format!(
+                Err(why) => self.findings.push(format!(
                     "{name}: its hardware key could not be asked for its public key: {why}"
                 )),
             }
         }
         if let Err(refusal) = &had {
-            findings.push(format!("{name}: {refusal}"));
+            self.findings.push(format!("{name}: {refusal}"));
         }
         if route.form == Form::File {
             let found = format!(
                 "{name}: a key in a file ({}); seal it to this machine (provable authority seal) or make it a key the hardware holds (provable authority make-key)",
                 route.source.display()
             );
-            replaceable.push(found.clone());
-            findings.push(found);
+            self.replaceable.push(found.clone());
+            self.findings.push(found);
         }
         if named.is_empty() {
-            findings.push(format!(
+            self.findings.push(format!(
                 "{name}: nothing this flake declares names it; if no other project on this machine does either, its route and what it keeps can go"
             ));
         }
-        authorities.push(Authority {
-            name: name.clone(),
+        self.authorities.push(Authority {
+            name: name.to_owned(),
             domain: route.domain.clone(),
             chain: had.as_ref().map(|had| had.chain.clone()).unwrap_or_default(),
-            form: form.to_owned(),
+            form: match route.form {
+                Form::File => "file",
+                Form::Sealed => "sealed",
+                Form::Hardware => "hardware",
+                Form::Vault => "vault",
+            }
+            .to_owned(),
             source: route.source.clone(),
             refusal: had.as_ref().err().map(ToString::to_string),
             algorithm,
             public_key,
             named_by: named.iter().map(|u| u.by.clone()).collect(),
-            last_used: uses.get(name).cloned(),
+            last_used: None,
         });
     }
-    for used in &declared.authorities {
-        if !routes.named().any(|(name, _)| *name == used.authority) {
-            findings.push(format!(
-                "{}: {} names it, and this machine has no route for it",
-                used.authority, used.by
-            ));
+
+    /// Each list of pinned keys is at some step of its way to post-quantum keys: the next
+    /// step is a finding until there is none. A channel that pins no key (`unpinned`) has no
+    /// step of a migration to take: it has a key to get.
+    fn lists(&mut self, unpinned: &[String]) {
+        let mut lists: Vec<&String> = self.keys.iter().map(|key| &key.list).collect();
+        lists.dedup();
+        lists.extend(
+            unpinned
+                .iter()
+                .filter(|list| !self.keys.iter().any(|key| key.list == **list)),
+        );
+        for list in lists {
+            let algorithms = self.keys.iter().filter(|key| key.list == *list);
+            let algorithms = algorithms.map(|key| key.algorithm.clone());
+            // A shared pass is signed by one algorithm, which is post-quantum: its keys have no
+            // way to go, and a key of another algorithm among them signs nothing a gate takes.
+            if list.ends_with("passKeys") {
+                let signs = provable_trust::algorithms::COSIGN;
+                self.findings.extend(algorithms.filter(|algorithm| algorithm != signs).map(|algorithm| format!(
+                    "{list} pins a key of {algorithm}: only an {signs} key signs a shared pass, so nothing this one signs is taken; remove it"
+                )));
+                continue;
+            }
+            let surface = match list.ends_with("channelKeys") {
+                true => Surface::Channel,
+                false => Surface::Build,
+            };
+            let step = migration(surface, &algorithms.collect::<Vec<_>>());
+            if let Some(next) = step.next(list) {
+                // A list that waits on a replacement nobody has built is not one to clear.
+                if !matches!(step, provable_trust::algorithms::Migration::Waiting { .. }) {
+                    self.replaceable.push(next.clone());
+                }
+                self.findings.push(next);
+            }
         }
     }
-    let mut keys = vec![];
-    for (list, key) in &declared.keys {
-        let held_by = authorities
-            .iter()
-            .find(|a| a.public_key.as_deref() == Some(bare(key).as_str()))
-            .map(|a| a.name.clone());
-        keys.push(Key {
-            list: list.clone(),
-            key: bare(key),
-            algorithm: algorithm_of(key),
-            standing: standing(&algorithm_of(key)).said().to_owned(),
-            held_by,
-        });
-    }
-    // Each list of pinned keys is at some step of its way to post-quantum keys: the next
-    // step is a finding until there is none.
-    let mut lists: Vec<&String> = keys.iter().map(|key| &key.list).collect();
-    lists.dedup();
-    // A channel that pins no key has no step of a migration to take: it has a key to get.
-    lists.extend(
-        declared
-            .unpinned
-            .iter()
-            .filter(|list| !keys.iter().any(|key| key.list == **list)),
-    );
-    for list in lists {
-        // A shared pass is signed by one algorithm, which is post-quantum: its keys have no
-        // way to go, and a key of another algorithm among them signs nothing a gate takes.
-        if list.ends_with("passKeys") {
-            let signs = provable_trust::algorithms::COSIGN;
-            for key in keys.iter().filter(|key| key.list == *list && key.algorithm != signs) {
+
+    /// A hardware key the flake names as a channel's signer is one of that channel's keys, and
+    /// one it names to sign shared passes is one of the keys a gate takes them from.
+    fn signers(&mut self) {
+        let named = |by: &[&str]| {
+            let signs = move |a: &&Authority| a.named_by.iter().any(|named| by.iter().any(|by| named.ends_with(by)));
+            let signers = self.authorities.iter().filter(signs);
+            signers
+                .filter_map(|a| Some((&a.name, a.public_key.as_ref()?)))
+                .collect::<Vec<_>>()
+        };
+        let pinned = |public: &str, list: &str| self.keys.iter().any(|k| k.list.ends_with(list) && k.key == public);
+        let mut findings = vec![];
+        for (name, public) in named(&["channelAuthority", "channelCosigner"]) {
+            if !pinned(public, "") {
                 findings.push(format!(
-                    "{list} pins a key of {}: only an {signs} key signs a shared pass, so nothing this one signs is taken; remove it",
-                    key.algorithm
+                    "{name}: the flake names it to sign a channel, and its public key ({public}) is in no channelKeys"
                 ));
             }
-            continue;
         }
-        let surface = if list.ends_with("channelKeys") {
-            Surface::Channel
-        } else {
-            Surface::Build
-        };
-        let algorithms: Vec<String> = keys
-            .iter()
-            .filter(|key| key.list == *list)
-            .map(|key| key.algorithm.clone())
-            .collect();
-        let step = migration(surface, &algorithms);
-        if let Some(next) = step.next(list) {
-            // A list that waits on a replacement nobody has built is not one to clear.
-            if !matches!(step, provable_trust::algorithms::Migration::Waiting { .. }) {
-                replaceable.push(next.clone());
+        for (name, public) in named(&["passAuthority"]) {
+            if !pinned(public, "passKeys") {
+                findings.push(format!(
+                    "{name}: the flake names it to sign shared passes, and its public key ({public}) is in no passKeys, so no gate takes what it signs"
+                ));
             }
-            findings.push(next);
         }
+        self.findings.extend(findings);
     }
-    // A hardware key the flake names as a channel's signer is one of that channel's keys.
-    for authority in &authorities {
-        let signs = authority
-            .named_by
-            .iter()
-            .any(|by| by.ends_with("channelAuthority") || by.ends_with("channelCosigner"));
-        if let (true, Some(public)) = (signs, &authority.public_key)
-            && !keys.iter().any(|key| key.key == *public)
-        {
-            findings.push(format!(
-                "{}: the flake names it to sign a channel, and its public key ({public}) is in no channelKeys",
-                authority.name
-            ));
-        }
-    }
-    // And one it names to sign shared passes is one of the keys a gate takes them from.
-    for authority in &authorities {
-        let signs = authority.named_by.iter().any(|by| by.ends_with("passAuthority"));
-        if let (true, Some(public)) = (signs, &authority.public_key)
-            && !keys
-                .iter()
-                .any(|key| key.list.ends_with("passKeys") && key.key == *public)
-        {
-            findings.push(format!(
-                "{}: the flake names it to sign shared passes, and its public key ({public}) is in no passKeys, so no gate takes what it signs",
-                authority.name
-            ));
-        }
-    }
-    let mut ambient = vec![];
-    for family in FAMILIES {
-        for pattern in family.remove {
-            for variable in variables {
-                let matches = match pattern.strip_suffix('*') {
-                    Some(prefix) => variable.starts_with(prefix),
-                    None => variable == pattern,
-                };
-                if matches && !ambient.iter().any(|a: &Ambient| a.variable == *variable) {
-                    findings.push(format!(
-                        "{variable} is set in this environment ({}): a credential no route names; provable removes it from the tools it starts, and nothing removes it from the others",
-                        family.name
-                    ));
-                    ambient.push(Ambient {
-                        family: family.name.to_owned(),
-                        variable: variable.clone(),
-                    });
+
+    /// The credentials set in the environment, whose names are `variables`.
+    fn ambient(&mut self, variables: &[String]) {
+        for family in FAMILIES {
+            for variable in family.remove.iter().flat_map(|pattern| {
+                variables
+                    .iter()
+                    .filter(move |variable| match pattern.strip_suffix('*') {
+                        Some(prefix) => variable.starts_with(prefix),
+                        None => variable == pattern,
+                    })
+            }) {
+                if self.ambient.iter().any(|found| found.variable == *variable) {
+                    continue;
                 }
+                self.findings.push(format!(
+                    "{variable} is set in this environment ({}): a credential no route names; provable removes it from the tools it starts, and nothing removes it from the others",
+                    family.name
+                ));
+                self.ambient.push(Ambient {
+                    family: family.name.to_owned(),
+                    variable: variable.clone(),
+                });
             }
         }
-    }
-    Audit {
-        authorities,
-        keys,
-        ambient,
-        findings,
-        replaceable,
     }
 }
 

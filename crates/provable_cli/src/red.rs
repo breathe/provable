@@ -17,7 +17,7 @@
 //! being observed, so that a change to that shape is the way to an answer.
 
 use crate::cache::CacheConfig;
-use crate::check::{Options, check};
+use crate::check::{Options, Report, check};
 use crate::git::{Checkout, given};
 use crate::nix::Nix;
 use provable_records::{DirectoryStore, Name, Schema, files};
@@ -95,34 +95,18 @@ pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<R
     if !claims.changes.iter().any(|kind| kind == "fix") || claims.tests.is_empty() {
         return Ok(None);
     }
-    let Ok(parent) = given(
-        repository,
-        &[],
-        &["rev-parse", "--verify", "--quiet", &format!("{commit}^")],
-    ) else {
+    let named = format!("{commit}^");
+    let Ok(parent) = given(repository, &[], &["rev-parse", "--verify", "--quiet", &named]) else {
         return Ok(None);
     };
-    let parent = parent.trim().to_owned();
     let run = crate::check::run_id(std::time::SystemTime::now());
-    let record = |tree, taken, run: Option<String>, tests, said: String| RedRecord {
-        commit: commit.to_owned(),
-        parent: parent.clone(),
-        tree,
-        taken,
-        spliced: vec![],
-        run,
-        tests,
-        said,
-    };
-    let unrun = |tests: &[String], check: Option<&str>| -> Vec<RedTest> {
-        tests
-            .iter()
-            .map(|test| RedTest {
-                test: test.clone(),
-                check: check.map(str::to_owned),
-                outcome: None,
-            })
-            .collect()
+    let red = Red {
+        nix,
+        options,
+        commit,
+        parent: parent.trim(),
+        run: &run,
+        tests: &claims.tests,
     };
     // Which check ran each named test at the commit.
     let held = crate::claims::holders(&options.state, &options.target, commit, &claims.tests);
@@ -130,37 +114,17 @@ pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<R
     for (name, check) in &held {
         checks.entry(check.clone()).or_default().push(name.clone());
     }
-    let written = match checks.len() {
-        0 => record(
+    let written = match checks.iter().collect::<Vec<_>>()[..] {
+        [] => red.not_run(
             None,
-            vec![],
-            None,
-            unrun(&claims.tests, None),
             format!(
                 "{} did not run at the commit in a check whose tests say how each ended, so there is nothing to run against the parent's code",
                 claims.tests.join(", ")
             ),
         ),
-        1 => {
-            let (check_name, names) = checks.into_iter().next().expect("one");
-            observe(
-                nix,
-                options,
-                commit,
-                &parent,
-                &check_name,
-                &names,
-                &claims.tests,
-                &run,
-                &record,
-                &unrun,
-            )?
-        }
-        _ => record(
+        [(check_name, names)] => red.observe(check_name, names)?,
+        _ => red.not_run(
             None,
-            vec![],
-            None,
-            unrun(&claims.tests, None),
             format!(
                 "the named tests ran in {} checks ({}); red runs one: name tests of one check, or make one claim per check",
                 checks.len(),
@@ -174,135 +138,174 @@ pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<R
     Ok(Some(written))
 }
 
-/// Makes a record of `commit` from its tree, the files taken, the run, the tests and what
-/// was said.
-type Recorder<'a> = &'a dyn Fn(Option<String>, Vec<String>, Option<String>, Vec<RedTest>, String) -> RedRecord;
-/// The named tests, none of them run, in a check when one is known.
-type Unrun<'a> = &'a dyn Fn(&[String], Option<&str>) -> Vec<RedTest>;
+/// One run of red: the commit's named `tests` against the code of its `parent`.
+struct Red<'a> {
+    nix: &'a dyn Nix,
+    options: &'a RedOptions,
+    commit: &'a str,
+    parent: &'a str,
+    run: &'a str,
+    tests: &'a [String],
+}
 
-#[allow(clippy::too_many_arguments)]
-fn observe(
-    nix: &dyn Nix,
-    options: &RedOptions,
-    commit: &str,
-    parent: &str,
-    check_name: &str,
-    names: &[String],
-    tests: &[String],
-    run: &str,
-    record: Recorder,
-    unrun: Unrun,
-) -> Result<RedRecord, String> {
-    let repository = &options.flake;
-    // The check as the commit declares it: its test files and how it is told which to run.
-    let resolved = nix.resolve(repository)?;
-    let specs = nix.checks_at(&crate::nix::at_commit(&resolved.reference, commit), &nix.system()?)?;
-    let family = check_name.split('.').next().unwrap_or(check_name);
-    let Some(spec) = specs
-        .iter()
-        .find(|s| s.name == check_name)
-        .or_else(|| specs.iter().find(|s| s.name == family))
-    else {
-        return Ok(record(
-            None,
-            vec![],
-            None,
-            unrun(tests, Some(check_name)),
-            format!("the commit declares no check {check_name}"),
-        ));
-    };
-    let changed = |patterns: &[String]| -> Result<Vec<String>, String> {
-        let mut pathspecs = vec!["diff", "--name-only", parent, commit, "--"];
-        let globbed: Vec<String> = patterns.iter().map(|p| format!(":(glob){p}")).collect();
-        pathspecs.extend(globbed.iter().map(String::as_str));
-        Ok(given(repository, &[], &pathspecs)?
-            .lines()
-            .filter(|f| !f.is_empty())
-            .map(str::to_owned)
-            .collect())
-    };
-    // The commit's changes to its test files, onto the parent's tree.
-    let taken: Vec<String> = match spec.test_files.is_empty() {
-        true => vec![],
-        false => changed(&spec.test_files)?,
-    };
-    // And the commit's test modules of each Rust file it changed that is not a test file,
-    // into the parent's version of the file: tests written beside their code. A file the
-    // parent did not have is all new code, and is not taken.
-    let folder = options.state.join("red").join(commit);
-    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let mut spliced: Vec<(String, String)> = vec![];
-    for file in changed(&["**/*.rs".to_owned()])?
-        .into_iter()
-        .filter(|file| !taken.contains(file))
-    {
-        let (Ok(before), Ok(after)) = (
-            given(repository, &[], &["show", &format!("{parent}:{file}")]),
-            given(repository, &[], &["show", &format!("{commit}:{file}")]),
-        ) else {
-            continue;
+impl Red<'_> {
+    /// The record when none of the named tests ran, in `check` when one is known, and why.
+    fn not_run(&self, check: Option<&str>, said: String) -> RedRecord {
+        let not_run = |test: &String| RedTest {
+            test: test.clone(),
+            check: check.map(str::to_owned),
+            outcome: None,
         };
-        if let Some(text) = crate::inline_tests::splice(&before, &after) {
-            let written = folder.join(format!("{run}.spliced"));
+        RedRecord {
+            commit: self.commit.to_owned(),
+            parent: self.parent.to_owned(),
+            tree: None,
+            taken: vec![],
+            spliced: vec![],
+            run: None,
+            tests: self.tests.iter().map(not_run).collect(),
+            said,
+        }
+    }
+
+    fn observe(&self, check_name: &str, names: &[String]) -> Result<RedRecord, String> {
+        let options = self.options;
+        // The check as the commit declares it: its test files and how it is told which to run.
+        let resolved = self.nix.resolve(&options.flake)?;
+        let at_commit = crate::nix::at_commit(&resolved.reference, self.commit);
+        let specs = self.nix.checks_at(&at_commit, &self.nix.system()?)?;
+        let family = check_name.split('.').next().unwrap_or(check_name);
+        let named = |name: &str| specs.iter().find(|spec| spec.name == name);
+        let Some(spec) = named(check_name).or_else(|| named(family)) else {
+            let said = format!("the commit declares no check {check_name}");
+            return Ok(self.not_run(Some(check_name), said));
+        };
+        // The commit's changes to its test files, onto the parent's tree.
+        let taken = match spec.test_files.is_empty() {
+            true => vec![],
+            false => self.changed(&spec.test_files)?,
+        };
+        let folder = options.state.join("red").join(self.commit);
+        fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let spliced = self.spliced(&folder, &taken)?;
+        if taken.is_empty() && spliced.is_empty() {
+            let said = match spec.test_files.is_empty() {
+                true => format!(
+                    "check {} declares no testFiles, and the fix changed no test module of a Rust file, so its tests cannot be told from its code: declare them to have red observed",
+                    spec.name
+                ),
+                false => format!(
+                    "the fix changed none of {}'s test files ({}) and no test module of a Rust file: its test is the parent's own, as the parent's passes ran it, or lives in a file declared as code",
+                    spec.name,
+                    spec.test_files.join(", ")
+                ),
+            };
+            return Ok(self.not_run(Some(check_name), said));
+        }
+        let tree = self.tree(&folder, &taken, &spliced)?;
+        // Checked out apart, and removed whatever happens. One place for every red run of the
+        // repository: a check's kept cache slot is named by the checkout it runs from, so each
+        // red run warms the next and they hold one slot between them.
+        let checkout = Checkout::new(&options.flake, options.state.join("red").join("checkout"), &tree)?;
+        let ran = check(
+            self.nix,
+            &Options {
+                flake: checkout.folder.clone(),
+                state: folder.join("state"),
+                only: vec![check_name.to_owned()],
+                cache: options.cache.clone(),
+                interrupted: options.interrupted.clone(),
+                recheck: false,
+                jobs: options.jobs,
+                select: BTreeMap::from([(check_name.to_owned(), names.to_vec())]),
+                // The checkout is of the parent's code, so its working tree is that commit.
+                of: Default::default(),
+            },
+        );
+        drop(checkout);
+        let report = ran?;
+        let tests = self.ended(&report, check_name, names);
+        let mut said = said(&tests, &report, check_name);
+        if spec.select_tests.is_none() && tests.iter().any(|test| test.outcome.is_some()) {
+            said.push_str(&format!(
+                "; {} declares no selectTests, so all its tests ran: declare it to run only the named ones",
+                spec.name
+            ));
+        }
+        Ok(RedRecord {
+            tree: Some(tree),
+            taken,
+            spliced: spliced.into_iter().map(|(file, _)| file).collect(),
+            run: Some(report.run),
+            tests,
+            ..self.not_run(None, said)
+        })
+    }
+
+    /// The files that match `patterns` and that the commit changed.
+    fn changed(&self, patterns: &[String]) -> Result<Vec<String>, String> {
+        let globbed: Vec<String> = patterns.iter().map(|p| format!(":(glob){p}")).collect();
+        let mut words = vec!["diff", "--name-only", self.parent, self.commit, "--"];
+        words.extend(globbed.iter().map(String::as_str));
+        let listed = given(&self.options.flake, &[], &words)?;
+        Ok(listed.lines().filter(|f| !f.is_empty()).map(str::to_owned).collect())
+    }
+
+    /// The commit's test modules of each Rust file it changed that is not among `taken`, put
+    /// into the parent's version of the file: tests written beside their code. Each file, and
+    /// the Git blob of what was made of it. A file the parent did not have is all new code,
+    /// and is not taken.
+    fn spliced(&self, folder: &Path, taken: &[String]) -> Result<Vec<(String, String)>, String> {
+        let repository = &self.options.flake;
+        let at = |commit: &str, file: &str| given(repository, &[], &["show", &format!("{commit}:{file}")]);
+        let mut spliced = vec![];
+        for file in self.changed(&["**/*.rs".to_owned()])? {
+            if taken.contains(&file) {
+                continue;
+            }
+            let (Ok(before), Ok(after)) = (at(self.parent, &file), at(self.commit, &file)) else {
+                continue;
+            };
+            let Some(text) = crate::inline_tests::splice(&before, &after) else {
+                continue;
+            };
+            let written = folder.join(format!("{}.spliced", self.run));
             fs::write(&written, text).map_err(|e| format!("{}: {e}", written.display()))?;
-            let blob = given(
-                repository,
-                &[],
-                &["hash-object", "-w", "--", &written.display().to_string()],
-            );
+            let path = written.display().to_string();
+            let blob = given(repository, &[], &["hash-object", "-w", "--", &path]);
             let _ = fs::remove_file(&written);
             spliced.push((file, blob?.trim().to_owned()));
         }
+        Ok(spliced)
     }
-    let spliced_files: Vec<String> = spliced.iter().map(|(file, _)| file.clone()).collect();
-    let record = |tree, taken, run, tests, said| RedRecord {
-        spliced: spliced_files.clone(),
-        ..record(tree, taken, run, tests, said)
-    };
-    if taken.is_empty() && spliced.is_empty() {
-        let said = match spec.test_files.is_empty() {
-            true => format!(
-                "check {} declares no testFiles, and the fix changed no test module of a Rust file, so its tests cannot be told from its code: declare them to have red observed",
-                spec.name
-            ),
-            false => format!(
-                "the fix changed none of {}'s test files ({}) and no test module of a Rust file: its test is the parent's own, as the parent's passes ran it, or lives in a file declared as code",
-                spec.name,
-                spec.test_files.join(", ")
-            ),
+
+    /// The commit red is run at: the parent's tree with the files `taken` from the commit and
+    /// the `spliced` ones.
+    fn tree(&self, folder: &Path, taken: &[String], spliced: &[(String, String)]) -> Result<String, String> {
+        let repository = &self.options.flake;
+        let index = folder.join(format!("{}.index", self.run));
+        let with_index = [("GIT_INDEX_FILE", index.as_os_str())];
+        let in_index = |words: &[&str]| given(repository, &with_index, words);
+        let put = |mode: &str, blob: &str, file: &str| {
+            in_index(&["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")])
         };
-        return Ok(record(None, vec![], None, unrun(tests, Some(check_name)), said));
-    }
-    let index = folder.join(format!("{run}.index"));
-    let with_index = [("GIT_INDEX_FILE", index.as_os_str())];
-    let made = (|| -> Result<String, String> {
-        given(repository, &with_index, &["read-tree", parent])?;
-        for (file, blob) in &spliced {
-            let listed = given(repository, &[], &["ls-tree", parent, "--", file])?;
-            let mode = listed.split_whitespace().next().unwrap_or("100644").to_owned();
-            given(
-                repository,
-                &with_index,
-                &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")],
-            )?;
-        }
-        for file in &taken {
-            let listed = given(repository, &[], &["ls-tree", commit, "--", file])?;
-            match listed.split_whitespace().collect::<Vec<_>>()[..] {
-                [mode, _, blob, ..] => {
-                    given(
-                        repository,
-                        &with_index,
-                        &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")],
-                    )?;
-                }
-                _ => {
-                    given(repository, &with_index, &["update-index", "--force-remove", "--", file])?;
-                }
+        let made = (|| -> Result<String, String> {
+            in_index(&["read-tree", self.parent])?;
+            for (file, blob) in spliced {
+                let listed = given(repository, &[], &["ls-tree", self.parent, "--", file])?;
+                put(listed.split_whitespace().next().unwrap_or("100644"), blob, file)?;
             }
-        }
-        let tree = given(repository, &with_index, &["write-tree"])?.trim().to_owned();
-        let message = format!("provable red of {commit}: the parent's code with its tests");
+            for file in taken {
+                let listed = given(repository, &[], &["ls-tree", self.commit, "--", file])?;
+                match listed.split_whitespace().collect::<Vec<_>>()[..] {
+                    [mode, _, blob, ..] => put(mode, blob, file)?,
+                    _ => in_index(&["update-index", "--force-remove", "--", file])?,
+                };
+            }
+            in_index(&["write-tree"])
+        })();
+        let _ = fs::remove_file(&index);
+        let message = format!("provable red of {}: the parent's code with its tests", self.commit);
         // provable's, whoever runs it (who may have no Git identity, as under a check's
         // confinement), at a fixed time: the same tree and parent make the same commit.
         let made_by: [(&str, &std::ffi::OsStr); 6] = [
@@ -313,83 +316,45 @@ fn observe(
             ("GIT_COMMITTER_EMAIL", "red@provable.invalid".as_ref()),
             ("GIT_COMMITTER_DATE", "@0 +0000".as_ref()),
         ];
-        Ok(given(
-            repository,
-            &made_by,
-            &["commit-tree", &tree, "-p", parent, "-m", &message],
-        )?
-        .trim()
-        .to_owned())
-    })();
-    let _ = fs::remove_file(&index);
-    let tree = made?;
-    // Checked out apart, and removed whatever happens. One place for every red run of the
-    // repository: a check's kept cache slot is named by the checkout it runs from, so each
-    // red run warms the next and they hold one slot between them.
-    let checkout = Checkout::new(repository, options.state.join("red").join("checkout"), &tree)?;
-    let selected = spec.select_tests.is_some();
-    let ran = check(
-        nix,
-        &Options {
-            flake: checkout.folder.clone(),
-            state: folder.join("state"),
-            only: vec![check_name.to_owned()],
-            cache: options.cache.clone(),
-            interrupted: options.interrupted.clone(),
-            recheck: false,
-            jobs: options.jobs,
-            select: BTreeMap::from([(check_name.to_owned(), names.to_vec())]),
-            // The checkout is of the parent's code, so its working tree is that commit.
-            of: Default::default(),
-        },
-    );
-    drop(checkout);
-    let report = ran?;
-    // How each named test ended, from the step's events.
-    let events =
-        fs::read_to_string(report.run_dir.join("events").join(format!("{check_name}.jsonl"))).unwrap_or_default();
-    let ended = crate::events::outcomes(&events);
-    let results: Vec<RedTest> = tests
-        .iter()
-        .map(|test| RedTest {
+        let tree = made?;
+        let words = ["commit-tree", tree.trim(), "-p", self.parent, "-m", &message];
+        Ok(given(repository, &made_by, &words)?.trim().to_owned())
+    }
+
+    /// How each named test ended, from the step's events.
+    fn ended(&self, report: &Report, check_name: &str, names: &[String]) -> Vec<RedTest> {
+        let events = report.run_dir.join("events").join(format!("{check_name}.jsonl"));
+        let ended = crate::events::outcomes(&fs::read_to_string(events).unwrap_or_default());
+        let is = |name: &String, test: &String| {
+            names.contains(name)
+                && (name == test || name.ends_with(&format!("::{test}")) || name.ends_with(&format!("${test}")))
+        };
+        let of = |test: &String| RedTest {
             test: test.clone(),
             check: Some(check_name.to_owned()),
             outcome: ended
                 .iter()
-                .find(|(name, _)| {
-                    names.contains(name)
-                        && (*name == test
-                            || name.ends_with(&format!("::{test}"))
-                            || name.ends_with(&format!("${test}")))
-                })
+                .find(|(name, _)| is(name, test))
                 .map(|(_, outcome)| outcome.clone()),
-        })
-        .collect();
-    let step_failed = report.outcomes.iter().any(|o| !o.record.state.is_success());
-    let said = if results.iter().all(|t| t.outcome.is_none()) {
-        match step_failed {
-            true => format!(
-                "{check_name} failed against the parent's code before its tests ran: the test needs what the fix added; a test that states the rule through what the parent already had shows red"
-            ),
-            false => format!("{check_name} ran against the parent's code and its events named none of the tests"),
-        }
-    } else {
-        let failed: Vec<&str> = results
-            .iter()
-            .filter(|t| t.outcome.as_deref().is_some_and(|o| o != "passed"))
-            .map(|t| t.test.as_str())
-            .collect();
-        let mut said = match failed.is_empty() {
-            true => "against the parent's code the named tests passed".to_owned(),
-            false => format!("against the parent's code {} did not pass", failed.join(", ")),
         };
-        if !selected {
-            said.push_str(&format!(
-                "; {} declares no selectTests, so all its tests ran: declare it to run only the named ones",
-                spec.name
-            ));
-        }
-        said
-    };
-    Ok(record(Some(tree), taken, Some(report.run.clone()), results, said))
+        self.tests.iter().map(of).collect()
+    }
+}
+
+/// What the run against the parent's code showed.
+fn said(tests: &[RedTest], report: &Report, check_name: &str) -> String {
+    let ended = |test: &RedTest, passed: bool| test.outcome.as_deref().is_some_and(|o| (o == "passed") == passed);
+    let failed: Vec<&str> = tests
+        .iter()
+        .filter(|test| ended(test, false))
+        .map(|test| test.test.as_str())
+        .collect();
+    match () {
+        () if !failed.is_empty() => format!("against the parent's code {} did not pass", failed.join(", ")),
+        () if tests.iter().any(|test| ended(test, true)) => "against the parent's code the named tests passed".into(),
+        () if report.outcomes.iter().any(|o| !o.record.state.is_success()) => format!(
+            "{check_name} failed against the parent's code before its tests ran: the test needs what the fix added; a test that states the rule through what the parent already had shows red"
+        ),
+        () => format!("{check_name} ran against the parent's code and its events named none of the tests"),
+    }
 }

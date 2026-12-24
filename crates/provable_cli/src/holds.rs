@@ -285,44 +285,13 @@ pub fn collect(
     let started = provable_steps::timestamp(SystemTime::now());
     let folder = folder(cache, url);
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let mut memo = read_memo(&folder);
-    let mut errors = vec![];
-    let older = |written: SystemTime, by: Duration| now.duration_since(written).unwrap_or_default() >= by;
-
-    // What is held: every holds file that has not lapsed.
-    let mut holds = vec![];
-    let mut roots = BTreeSet::new();
-    let mut seen = BTreeMap::new();
-    for name in objects.list("provable/holds", with)? {
-        let read = objects
-            .get(&name, with)
-            .and_then(|bytes| bytes.ok_or("it is gone".to_owned()))
-            .and_then(|bytes| serde_json::from_slice::<Holds>(&bytes).map_err(|e| e.to_string()));
-        let held = match read {
-            Ok(held) => held,
-            Err(why) => {
-                errors.push(format!("{}: {why}", objects.named(&name)));
-                continue;
-            }
-        };
-        let lapsed = at(&held.written).is_none_or(|written| older(written, LAPSE));
-        if !lapsed {
-            roots.extend(held.paths.iter().filter_map(|path| hash_of(path)));
-        }
-        seen.insert(name.clone(), held.written.clone());
-        holds.push(HoldsRead {
-            object: name,
-            repository: held.repository,
-            target: held.target,
-            written: held.written,
-            paths: held.paths.len(),
-            lapsed,
-        });
-    }
-    if memo.holds_since.is_none() && !seen.is_empty() {
-        memo.holds_since = Some(provable_steps::timestamp(now));
-    }
-
+    let mut reading = Reading {
+        objects,
+        with,
+        memo: read_memo(&folder),
+        errors: vec![],
+    };
+    let (holds, roots) = reading.holds(now)?;
     // What the cache has: each record at its top, with when it was written.
     let listed: BTreeMap<String, SystemTime> = objects
         .listed("", with)?
@@ -332,85 +301,32 @@ pub fn collect(
             (hash.len() == 32).then(|| (hash.to_owned(), object.written))
         })
         .collect();
-    memo.narinfos.retain(|hash, _| listed.contains_key(hash));
-    let narinfo = |hash: &str, memo: &mut Memo| -> Result<Narinfo, String> {
-        if let Some(known) = memo.narinfos.get(hash) {
-            return Ok(known.clone());
-        }
-        let name = format!("{hash}.narinfo");
-        let bytes = objects
-            .get(&name, with)?
-            .ok_or(format!("{} is gone", objects.named(&name)))?;
-        let parsed =
-            parse_narinfo(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{}: {e}", objects.named(&name)))?;
-        memo.narinfos.insert(hash.to_owned(), parsed.clone());
-        Ok(parsed)
-    };
-
-    // What the held paths reference, through the records.
-    let mut held = BTreeSet::new();
-    let mut next: Vec<String> = roots.into_iter().collect();
-    while let Some(hash) = next.pop() {
-        if !listed.contains_key(&hash) || !held.insert(hash.clone()) {
-            continue;
-        }
-        match narinfo(&hash, &mut memo) {
-            Ok(info) => next.extend(info.references.into_iter().filter(|r| !held.contains(r))),
-            Err(why) => errors.push(why),
-        }
-    }
+    reading.memo.narinfos.retain(|hash, _| listed.contains_key(hash));
+    let held = reading.referenced(roots, &listed);
 
     // Holds files have been seen for as long as one lapses, and every one was read: only
     // then is anything deleted.
-    let deleting = errors.is_empty()
-        && memo
-            .holds_since
-            .as_deref()
-            .and_then(at)
-            .is_some_and(|since| older(since, LAPSE));
+    let since = reading.memo.holds_since.as_deref().and_then(at);
+    let deleting = reading.errors.is_empty() && since.is_some_and(|since| older(now, since, LAPSE));
     let (mut young, mut collectable, mut collectable_bytes) = (0, 0, 0);
-    let log = folder.join("collected.jsonl");
-    for (hash, written) in &listed {
-        if held.contains(hash) {
-            continue;
-        }
-        if !older(*written, GRACE) {
+    for (hash, written) in listed.iter().filter(|(hash, _)| !held.contains(*hash)) {
+        if !older(now, *written, GRACE) {
             young += 1;
             continue;
         }
-        let info = match narinfo(hash, &mut memo) {
-            Ok(info) => info,
-            Err(why) => {
-                errors.push(why);
-                continue;
+        let deleted = reading.narinfo(hash).and_then(|info| {
+            collectable += 1;
+            collectable_bytes += info.file_size;
+            if deleting {
+                reading.delete(hash, &info, &folder, &started)?;
             }
-        };
-        collectable += 1;
-        collectable_bytes += info.file_size;
-        if !deleting {
-            continue;
-        }
-        // The record first, so the cache never lists a path it cannot give.
-        let deleted = objects
-            .delete(&format!("{hash}.narinfo"), with)
-            .and_then(|()| objects.delete(&info.url, with));
-        match deleted {
-            Ok(()) => {
-                let line = serde_json::json!({
-                    "at": started,
-                    "pid": std::process::id(),
-                    "path": info.store_path,
-                    "bytes": info.file_size,
-                });
-                let _ = crate::roots::note(&log, &line.to_string(), 32 << 20);
-                memo.narinfos.remove(hash);
-            }
-            Err(why) => errors.push(why),
-        }
+            Ok(())
+        });
+        reading.errors.extend(deleted.err());
     }
 
+    let Reading { mut memo, errors, .. } = reading;
     let ended = provable_steps::timestamp(SystemTime::now());
-    memo.holds = seen;
     memo.last = Some(ended.clone());
     let collection = CacheCollection {
         schema: COLLECTION_SCHEMA.into(),
@@ -436,4 +352,101 @@ pub fn collect(
     )?;
     files::add_json(&folder, &started, &collection)?;
     Ok(collection)
+}
+
+/// Whether at `now` it is as long as `by` since `written`.
+fn older(now: SystemTime, written: SystemTime, by: Duration) -> bool {
+    now.duration_since(written).unwrap_or_default() >= by
+}
+
+/// A binary cache as a collection reads it, with what is remembered of it from the last.
+struct Reading<'a> {
+    objects: &'a Objects,
+    with: Option<&'a Acquired>,
+    memo: Memo,
+    errors: Vec<String>,
+}
+
+impl Reading<'_> {
+    /// Every holds file, and the paths that those that have not lapsed hold.
+    fn holds(&mut self, now: SystemTime) -> Result<(Vec<HoldsRead>, Vec<String>), String> {
+        let (mut holds, mut roots, mut seen) = (vec![], BTreeSet::new(), BTreeMap::new());
+        for name in self.objects.list("provable/holds", self.with)? {
+            let read = self
+                .objects
+                .get(&name, self.with)
+                .and_then(|bytes| bytes.ok_or("it is gone".to_owned()))
+                .and_then(|bytes| serde_json::from_slice::<Holds>(&bytes).map_err(|e| e.to_string()));
+            let held = match read {
+                Ok(held) => held,
+                Err(why) => {
+                    self.errors.push(format!("{}: {why}", self.objects.named(&name)));
+                    continue;
+                }
+            };
+            let lapsed = at(&held.written).is_none_or(|written| older(now, written, LAPSE));
+            if !lapsed {
+                roots.extend(held.paths.iter().filter_map(|path| hash_of(path)));
+            }
+            seen.insert(name.clone(), held.written.clone());
+            holds.push(HoldsRead {
+                object: name,
+                repository: held.repository,
+                target: held.target,
+                written: held.written,
+                paths: held.paths.len(),
+                lapsed,
+            });
+        }
+        if self.memo.holds_since.is_none() && !seen.is_empty() {
+            self.memo.holds_since = Some(provable_steps::timestamp(now));
+        }
+        self.memo.holds = seen;
+        Ok((holds, roots.into_iter().collect()))
+    }
+
+    /// The record of the path whose hash is `hash`, read once and remembered.
+    fn narinfo(&mut self, hash: &str) -> Result<Narinfo, String> {
+        if let Some(known) = self.memo.narinfos.get(hash) {
+            return Ok(known.clone());
+        }
+        let name = format!("{hash}.narinfo");
+        let named = self.objects.named(&name);
+        let bytes = self.objects.get(&name, self.with)?.ok_or(format!("{named} is gone"))?;
+        let parsed = parse_narinfo(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{named}: {e}"))?;
+        self.memo.narinfos.insert(hash.to_owned(), parsed.clone());
+        Ok(parsed)
+    }
+
+    /// What the paths in `next` reference, through the records, of what the cache has: them
+    /// included.
+    fn referenced(&mut self, mut next: Vec<String>, listed: &BTreeMap<String, SystemTime>) -> BTreeSet<String> {
+        let mut held = BTreeSet::new();
+        while let Some(hash) = next.pop() {
+            if !listed.contains_key(&hash) || !held.insert(hash.clone()) {
+                continue;
+            }
+            match self.narinfo(&hash) {
+                Ok(info) => next.extend(info.references.into_iter().filter(|r| !held.contains(r))),
+                Err(why) => self.errors.push(why),
+            }
+        }
+        held
+    }
+
+    /// Delete a path, and note it in the collection's log. The record first, so the cache
+    /// never lists a path it cannot give.
+    fn delete(&mut self, hash: &str, info: &Narinfo, folder: &Path, started: &str) -> Result<(), String> {
+        self.objects.delete(&format!("{hash}.narinfo"), self.with)?;
+        self.objects.delete(&info.url, self.with)?;
+        let line = serde_json::json!({
+            "at": started,
+            "pid": std::process::id(),
+            "path": info.store_path,
+            "bytes": info.file_size,
+        });
+        let _ = crate::roots::note(&folder.join("collected.jsonl"), &line.to_string(), 32 << 20);
+        self.memo.narinfos.remove(hash);
+        Ok(())
+    }
 }
