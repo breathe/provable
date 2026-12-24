@@ -12,6 +12,7 @@ left is passed over, but one such check is started when time is left at the end.
   --state DIR        Where passes are read and what is found is recorded.
                      Default: .provable in the flake
   --cache DIR        As for `provable prove`
+  --staged           Of the index: as for `provable prove`
   --rev REV          The commit whose passes are tried. Default: the working tree
   --observe          As for `provable prove`
   --observer PROGRAM As for `provable prove`

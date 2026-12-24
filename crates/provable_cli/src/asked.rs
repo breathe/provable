@@ -40,7 +40,7 @@ pub const USAGE: &str = "usage, what a person types:
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET] [CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--observe | --observer PROGRAM] [--brief]
+       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -97,8 +97,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable mark plant [--marks DIR] [--planted WORDS] FILE
        provable mark list [--marks DIR]
        provable mark scan [--marks DIR] FILE ...
-       provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-       provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+       provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [--holding] [-- COMMAND ...]
+       provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS] [--holding]
        provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
        provable machine service return NAME [--holding]
        provable --help [all|COMMAND]";
@@ -470,7 +470,7 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
         "run" => {
             let command = given.after()?.unwrap_or_default();
             let options = run(&mut given)?;
-            let [check] = given.exactly("one check")?;
+            let check = given.one("one check")?;
             Ok(Request::Run(RunOptions {
                 check,
                 command,
@@ -583,10 +583,10 @@ pub fn told_to_look() -> Vec<String> {
         .collect()
 }
 
-/// How long is waited for another machine: none said is as long as the target declares.
+/// How long is waited for another machine: as long as the target declares when none is said,
+/// and with 0 none is asked.
 fn wait(given: &mut Given) -> Result<Option<Duration>, String> {
-    let seconds = given.seconds("--wait")?.filter(|seconds| *seconds > 0);
-    Ok(seconds.map(Duration::from_secs))
+    Ok(given.seconds("--wait")?.map(Duration::from_secs))
 }
 
 fn jobs(given: &mut Given) -> Result<usize, String> {
@@ -594,10 +594,10 @@ fn jobs(given: &mut Given) -> Result<usize, String> {
     Ok(jobs.unwrap_or_else(crate::check::default_jobs))
 }
 
-/// What a run is of (docs/design.md, A run's subject): the working tree unless a commit is
-/// named, or the index where the command can be of it.
-fn of(given: &mut Given, index: bool) -> Result<Of, String> {
-    match (index && given.flag("--staged"), given.text("--rev")?) {
+/// What a run is of (docs/design.md, A run's subject): the working tree unless the index or a
+/// commit is named.
+fn of(given: &mut Given) -> Result<Of, String> {
+    match (given.flag("--staged"), given.text("--rev")?) {
         (true, Some(_)) => Err(given.wrong("--staged and --rev each say what the run is of; give one")),
         (true, None) => Ok(Of::Staged),
         (false, Some(rev)) => Ok(Of::Rev(rev)),
@@ -618,72 +618,88 @@ fn observer(given: &mut Given) -> Result<Option<Asked>, String> {
     }
 }
 
+/// The flake a command is of, and where its records are kept.
+fn place(given: &mut Given) -> Result<(PathBuf, PathBuf), String> {
+    let flake = flake(given)?;
+    let state = state(given, &flake)?;
+    Ok((flake, state))
+}
+
+/// What every run of checks is given, one step at a time and of the working tree.
+fn checks(given: &mut Given, bounds: bool) -> Result<Options, String> {
+    let (flake, state) = place(given)?;
+    Ok(Options {
+        flake,
+        state,
+        only: vec![],
+        cache: cache(given, bounds)?,
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Of::WorkingTree,
+    })
+}
+
 /// `prove` runs what is due, and has forms for what a machine does of itself: `--due`, the
 /// checks whose time has come, and `--recheck --budget SECONDS`, passes tried again where
 /// nothing waits. A build is a computation as a check is: `--builds` proves those.
 fn prove(mut given: Given, brief: &mut bool) -> Result<Request, String> {
-    let flake = flake(&mut given)?;
-    let state = state(&mut given, &flake)?;
     if given.flag("--builds") {
         let mut given = given.named("prove --builds");
+        let (flake, state) = place(&mut given)?;
         return Ok(Request::Build(BuildOptions {
             flake,
             state,
             cache: binary_cache(&mut given)?,
             roots: Some(cache_root(None)?),
-            of: of(&mut given, true)?,
+            of: of(&mut given)?,
             only: given.words()?,
         }));
     }
     *brief = given.flag("--brief");
-    let due = given.flag("--due");
-    let budget = if due { None } else { given.seconds("--budget")? };
-    let mut options = Options {
-        flake,
-        state,
-        only: vec![],
-        cache: cache(&mut given, !due && budget.is_none())?,
-        interrupted: Default::default(),
-        recheck: !due && given.flag("--recheck"),
-        jobs: 1,
-        select: Default::default(),
-        of: Of::WorkingTree,
-    };
-    if due {
+    if given.flag("--due") {
         let mut given = given.named("prove --due");
+        let mut options = checks(&mut given, false)?;
         options.jobs = jobs(&mut given)?;
         given.nothing_more()?;
         return Ok(Request::Due(options));
     }
-    options.of = of(&mut given, budget.is_none())?;
-    let observer = observer(&mut given)?;
-    if let Some(budget) = budget {
-        given.named("prove --recheck --budget").nothing_more()?;
+    let recheck = given.flag("--recheck");
+    if recheck && let Some(budget) = given.seconds("--budget")? {
+        let mut given = given.named("prove --recheck --budget");
+        let mut options = checks(&mut given, false)?;
         options.recheck = true;
+        options.of = of(&mut given)?;
+        let observer = observer(&mut given)?;
+        given.nothing_more()?;
         return Ok(Request::Recheck(options, Duration::from_secs(budget), observer));
     }
+    let mut options = checks(&mut given, true)?;
+    options.recheck = recheck;
+    options.of = of(&mut given)?;
     options.jobs = jobs(&mut given)?;
+    let observer = observer(&mut given)?;
     let target = given.text("--target")?;
     let then_recheck = given.flag("--then-recheck");
     options.only = given.words()?;
     Ok(Request::Check(options, target, then_recheck, observer))
 }
 
-/// What an admission is given, but its target; `chosen` when the commit is typed, with how
-/// much is kept for its checks.
-fn admission(given: &mut Given, chosen: bool) -> Result<AdmitOptions, String> {
-    let flake = flake(given)?;
+/// What an admission is given, but its target and the commit.
+fn admission(given: &mut Given, bounds: bool) -> Result<AdmitOptions, String> {
+    let (flake, state) = place(given)?;
     Ok(AdmitOptions {
-        state: state(given, &flake)?,
         flake,
+        state,
         target: String::new(),
-        cache: cache(given, chosen)?,
+        cache: cache(given, bounds)?,
         binary_cache: binary_cache(given)?,
         wait: wait(given)?,
         hints: hints(given)?,
         interrupted: Default::default(),
         jobs: jobs(given)?,
-        of: if chosen { of(given, false)? } else { Of::WorkingTree },
+        of: Of::WorkingTree,
     })
 }
 
@@ -694,10 +710,9 @@ fn admit(mut given: Given, brief: &mut bool) -> Result<Request, String> {
     if given.flag("--only-judge") {
         return judge(given.named("admit --only-judge"));
     }
-    let mut options = admission(&mut given, true)?;
-    let then_recheck = given.flag("--then-recheck");
     if given.flag("--due") {
         let mut given = given.named("admit --due");
+        let options = admission(&mut given, true)?;
         let looking = crate::landed::Options {
             flake: options.flake.clone(),
             state: options.state.clone(),
@@ -708,8 +723,13 @@ fn admit(mut given: Given, brief: &mut bool) -> Result<Request, String> {
         given.nothing_more()?;
         return Ok(Request::Landed(looking, options));
     }
+    let mut options = admission(&mut given, true)?;
+    if let Some(rev) = given.text("--rev")? {
+        options.of = Of::Rev(rev);
+    }
+    let then_recheck = given.flag("--then-recheck");
     let attempt = given.text("--attempt")?;
-    [options.target] = given.exactly("one target")?;
+    options.target = given.one("one target")?;
     Ok(Request::Admit(options, then_recheck, attempt))
 }
 
@@ -755,8 +775,7 @@ fn of_commit(given: &mut Given, flake: PathBuf, state: PathBuf, cache_root: Path
 }
 
 fn judge(mut given: Given) -> Result<Request, String> {
-    let flake = flake(&mut given)?;
-    let state = state(&mut given, &flake)?;
+    let (flake, state) = place(&mut given)?;
     let cache_root = cache_root(given.path("--cache")?)?;
     let mut options = of_commit(&mut given, flake, state, cache_root)?;
     options.wait = wait(&mut given)?;
@@ -771,7 +790,7 @@ fn judge(mut given: Given) -> Result<Request, String> {
         (false, None) => None,
         (_, waits) => Some(waits),
     };
-    [options.target] = given.exactly("one target")?;
+    options.target = given.one("one target")?;
     Ok(match taking {
         None => Request::Judge(options, request),
         Some(waits) => Request::Taking(options, waits, request),
@@ -885,10 +904,9 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
             })
         }
         "due" => {
-            let flake = flake(&mut given)?;
-            let state = state(&mut given, &flake)?;
+            let (flake, state) = place(&mut given)?;
             let mut options = of_commit(&mut given, flake, state, cache_root(None)?)?;
-            [options.target] = given.exactly("one target")?;
+            options.target = given.one("one target")?;
             Ok(Request::Outstanding(options))
         }
         "taken" => {
@@ -917,9 +935,9 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
             Ok(request)
         }
         "signal" => {
-            let flake = flake(&mut given)?;
+            let (_, state) = place(&mut given)?;
             let request = Request::Signal {
-                state: state(&mut given, &flake)?,
+                state,
                 runs: given.above_zero("--runs")?.unwrap_or(crate::signal::RUNS),
                 json: given.flag("--json"),
             };
@@ -927,22 +945,21 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
             Ok(request)
         }
         "evidence" => {
-            let flake = flake(&mut given)?;
+            let (flake, state) = place(&mut given)?;
             let lean = given.path("--lean")?;
             let json = given.flag("--json");
             let mut options = crate::evidence::Options {
-                state: state(&mut given, &flake)?,
                 flake,
+                state,
                 target: String::new(),
                 commit: given.text("--rev")?,
                 shared: given.flag("--shared"),
             };
-            [options.target] = given.exactly("one target")?;
+            options.target = given.one("one target")?;
             Ok(Request::Evidence(options, lean, json))
         }
         "attempt" => {
-            let flake = flake(&mut given)?;
-            let state = state(&mut given, &flake)?;
+            let (flake, state) = place(&mut given)?;
             let json = given.flag("--json");
             let takes = given.wrong("it takes a target, and the name of one attempt");
             let mut words = given.words()?.into_iter();
@@ -968,14 +985,19 @@ fn sample(mut given: Given) -> Result<Request, String> {
     let deployment = given.text("--deployment")?;
     let run = given.text("--run")?;
     let report = given.flag("--report");
-    let selector = crate::sample::Selector {
-        kind: given.text("--kind")?,
-        after: given.number("--after")?.unwrap_or(0),
-        lines: given.number("--lines")?.unwrap_or(20),
-        wait: given.seconds("--wait")?,
+    // What of the run is said; its report is of the whole.
+    let selector = match report {
+        true => None,
+        false => Some(crate::sample::Selector {
+            kind: given.text("--kind")?,
+            after: given.number("--after")?.unwrap_or(0),
+            lines: given.number("--lines")?.unwrap_or(20),
+            wait: given.seconds("--wait")?,
+        }),
     };
+    let waits = selector.as_ref().is_some_and(|selector| selector.wait.is_some());
     let wrong = |why: &str| format!("provable sample: {why}");
-    let [check] = given.exactly("one check, or a deployment's step (deploy or verify)")?;
+    let check = given.one("one check, or a deployment's step (deploy or verify)")?;
     // Another machine's own provable reads the run there: it is given what this one was, but
     // the machine. Its working folder is no checkout, so one is named.
     if let Some(machine) = machine {
@@ -998,13 +1020,13 @@ fn sample(mut given: Given) -> Result<Request, String> {
         }
         Some(name) => {
             let root = deploy::default_root().ok_or_else(|| wrong("HOME is not set"))?;
-            deploy::attempts(&root, &name, selector.wait.is_some() && !report).map_err(|why| wrong(&why))?
+            deploy::attempts(&root, &name, waits).map_err(|why| wrong(&why))?
         }
         None => state.unwrap_or_else(|| flake.unwrap_or_else(|| ".".into()).join(".provable")),
     };
-    Ok(match report {
-        true => Request::SampleReport { state, check, run },
-        false => Request::Sample(crate::sample::Asked {
+    Ok(match selector {
+        None => Request::SampleReport { state, check, run },
+        Some(selector) => Request::Sample(crate::sample::Asked {
             state,
             check,
             run,
@@ -1170,23 +1192,22 @@ fn turn(given: &mut Given) -> Result<crate::turn::Asked, String> {
 /// The one word that is left: a job's name, which names files.
 fn job(given: Given) -> Result<String, String> {
     let wrong = given.wrong("a name has no / and no .");
-    let [name] = given.exactly("one name")?;
+    let name = given.one("one name")?;
     match name.is_empty() || name.contains(['/', '.']) {
         true => Err(wrong),
         false => Ok(name),
     }
 }
 
-fn service(mut given: Given) -> Result<Request, String> {
-    let while_stopped = given.after()?;
-    let holding = given.flag("--holding");
-    let within = Duration::from_secs(given.seconds("--within")?.unwrap_or(30));
+fn service(given: Given) -> Result<Request, String> {
     let (word, mut given) = given.under();
+    let holding = given.flag("--holding");
+    if word == "return" {
+        let name = given.one("the name of a service")?;
+        return Ok(Request::ServiceReturn { name, holding });
+    }
+    let within = Duration::from_secs(given.seconds("--within")?.unwrap_or(30));
     let request = match word.as_str() {
-        "return" => {
-            let [name] = given.exactly("the name of a service")?;
-            return Ok(Request::ServiceReturn { name, holding });
-        }
         "restart" => {
             let settle = Duration::from_secs(given.seconds("--settle")?.unwrap_or(2));
             ServiceRequest::Restart {
@@ -1195,7 +1216,7 @@ fn service(mut given: Given) -> Result<Request, String> {
                 domain: given.text("--domain")?,
                 running: given.flag("--running").then_some(settle),
                 if_running: given.flag("--if-running"),
-                while_stopped,
+                while_stopped: given.after()?,
                 program: given.path("--program")?,
                 within,
                 label: launchd(given)?,
@@ -1230,7 +1251,7 @@ fn launchd(given: Given) -> Result<String, String> {
 }
 
 fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
-    const NAME: &str = "a deployment's name";
+    let name = |given: Given| given.one("a deployment's name");
     match word {
         "want" => want(given),
         "run" => {
@@ -1238,42 +1259,32 @@ fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
                 agent: given.flag("--agent"),
                 force: given.flag("--force"),
             };
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Run(name, options))
+            Ok(DeployRequest::Run(name(given)?, options))
         }
         "verify" => {
             let agent = given.flag("--agent");
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Verify(name, agent))
+            Ok(DeployRequest::Verify(name(given)?, agent))
         }
-        "status" => {
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Status(name))
-        }
+        "status" => Ok(DeployRequest::Status(name(given)?)),
         "approve" | "bless" => {
             let blessing = word == "bless";
-            let covers = given.needed(if blessing { "--scope" } else { "--id" })?;
-            let seconds = given.seconds("--for")?;
-            let (authority, routes) = (given.text("--authority")?, given.text("--routes")?);
-            let [name] = given.exactly(NAME)?;
             Ok(DeployRequest::Authorize {
-                name,
                 blessing,
-                covers,
-                seconds,
-                authority,
-                routes,
+                covers: given.needed(if blessing { "--scope" } else { "--id" })?,
+                seconds: given.seconds("--for")?,
+                authority: given.text("--authority")?,
+                routes: given.text("--routes")?,
+                name: name(given)?,
             })
         }
-        "confirm" => {
-            let (id, by) = (given.needed("--id")?, given.text("--by")?);
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Confirm { name, id, by })
-        }
+        "confirm" => Ok(DeployRequest::Confirm {
+            id: given.needed("--id")?,
+            by: given.text("--by")?,
+            name: name(given)?,
+        }),
         "revoke" => {
             let by = given.text("--by")?;
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Revoke(name, by))
+            Ok(DeployRequest::Revoke(name(given)?, by))
         }
         "wait" => {
             let options = WaitOptions {
@@ -1282,8 +1293,7 @@ fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
                 timeout: Duration::from_secs(given.seconds("--timeout")?.unwrap_or(900)),
                 poll: Duration::from_secs(2),
             };
-            let [name] = given.exactly(NAME)?;
-            Ok(DeployRequest::Wait(name, options))
+            Ok(DeployRequest::Wait(name(given)?, options))
         }
         "" => Err("provable deploy needs want, run, verify, status, wait, approve, bless, confirm or revoke".into()),
         // The word this had is no command.
@@ -1341,7 +1351,7 @@ fn want(mut given: Given) -> Result<DeployRequest, String> {
         log: given.text("--log")?,
         timeout: given.seconds("--timeout")?,
     };
-    [wanted.name] = given.exactly("a deployment's name")?;
+    wanted.name = given.one("a deployment's name")?;
     Ok(match from {
         // Where the path is fetched from is this machine's to say (`--from`); with nothing
         // said, the channel's record is asked.
@@ -1354,7 +1364,7 @@ fn want(mut given: Given) -> Result<DeployRequest, String> {
 }
 
 fn authority(word: &str, mut given: Given) -> Result<Request, String> {
-    const NAME: &str = "an authority's name";
+    let name = |given: Given| given.one("an authority's name");
     match word {
         "seal" | "make-key" => {
             let make_key = word == "make-key";
@@ -1376,17 +1386,17 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             given.nothing_more()?;
             Ok(request)
         }
-        "jwk" => {
-            let routes = given.text("--routes")?;
-            let [name] = given.exactly(NAME)?;
-            Ok(Request::AuthorityJwk { name, routes })
-        }
+        "jwk" => Ok(Request::AuthorityJwk {
+            routes: given.text("--routes")?,
+            name: name(given)?,
+        }),
         "with" => {
             let command = given.after()?;
-            let command = given.need(command, "a command after --")?;
-            let routes = given.text("--routes")?;
-            let [name] = given.exactly(NAME)?;
-            Ok(Request::AuthorityWith { name, routes, command })
+            Ok(Request::AuthorityWith {
+                command: given.need(command, "a command after --")?,
+                routes: given.text("--routes")?,
+                name: name(given)?,
+            })
         }
         "audit" => {
             let request = Request::AuthorityAudit {
@@ -1408,17 +1418,12 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             given.nothing_more()?;
             Ok(request)
         }
-        "endorse" => {
-            let (flake, routes) = (flake(&mut given)?, given.text("--routes")?);
-            let by = given.needed("--by")?;
-            let [name] = given.exactly(NAME)?;
-            Ok(Request::AuthorityEndorse {
-                flake,
-                routes,
-                name,
-                by,
-            })
-        }
+        "endorse" => Ok(Request::AuthorityEndorse {
+            flake: flake(&mut given)?,
+            routes: given.text("--routes")?,
+            by: given.needed("--by")?,
+            name: name(given)?,
+        }),
         _ => Err("provable authority needs seal, make-key, with, audit, jwk, sync or endorse".into()),
     }
 }
@@ -1426,79 +1431,97 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
 /// The socket of the root service.
 const ROOT_SOCKET: &str = "/run/provable/root.sock";
 
-fn root(mut given: Given) -> Result<RootAsked, String> {
+fn root(given: Given) -> Result<RootAsked, String> {
     use crate::root::Asked;
-    let command = given.after()?;
-    let socket = given.path("--socket")?.unwrap_or_else(|| ROOT_SOCKET.into());
     let (word, mut given) = given.under();
-    let request = match word.as_str() {
-        "serve" => RootAsked::Serve {
-            config: given.needed("--config")?.into(),
-            state: given.needed("--state")?.into(),
-            socket,
-        },
-        "ask" => RootAsked::Ask {
-            socket,
-            by: given.text("--as")?,
-            command: given.need(command, "-- COMMAND ...")?,
-        },
-        "submit" => RootAsked::Submit { socket },
-        "declared" => RootAsked::Here {
-            socket,
-            asked: Asked::Declared,
-        },
-        "show" | "status" => {
-            let [id] = given.exactly("the ID of what was asked")?;
-            let asked = if word == "show" {
-                Asked::Show(id)
-            } else {
-                Asked::Status(id)
-            };
-            return Ok(RootAsked::Here { socket, asked });
-        }
-        "pending" | "approve" | "grant" | "revoke" => {
-            let authority = given.text("--authority")?.unwrap_or_else(|| "root".into());
-            let routes = given.text("--routes")?;
-            let (holder, seconds) = match word == "grant" {
-                true => (given.text("--holder")?, given.seconds("--for")?),
-                false => (None, None),
-            };
-            let takes = given.wrong("it takes pending [HOST], approve HOST ID, grant HOST SCOPE or revoke HOST");
-            let mut words = given.words()?.into_iter();
-            let (host, of, more) = (words.next(), words.next(), words.next());
-            let what = match (word.as_str(), of) {
-                _ if more.is_some() => return Err(takes),
-                ("pending", None) => RootRemote::Pending,
-                ("revoke", None) => RootRemote::Revoke,
-                ("approve", Some(id)) => RootRemote::Approve(id),
-                ("grant", Some(scope)) => RootRemote::Grant {
-                    scope,
-                    holder,
-                    seconds: seconds.unwrap_or(86_400),
-                },
-                _ => return Err(takes),
-            };
-            return match host {
-                Some(host) => Ok(RootAsked::Remote {
-                    host,
-                    what,
-                    authority,
-                    routes,
-                }),
-                None if word == "pending" => Ok(RootAsked::Here {
+    let or_root = |authority: Option<String>| authority.unwrap_or_else(|| "root".into());
+    let at = |socket: Option<PathBuf>| socket.unwrap_or_else(|| ROOT_SOCKET.into());
+    match word.as_str() {
+        // On this machine: the service, and what is asked of it.
+        "serve" | "ask" | "submit" | "declared" => {
+            let socket = at(given.path("--socket")?);
+            let request = match word.as_str() {
+                "serve" => RootAsked::Serve {
+                    config: given.needed("--config")?.into(),
+                    state: given.needed("--state")?.into(),
                     socket,
+                },
+                "ask" => {
+                    let command = given.after()?;
+                    RootAsked::Ask {
+                        socket,
+                        by: given.text("--as")?,
+                        command: given.need(command, "-- COMMAND ...")?,
+                    }
+                }
+                "submit" => RootAsked::Submit { socket },
+                _ => RootAsked::Here {
+                    socket,
+                    asked: Asked::Declared,
+                },
+            };
+            given.nothing_more()?;
+            Ok(request)
+        }
+        "show" | "status" => {
+            let socket = at(given.path("--socket")?);
+            let id = given.one("the ID of what was asked")?;
+            let asked = match word == "show" {
+                true => Asked::Show(id),
+                false => Asked::Status(id),
+            };
+            Ok(RootAsked::Here { socket, asked })
+        }
+        // What waits is asked of the service here, or of a host's.
+        "pending" => {
+            let (socket, authority, routes) = (
+                given.path("--socket")?,
+                given.text("--authority")?,
+                given.text("--routes")?,
+            );
+            let mixed = given.wrong("--socket is for the service here, --authority and --routes for a HOST's");
+            match given.at_most_one("host")? {
+                None if authority.is_none() && routes.is_none() => Ok(RootAsked::Here {
+                    socket: at(socket),
                     asked: Asked::Pending,
                 }),
-                None => Err(takes),
+                Some(host) if socket.is_none() => Ok(RootAsked::Remote {
+                    host,
+                    what: RootRemote::Pending,
+                    authority: or_root(authority),
+                    routes,
+                }),
+                _ => Err(mixed),
+            }
+        }
+        // From the owner's machine, to the service on a host.
+        "approve" | "grant" | "revoke" => {
+            let authority = or_root(given.text("--authority")?);
+            let routes = given.text("--routes")?;
+            let (host, what) = match word.as_str() {
+                "approve" => {
+                    let [host, id] = given.exactly("a HOST, and the ID of what was asked there")?;
+                    (host, RootRemote::Approve(id))
+                }
+                "grant" => {
+                    let holder = given.text("--holder")?;
+                    let seconds = given.seconds("--for")?.unwrap_or(86_400);
+                    let [host, scope] = given.exactly("a HOST, and a SCOPE it declares")?;
+                    let grant = RootRemote::Grant { scope, holder, seconds };
+                    (host, grant)
+                }
+                _ => (given.one("a HOST")?, RootRemote::Revoke),
             };
+            Ok(RootAsked::Remote {
+                host,
+                what,
+                authority,
+                routes,
+            })
         }
-        _ => {
-            return Err(
-                "provable root: it needs serve, ask, submit, pending, declared, show, status, approve, grant or revoke"
-                    .into(),
-            );
-        }
-    };
-    given.nothing_more()?;
-    Ok(request)
+        _ => Err(
+            "provable root: it needs serve, ask, submit, pending, declared, show, status, approve, grant or revoke"
+                .into(),
+        ),
+    }
 }

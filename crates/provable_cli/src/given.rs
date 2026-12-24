@@ -185,6 +185,11 @@ impl Given {
         self.words()?.try_into().map_err(|_| wrong)
     }
 
+    /// The command's own word when it has one and no other; `takes` says what it is.
+    pub fn one(self, takes: &str) -> Result<String, String> {
+        self.exactly(takes).map(|[word]| word)
+    }
+
     /// The command's own word, when it may have one: `what`.
     pub fn at_most_one(self, what: &str) -> Result<Option<String>, String> {
         let wrong = self.wrong(format!("it takes one {what} at a time"));

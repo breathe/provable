@@ -2949,17 +2949,21 @@ fn a_steps_record_describes_every_output_it_holds() {
 }
 
 /// Every line of the usage text is read as it is written, with all its options; and with one
-/// more that it does not have, the command is refused for that one. No option is taken that
-/// the text does not name.
+/// more that it does not have, or a command after `--` that it has no use for, it is refused.
+/// No option is taken that the text does not name.
 #[test]
 fn a_command_takes_the_options_of_its_usage_and_no_other() {
     let (_, every) = USAGE.split_once("every command and its options").unwrap();
     let mut read = 0;
+    let option = |c: char| c.is_ascii_lowercase() || c == '-';
+    let options = words(USAGE, "--", option);
     // Of two options that say one thing, each is typed in a turn of its own.
     for second in [false, true] {
         // The forms of `root` that share a line are typed one by one.
         let root = [
             "root show ID [--socket PATH]",
+            "root pending [--socket PATH]",
+            "root revoke HOST [--authority NAME] [--routes FILE]",
             "root grant HOST SCOPE [--for SECONDS] [--holder WHO] [--authority NAME] [--routes FILE]",
         ];
         let lines = every.lines().skip(1).filter(|line| {
@@ -2967,8 +2971,8 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
                 .iter()
                 .any(|odd| line.contains(odd))
         });
-        for line in lines.chain(root) {
-            let line = line.split(" [the ").next().unwrap();
+        for whole in lines.chain(root) {
+            let line = whole.split(" [the ").next().unwrap();
             let mut said: Vec<&str> = vec![];
             let mut parts = line.trim().trim_start_matches("provable ").split(" | ");
             let mut before = parts.next().unwrap().to_owned();
@@ -2994,14 +2998,27 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
                 word => *word == "--deferred",
             };
             said.retain(|word| !odd(word));
-            let typed = |more: Option<&str>| {
-                let at = said.iter().position(|word| *word == "--").unwrap_or(said.len());
-                let words = said[..at].iter().copied().chain(more).chain(said[at..].iter().copied());
-                crate::asked::read(words.map(str::to_owned).collect()).map(|_| ())
+            let after = said.iter().position(|word| *word == "--").unwrap_or(said.len());
+            let typed = |more: &[&str]| {
+                let words = [&said[..after], more, &said[after..]].concat();
+                crate::asked::read(words.into_iter().map(str::to_owned).collect()).map(|_| ())
             };
-            assert_eq!(typed(None), Ok(()), "{said:?}");
-            let refused = typed(Some("--nothing")).unwrap_err();
+            assert_eq!(typed(&[]), Ok(()), "{said:?}");
+            let refused = typed(&["--nothing"]).unwrap_err();
             assert!(refused.contains("unexpected \"--nothing\""), "{said:?}: {refused}");
+            // A line that says to see another for the rest does not name all it takes.
+            if !second && !whole.contains(" [the ") {
+                for other in options.difference(&words(whole, "--", option)) {
+                    let flag = USAGE.contains(&format!("{other}]")) || USAGE.contains(&format!("{other} |"));
+                    let more = [other.as_str(), "1"];
+                    let taken = typed(&more[..if flag { 1 } else { 2 }]);
+                    assert!(taken.is_err(), "{said:?} took {other}");
+                }
+                assert!(
+                    whole.contains("-- COMMAND") || typed(&["--", "run"]).is_err(),
+                    "{said:?} took a command"
+                );
+            }
             read += 1;
         }
     }
@@ -3010,7 +3027,6 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
         .split_once("provable authority endorse NAME")
         .unwrap()
         .1;
-    let option = |c: char| c.is_ascii_lowercase() || c == '-';
     let (taken, named) = (
         words(code, "\"--", option),
         words(&USAGE.replace([' ', '['], "\""), "\"--", option),

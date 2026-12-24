@@ -23,7 +23,7 @@ next. A stage that does not in its time ends it and is named. macOS only.
                           Default: ~/Library/LaunchAgents/LABEL.plist
   --domain DOMAIN         Its launchd domain. Default: gui/<your user id>
   --within SECONDS        How long each stage may take. Default: 30
-  --holding               stop, return: the caller already holds the service's turn
+  --holding               The caller already holds the service's turn
 
 One works on an agent at a time; another waits for it.
 

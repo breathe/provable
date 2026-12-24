@@ -27,7 +27,7 @@ next, from what the channel and the branch have.
   --attempt NAME          What this attempt is called, for whoever will ask how it ended. A
                           name is used once. Default: one made from the time
   --wait SECONDS          How long to wait for another system's checks and builds.
-                          Default: the target's `wait`, or not at all
+                          0: ask nobody. Default: the target's `wait`, or not at all
   --hint HOST:PORT        A machine to tell to look at once, when something is asked of it
                           or the channel moves. Repeatable. Default: $PROVABLE_HINTS
   --flake DIR             The flake, in a Git repository. Default: .
