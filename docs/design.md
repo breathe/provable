@@ -202,8 +202,9 @@ proof never holds up the next change, and the next change never spoils a proof i
 - **A pass made in one checkout can be found from every other checkout on the machine.**
   The key describes everything that was run, so where it ran does not matter. A pass found
   this way is copied along with the manifests it names, records where its run lives, and
-  remains valid even if the original checkout is deleted. A pass whose newest run in that
-  checkout failed is not taken.
+  remains valid even if the original checkout is deleted. The newest run under a key
+  decides, in whichever checkout it was: after a failure, the pass is not taken in any of
+  them until the check passes again.
 - **Two runs that can share a pass run the check once**, even across different checkouts on
   the same machine. The second run waits, says who it is waiting for, and reuses the pass.
   A failure is never reused: the next run tries again.

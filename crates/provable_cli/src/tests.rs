@@ -25803,7 +25803,8 @@ fn a_confined_check_runs_once_more_when_the_machines_system_is_updated() {
 /// A pass made in one checkout is found from every other on the machine, since its key says
 /// all that was run: a producer's with the outputs it names, and its consumer's. It says
 /// where it was made, a gate there admits on it, and it stands when that checkout is gone.
-/// One whose newest run there failed is not taken: the check runs here.
+/// The newest run under a key decides, wherever it was: after a failure in one checkout the
+/// check runs again in another, and after it passes there it is taken in the first.
 #[test]
 fn a_pass_made_in_one_checkout_is_found_from_another() {
     use crate::gate::{GateOptions, gate};
@@ -25899,6 +25900,17 @@ fn a_pass_made_in_one_checkout_is_found_from_another() {
     );
     assert_eq!(found["unsure"].state, State::Succeeded);
     assert!(!found["unsure"].output.contains_key("found_in"));
+
+    // It fails there again, after its pass here: the newest run decides wherever it was, so
+    // it runs here again, and passing here it is taken there.
+    assert_eq!(of(second.path(), &["unsure"], false)["unsure"].state, State::Reused);
+    fs::write(&flag, "").unwrap();
+    assert_eq!(of(first.path(), &["unsure"], true)["unsure"].state, State::Failed);
+    fs::remove_file(&flag).unwrap();
+    let mended = of(second.path(), &["unsure"], false).remove("unsure").unwrap();
+    assert_eq!(mended.state, State::Succeeded);
+    assert_eq!(mended.output["reuse"]["outcome"], "contradicted");
+    assert_eq!(of(first.path(), &["unsure"], false)["unsure"].state, State::Reused);
 
     // The first checkout goes. What was found stands on its own, for a run and for a gate.
     first.close().unwrap();

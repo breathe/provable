@@ -7,7 +7,7 @@
 //! found here, what is stored here is found by it, and a record that names a pass by the
 //! old name still names it. No step runs again because of the new name.
 
-use provable_judgement::Pass;
+use provable_judgement::{Pass, Recheck};
 use provable_records::{Created, DirectoryStore, Error, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -97,7 +97,9 @@ pub fn found_in(store: &dyn Store, key: &str) -> Option<String> {
 /// machine's other checkouts (docs/design.md, A run's subject). A key says all that was run,
 /// so it does not matter where that was. A pass that is not here and is there is copied when
 /// it is first read, with the manifests it names, and is then as one made here: it stands
-/// when the other checkout is gone.
+/// when the other checkout is gone. The newest run under a key decides whether its pass is
+/// taken, whichever checkout that run was in, so the runs made there since the pass are read
+/// with those made here.
 #[derive(Debug, Clone)]
 pub struct Records {
     own: DirectoryStore,
@@ -147,24 +149,45 @@ impl Records {
         in_one(&self.own) || self.others.iter().any(|other| in_one(&DirectoryStore::new(other)))
     }
 
-    /// Copy here the pass under `key`, from the first other checkout that has it whole. None
-    /// is taken while the newest run under the key failed in any of them. What cannot be
-    /// read there is not there: the check then runs, as it would have.
+    /// The runs of the check of `key` again that the other checkouts have on record and that
+    /// began after `pass`, a run: their names, by the order the runs began. One before it
+    /// says nothing of it. A run's id begins with its time.
+    fn again_elsewhere(&self, key: &str, pass: &str) -> Vec<Name> {
+        let Ok(prefix) = Name::new(format!("rechecks/{key}")) else {
+            return vec![];
+        };
+        let run_of = |name: &Name| {
+            let text = name.to_string();
+            Some(text.rsplit_once('/')?.1.strip_suffix(".json")?.to_owned())
+        };
+        let mut names: Vec<Name> = self
+            .others
+            .iter()
+            .flat_map(|other| DirectoryStore::new(other).list(&prefix).unwrap_or_default())
+            .filter(|name| run_of(name).is_some_and(|run| run.as_str() > pass))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Copy here the pass under `key`, the newest that another checkout has whole. None is
+    /// taken when the newest run under the key failed. What cannot be read there is not
+    /// there: the check then runs, as it would have.
     fn find(&self, key: &str) -> Result<bool, Error> {
         let name = Name::new(format!("{NOW}/{key}.json"))?;
         let others: Vec<DirectoryStore> = self.others.iter().map(DirectoryStore::new).collect();
-        let mut having = others
+        let mut having: Vec<(&DirectoryStore, Pass)> = others
             .iter()
             .filter_map(|theirs| Some((theirs, provable_records::read::<Pass>(theirs, &name).ok()??)))
             .filter(|(_, pass)| pass.key.to_string() == key)
-            .peekable();
-        if having.peek().is_none() {
+            .collect();
+        having.sort_by(|(_, one), (_, other)| other.run.cmp(&one.run));
+        let Some((_, newest)) = having.first() else {
             return Ok(false);
-        }
-        if others
-            .iter()
-            .any(|theirs| provable_judgement::seen_since(theirs, key).newest_failed.is_some())
-        {
+        };
+        let last = self.again_elsewhere(key, &newest.run).pop();
+        let last = last.and_then(|name| provable_records::read::<Recheck>(self, &name).ok()?);
+        if last.is_some_and(|last| !last.agreed) {
             return Ok(false);
         }
         for (theirs, mut pass) in having {
@@ -215,11 +238,26 @@ impl Store for Records {
         let key = text.strip_prefix("passes/").and_then(|rest| rest.strip_suffix(".json"));
         match key {
             Some(key) if self.find(key)? => self.own.read(name),
+            // What another checkout saw of a key, which `list` gives the name of.
+            None if text.starts_with("rechecks/") => {
+                let mut others = self.others.iter();
+                Ok(others.find_map(|other| DirectoryStore::new(other).read(name).ok()?))
+            }
             _ => Ok(None),
         }
     }
 
     fn list(&self, prefix: &Name) -> Result<Vec<Name>, Error> {
-        self.own.list(prefix)
+        let mut names = self.own.list(prefix)?;
+        let text = prefix.to_string();
+        // Where there is no pass here, there is nothing for a run elsewhere to contradict.
+        if let Some(key) = text.strip_prefix("rechecks/")
+            && let Ok(Some(pass)) = provable_records::read::<Pass>(&self.own, &Name::new(format!("{NOW}/{key}.json"))?)
+        {
+            names.extend(self.again_elsewhere(key, &pass.run));
+            names.sort();
+            names.dedup();
+        }
+        Ok(names)
     }
 }
