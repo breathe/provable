@@ -297,12 +297,12 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
     }
     watch.mark(nix, "collect", &mut record);
     record.ended = Some(provable_steps::timestamp(SystemTime::now()));
-    let (state, run) = crate::sample::begin(state)?;
+    let (state, run) = provable_observation::sample::begin(state)?;
     record.run = run.clone();
     let name = provable_records::Name::new(format!("runs/{run}/steps/01_gc.json")).map_err(|e| e.to_string())?;
     provable_records::create(&provable_records::DirectoryStore::new(&state), &name, &record)
         .map_err(|e| format!("{name}: {e}"))?;
-    crate::sample::ended(&state, &run, &Ok(()));
+    provable_observation::sample::ended(&state, &run, &Ok(()));
     Ok(looked)
 }
 

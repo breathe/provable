@@ -771,7 +771,7 @@ pub fn judge(
 ) -> Result<GateReport, String> {
     let (commit, subject, at) = asked_of(nix, options)?;
     let target = &declared_at(nix, options, &commit, &at)?;
-    let state = crate::sample::state_folder(&options.state)?;
+    let state = provable_observation::sample::state_folder(&options.state)?;
     crate::passes::settle(&state)?;
     let store = crate::passes::Records::new(&state, &options.cache_root);
 

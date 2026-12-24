@@ -54,7 +54,6 @@ pub mod red;
 pub mod root;
 pub mod roots;
 pub mod run;
-pub mod sample;
 pub mod schedule;
 pub mod shared;
 pub mod shell;

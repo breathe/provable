@@ -11,6 +11,7 @@
 //! - `observer`: what the processes of a run's steps did, from an observer that is proven
 //!   before it is believed.
 //! - `reads`: what a check read of its inputs, kept to predict when a changed file was not read.
+//! - `sample`: reading a running or finished step, waiting on its events, and waking on silence.
 //! - `signal`: when runs signal failure and where their time goes, read from recorded runs.
 
 pub mod audit;
@@ -22,4 +23,24 @@ pub mod marks;
 pub mod measured;
 pub mod observer;
 pub mod reads;
+pub mod sample;
 pub mod signal;
+
+#[cfg(test)]
+pub(crate) fn holds<S: proptest::strategy::Strategy>(
+    inputs: &S,
+    rule: impl Fn(S::Value) -> Result<(), proptest::test_runner::TestCaseError>,
+) where
+    S::Value: std::fmt::Debug,
+{
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    let config = Config {
+        cases: 256,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    if let Err(broken) = runner.run(inputs, rule) {
+        panic!("{broken}");
+    }
+}

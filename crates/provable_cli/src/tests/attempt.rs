@@ -252,7 +252,7 @@ fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
     *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
     place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
     // One beside it, by hand.
-    crate::sample::begin_as(&place.state, "check", None).unwrap();
+    provable_observation::sample::begin_as(&place.state, "check", None).unwrap();
 
     let mut seen = vec![];
     let ended = admit(&place.nix, &place.options, None, Some("live"), &mut |_| {
@@ -293,7 +293,7 @@ fn an_attempt_that_was_cut_short_keeps_its_runs() {
         name: "cut".into(),
     };
     // This test's process is there, as another's would be that was given the id since.
-    let (state, run) = crate::sample::begin_as(&place.state, "admit", Some(&cut)).unwrap();
+    let (state, run) = provable_observation::sample::begin_as(&place.state, "admit", Some(&cut)).unwrap();
     let events = provable_steps::runs::Run::of(&state, &run).events("unit");
     fs::create_dir_all(events.parent().unwrap()).unwrap();
     fs::write(&events, "").unwrap();

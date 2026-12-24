@@ -286,29 +286,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn holds<S: proptest::strategy::Strategy>(
-        inputs: &S,
-        rule: impl Fn(S::Value) -> Result<(), proptest::test_runner::TestCaseError>,
-    ) where
-        S::Value: std::fmt::Debug,
-    {
-        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-        let config = Config {
-            cases: 256,
-            failure_persistence: None,
-            ..Config::default()
-        };
-        let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
-        if let Err(broken) = runner.run(inputs, rule) {
-            panic!("{broken}");
-        }
-    }
-
     /// A marker is found wherever it is put, whatever is around it, once, where it starts;
     /// and what was scanned holds its hash and never the marker.
     #[test]
     fn a_marker_is_found_wherever_it_is_put() {
-        holds(
+        crate::holds(
             &(
                 any::<[u8; 17]>(),
                 prop::collection::vec(any::<u8>(), 0..200),
@@ -359,7 +341,7 @@ mod tests {
                 Just(START.as_bytes().to_vec()),
             ]
         };
-        holds(
+        crate::holds(
             &(prop::collection::vec(part(), 0..12), 1usize..80),
             |(parts, at_a_time)| {
                 let text = parts.concat();
@@ -375,7 +357,7 @@ mod tests {
     /// with none in it.
     #[test]
     fn nothing_but_the_whole_shape_is_a_marker() {
-        holds(
+        crate::holds(
             &(any::<[u8; 17]>(), 0usize..BODY, "[a-z2-7]{1,5}"),
             |(random, kept, more)| {
                 let marker = spelled(&random);

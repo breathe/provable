@@ -98,7 +98,7 @@ pub struct Asked {
 /// A sample as recorded: what was asked, how far it read, and what it returned, by place
 /// and count. The log is the source of what was returned; the record holds no copy of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SampleRecord {
+struct SampleRecord {
     pub run: String,
     pub check: String,
     /// When the read that answered was made (after any wait).
@@ -213,10 +213,7 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
             }
         }
         // And how long each of its tests took, where it said: the longest of each.
-        for (test, seconds) in provable_observation::events::tests(&said)
-            .map(|tests| tests.took)
-            .unwrap_or_default()
-        {
+        for (test, seconds) in crate::events::tests(&said).map(|tests| tests.took).unwrap_or_default() {
             let (runs, longest) = found.tests.entry(test).or_insert((0, 0.0));
             (*runs, *longest) = (*runs + 1, longest.max(seconds));
         }
@@ -463,7 +460,7 @@ fn beginnings(state: &Path, but: &str) -> (usize, f64) {
 
 /// When a run that is beginning has been at it too long: past twice the longest of `runs`
 /// recorded beginnings, and no less than the floor, doubled for each earlier wake.
-pub fn beginning_threshold(longest: f64, earlier: u32) -> Duration {
+fn beginning_threshold(longest: f64, earlier: u32) -> Duration {
     let again = 2f64.powi(earlier.min(16) as i32);
     Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again)
 }
@@ -495,7 +492,7 @@ fn beginning_overdue(state: &Path, run: &str, read_at: &str, earlier: u32) -> Op
 
 /// Where a check's step is in a run: its log, and the record of its end if there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Located {
+struct Located {
     pub run: String,
     pub log: PathBuf,
     /// Where its events are recorded.
@@ -504,7 +501,7 @@ pub struct Located {
 }
 
 /// The step of `check` in `run`, or in the newest run that recorded anything of it.
-pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, String> {
+fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, String> {
     if check.is_empty() || check.contains('/') {
         return Err(format!("{check:?} is not a check's name"));
     }
@@ -638,7 +635,7 @@ struct Read {
     log: String,
     events: Vec<Event>,
     /// What its command said of its tests, when it said anything of any.
-    tests: Option<provable_observation::events::Tests>,
+    tests: Option<crate::events::Tests>,
     step_state: Option<String>,
 }
 
@@ -658,7 +655,7 @@ fn read(located: &Located) -> Result<Read, String> {
         .map_err(|error| format!("{}: {error}", located.events.display()))?;
     Ok(Read {
         log,
-        tests: provable_observation::events::tests(&entries),
+        tests: crate::events::tests(&entries),
         events: told(entries),
         step_state,
     })
@@ -1098,7 +1095,7 @@ fn tests_told(found: &Read, at: &str) -> Option<Value> {
 #[cfg(test)]
 fn fixture(state: &Path, run: &str, check: &str, text: &str) {
     let dir = state.join("runs").join(run);
-    let log = crate::events::log(&dir, check);
+    let log = provable_steps::runs::log(&dir, check);
     fs::create_dir_all(log.parent().unwrap()).unwrap();
     let mut output = String::new();
     for line in text.lines() {
@@ -1123,14 +1120,22 @@ fn fixture_event(state: &Path, run: &str, check: &str, event: &str) {
     let said = serde_json::from_str::<Value>(event).ok().filter(Value::is_object);
     let entry = provable_steps::events::Entry {
         at: provable_steps::timestamp(SystemTime::now()),
-        log_bytes: fs::metadata(crate::events::log(&dir, check))
+        log_bytes: fs::metadata(provable_steps::runs::log(&dir, check))
             .map(|m| m.len())
             .unwrap_or(0),
         by: "command".into(),
         unreadable: said.is_none().then(|| format!("not a JSON object: {event}")),
         event: said,
     };
-    crate::events::record(&dir, check, &entry).unwrap();
+    let path = provable_steps::runs::events(&dir, check);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut line = serde_json::to_vec(&entry).unwrap();
+    line.push(b'\n');
+    std::io::Write::write_all(
+        &mut fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),
+        &line,
+    )
+    .unwrap();
 }
 
 #[cfg(test)]
@@ -1191,7 +1196,7 @@ mod tests {
         let text = "# provable prove c\nplain line\n! {\"kind\": \"state\", \"state\": \"A\"}\n\
                     ! not json\n! [1, 2]\nmore output\n! {\"kind\": \"progress\", \"n\": 3}";
         let state = state_with(run, "c", text, None);
-        let recorded = crate::events::file(&state.path().join("runs").join(run), "c");
+        let recorded = provable_steps::runs::events(&state.path().join("runs").join(run), "c");
         let found = events(&recorded).unwrap();
         assert_eq!(found.iter().map(|e| e.index).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
         assert_eq!(found[0].kind(), Some("state"));
@@ -1485,7 +1490,7 @@ mod which_run {
     fn no_threshold_falls_for_an_earlier_wake_or_below_the_floor() {
         use proptest::prelude::*;
         let seconds = || prop::option::of(0.0f64..100_000.0);
-        crate::properties::holds(
+        crate::holds(
             &(seconds(), seconds(), seconds(), 0u32..40),
             |(longest, quiet, gap, earlier)| {
                 let history = History {
@@ -1523,7 +1528,7 @@ mod which_run {
     #[test]
     fn any_run_record_is_read_without_a_panic() {
         use proptest::prelude::*;
-        crate::properties::holds(
+        crate::holds(
             &(any::<u32>(), prop::collection::vec("[a-z.]{0,6}", 0..4), "[a-z.]{0,8}"),
             |(pid, checks, check)| {
                 let record = RunRecord {
@@ -1579,7 +1584,7 @@ mod which_run {
             "not started"
         );
         fixture_event(state.path(), run, "quiet", r#"{"kind": "step", "phase": "started"}"#);
-        let log = crate::events::log(&state.path().join("runs").join(run), "quiet");
+        let log = provable_steps::runs::log(&state.path().join("runs").join(run), "quiet");
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, "").unwrap();
         let found = sample(&asked(state.path(), "quiet", None)).unwrap();

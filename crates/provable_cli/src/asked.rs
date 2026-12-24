@@ -159,7 +159,7 @@ pub enum Request {
     Shell(ShellAsked),
     Deploy(DeployRequest),
     /// Read a check's step, while it runs or after, aimed by a selector.
-    Sample(crate::sample::Asked),
+    Sample(provable_observation::sample::Asked),
     /// The same, or its report, of a run on another machine, by that machine's provable.
     SampleThere {
         machine: String,
@@ -1019,7 +1019,7 @@ fn sample(mut given: Given) -> Result<Request, String> {
     // What of the run is said; its report is of the whole.
     let selector = match report {
         true => None,
-        false => Some(crate::sample::Selector {
+        false => Some(provable_observation::sample::Selector {
             kind: given.text("--kind")?,
             after: given.number("--after")?.unwrap_or(0),
             lines: given.number("--lines")?.unwrap_or(20),
@@ -1057,7 +1057,7 @@ fn sample(mut given: Given) -> Result<Request, String> {
     };
     Ok(match selector {
         None => Request::SampleReport { state, check, run },
-        Some(selector) => Request::Sample(crate::sample::Asked {
+        Some(selector) => Request::Sample(provable_observation::sample::Asked {
             state,
             check,
             run,

@@ -116,10 +116,10 @@ fn main() -> ExitCode {
     // The kind of run this is, for a run's own record of itself, where the first word typed
     // does not say it.
     match &request {
-        Request::Due(..) => provable_cli::sample::made_by("due"),
-        Request::Recheck(..) => provable_cli::sample::made_by("recheck"),
-        Request::Build(..) => provable_cli::sample::made_by("build"),
-        Request::Judge(..) | Request::Taking(..) => provable_cli::sample::made_by("judge"),
+        Request::Due(..) => provable_observation::sample::made_by("due"),
+        Request::Recheck(..) => provable_observation::sample::made_by("recheck"),
+        Request::Build(..) => provable_observation::sample::made_by("build"),
+        Request::Judge(..) | Request::Taking(..) => provable_observation::sample::made_by("judge"),
         _ => {}
     }
     let done = ExitCode::SUCCESS;
@@ -133,10 +133,10 @@ fn main() -> ExitCode {
             done
         }
         Request::SampleReport { state, check, run } => {
-            show::say_sample(provable_cli::sample::report(&state, &check, run.as_deref()))
+            show::say_sample(provable_observation::sample::report(&state, &check, run.as_deref()))
         }
         Request::SampleThere { machine, words } => show::sample_there(&machine, &words),
-        Request::Sample(asked) => show::say_sample(provable_cli::sample::sample(&asked)),
+        Request::Sample(asked) => show::say_sample(provable_observation::sample::sample(&asked)),
         Request::HintSend(to) => machine::hint_send(&to),
         Request::HintDrain => machine::hint_drain(),
         Request::ServiceReturn { name, holding } => machine::service_return(&name, holding),

@@ -511,7 +511,8 @@ fn check_ahead(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Repor
 }
 
 fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report, String> {
-    let (state, run) = crate::sample::begin_as(&options.state, &crate::sample::made(), manner.attempt)?;
+    let (state, run) =
+        provable_observation::sample::begin_as(&options.state, &provable_observation::sample::made(), manner.attempt)?;
     // The store, held shared from before the flake is evaluated (which writes derivations
     // nothing roots) until every output is held: no collection runs meanwhile.
     let store = held_store(
@@ -522,7 +523,7 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     let mut publishing = None;
     let collected = store.as_ref().and_then(|store| store.waited);
     let report = check_begun(nix, options, manner, (&state, &run), collected, &mut publishing);
-    crate::sample::ended(&state, &run, &report);
+    provable_observation::sample::ended(&state, &run, &report);
     // The machine's status says the run ended, and what it found: after the one that said
     // it began, so that is never the last word.
     if let Some(publishing) = publishing {
@@ -813,7 +814,7 @@ fn check_begun(
     let _folder =
         scratch::RunFolder::hold(run).map_err(|error| format!("{}: {error}", scratch::run_folder(run).display()))?;
     let checks = specs.iter().map(|spec| spec.name.clone()).collect();
-    let command = crate::sample::made();
+    let command = provable_observation::sample::made();
     runs::RunRecord::begin(&store, run, SystemTime::now(), &command, checks, taken.subject.as_ref())?;
     let _reads = hold_reads(nix, &options.cache.root, run, &specs, &given);
     // The machine's status says the run is going on: published beside the run, so that

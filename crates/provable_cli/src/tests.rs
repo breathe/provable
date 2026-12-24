@@ -811,7 +811,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     // it: the start before any output, the end after all of it, with the state its record
     // has. The log holds the header and what the command printed, and nothing else.
     let lint_log = fs::read_to_string(first.run_dir.join("logs/lint.log")).unwrap();
-    let events = crate::sample::events(&crate::events::file(&first.run_dir, "lint")).unwrap();
+    let events = provable_observation::sample::events(&crate::events::file(&first.run_dir, "lint")).unwrap();
     let said: Vec<(&str, Option<&str>)> = events
         .iter()
         .map(|e| {
@@ -2533,7 +2533,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         admit answer ask asked attempt authorities brought build change channel check claims collect
         converge crates deploy due evidence gate git given help hint hold holds hook inline_tests inputs
         landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
-        sample schedule shared shell status step subject take tree turn
+        schedule shared shell status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
         .lines()
@@ -2630,6 +2630,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_observation/src/reads.rs",
             include_str!("../../provable_observation/src/reads.rs"),
+        ),
+        (
+            "crates/provable_observation/src/sample.rs",
+            include_str!("../../provable_observation/src/sample.rs"),
         ),
         (
             "crates/provable_observation/src/signal.rs",
@@ -3347,11 +3351,11 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     // An entry's step is read as a check's is: the run says what it is, what Nix printed
     // is the log, and what was done is among the events, in order.
     let sampled = |entry: &str| {
-        crate::sample::sample(&crate::sample::Asked {
+        provable_observation::sample::sample(&provable_observation::sample::Asked {
             state: state.path().into(),
             check: entry.into(),
             run: None,
-            selector: crate::sample::Selector {
+            selector: provable_observation::sample::Selector {
                 kind: None,
                 after: 0,
                 lines: 20,
@@ -21303,7 +21307,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         .max()
         .unwrap();
     let unit_log = fs::read_to_string(newest.join("logs/unit.log")).unwrap();
-    let events: Vec<serde_json::Value> = crate::sample::events(&crate::events::file(&newest, "unit"))
+    let events: Vec<serde_json::Value> = provable_observation::sample::events(&crate::events::file(&newest, "unit"))
         .unwrap()
         .into_iter()
         .map(|event| event.value.unwrap())
@@ -21737,7 +21741,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
 /// that run's, and a report declines to score it, since there was nothing to watch.
 #[test]
 fn a_reused_step_says_so_and_where_its_evidence_is() {
-    use crate::sample::{Asked, Selector, first_line, report, sample};
+    use provable_observation::sample::{Asked, Selector, first_line, report, sample};
     use serde_json::json;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -21754,7 +21758,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
 
     // The reused step's events: that it was reused and from which run, and its end. It has
     // no log, since no command ran to write one.
-    let events = crate::sample::events(&crate::events::file(&again.run_dir, "unit")).unwrap();
+    let events = provable_observation::sample::events(&crate::events::file(&again.run_dir, "unit")).unwrap();
     let kinds: Vec<_> = events
         .iter()
         .map(|event| event.value.as_ref().unwrap()["kind"].as_str().unwrap().to_owned())
@@ -21856,7 +21860,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
 /// command prints is an event.
 #[test]
 fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
-    use crate::sample::{Asked, Selector, sample};
+    use provable_observation::sample::{Asked, Selector, sample};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -21877,7 +21881,7 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
     let ran = check(&nix, &plain_options(state.path())).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
     let log = fs::read_to_string(ran.run_dir.join("logs/unit.log")).unwrap();
-    let events = crate::sample::events(&crate::events::file(&ran.run_dir, "unit")).unwrap();
+    let events = provable_observation::sample::events(&crate::events::file(&ran.run_dir, "unit")).unwrap();
     let told: Vec<(&str, String)> = events
         .iter()
         .map(|event| {
@@ -21913,7 +21917,7 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
 
     // What the run measured of itself for a later wait: how long its command went between
     // one event and the next, since it sent some.
-    let normal = crate::sample::history(state.path(), "unit", "another-run");
+    let normal = provable_observation::sample::history(state.path(), "unit", "another-run");
     assert_eq!(normal.runs, 1);
     assert!(
         normal
@@ -22098,7 +22102,7 @@ fn a_packages_own_workspace_says_what_the_repositorys_does() {
 /// with no recorded run there is nothing to compare with, which is said.
 #[test]
 fn a_steps_silence_is_judged_by_its_recorded_runs() {
-    use crate::sample::{History, Silence, due, thresholds};
+    use provable_observation::sample::{History, Silence, due, thresholds};
     use std::time::Duration;
     let seconds = Duration::from_secs_f64;
     // A step that has run for `elapsed`, printed nothing for `quiet`, and sent no event for
@@ -22136,7 +22140,7 @@ fn a_steps_silence_is_judged_by_its_recorded_runs() {
             .map(|(test, ran)| (test.to_string(), seconds(*ran)))
             .collect()
     };
-    use crate::sample::test_overdue;
+    use provable_observation::sample::test_overdue;
     assert_eq!(
         test_overdue(&normal, 0, &running(&[("app::quick", 9.0), ("app::slow", 27.0)])),
         None
@@ -22229,7 +22233,7 @@ fn a_steps_silence_is_judged_by_its_recorded_runs() {
 /// never finished, in its cause and to whoever reads it after.
 #[test]
 fn a_test_that_hangs_is_named_while_it_runs_and_after() {
-    use crate::sample::{Asked, Selector, first_line, history, sample};
+    use provable_observation::sample::{Asked, Selector, first_line, history, sample};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -22370,7 +22374,7 @@ fn a_test_that_hangs_is_named_while_it_runs_and_after() {
 /// says so.
 #[test]
 fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
-    use crate::sample::{Asked, Selector, history, report, sample};
+    use provable_observation::sample::{Asked, Selector, history, report, sample};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -26042,7 +26046,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
 /// up. A sample of a step that runs says it is so far, and of one that ended that it is all.
 #[test]
 fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
-    use crate::sample::{Asked, Selector, first_line, sample};
+    use provable_observation::sample::{Asked, Selector, first_line, sample};
     use std::time::{Duration, Instant};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

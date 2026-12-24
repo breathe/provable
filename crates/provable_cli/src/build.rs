@@ -89,9 +89,9 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
 pub fn build_for(nix: &dyn Nix, options: &BuildOptions, attempt: Option<&OfAttempt>) -> Result<BuildReport, String> {
     // The run says that it began before it evaluates the flake, as a check's does: what a
     // build takes is counted from what was asked for.
-    let (state, run) = crate::sample::begin_as(&options.state, "build", attempt)?;
+    let (state, run) = provable_observation::sample::begin_as(&options.state, "build", attempt)?;
     let built = build_begun(nix, options, &state, run.clone());
-    crate::sample::ended(&state, &run, &built);
+    provable_observation::sample::ended(&state, &run, &built);
     crate::check::let_old_runs_go(&state);
     built
 }

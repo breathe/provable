@@ -179,3 +179,43 @@ fn received(line: &str, run_dir: &Path, check: &str) -> Entry {
         ..arrived(None, Some(sent.event))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `record` appends to a step's event log is read back whole by
+    /// `provable_steps::events::read`, and a trailing line with no newline is left alone.
+    #[test]
+    fn an_entry_recorded_is_read_back_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Entry {
+            at: "2026-01-02T03:04:05.000Z".into(),
+            log_bytes: 12,
+            by: "command".into(),
+            event: Some(serde_json::json!({ "kind": "phase", "name": "compile" })),
+            unreadable: None,
+        };
+        let second = Entry {
+            at: "2026-01-02T03:04:06.000Z".into(),
+            log_bytes: 40,
+            by: "provable".into(),
+            event: None,
+            unreadable: Some("not JSON".into()),
+        };
+        record(dir.path(), "unit", &first).unwrap();
+        record(dir.path(), "unit", &second).unwrap();
+        let path = file(dir.path(), "unit");
+        assert_eq!(
+            provable_steps::events::read(&path).unwrap(),
+            [first.clone(), second.clone()]
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"at\":\"half")
+            .unwrap();
+        assert_eq!(provable_steps::events::read(&path).unwrap(), [first, second]);
+    }
+}

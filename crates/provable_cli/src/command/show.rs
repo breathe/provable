@@ -94,7 +94,7 @@ fn show_taken(input: &str, folders: &[PathBuf], json: bool) -> ExitCode {
 pub fn say_sample(found: Result<serde_json::Value, String>) -> ExitCode {
     match found {
         Ok(found) => {
-            eprintln!("{}", provable_cli::sample::first_line(&found));
+            eprintln!("{}", provable_observation::sample::first_line(&found));
             say(true, &found, Vec::new);
             ExitCode::SUCCESS
         }
