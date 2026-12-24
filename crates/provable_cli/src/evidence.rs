@@ -534,6 +534,226 @@ pub fn lean_term(chain: &Chain, name: &str) -> String {
     out
 }
 
+/// The first characters of a key: enough to find it by.
+fn start(key: &str) -> String {
+    key.chars().take(12).collect()
+}
+
+/// What `provable show evidence` prints: the chain behind the commit, link by link, then
+/// what does not hold.
+pub fn said(chain: &Chain) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "provable show evidence: {} at {}: {}",
+            chain.target,
+            chain.commit,
+            if complete(chain) { "complete" } else { "not complete" }
+        ),
+        format!(
+            "  {}: {}{}",
+            chain.admission,
+            if chain.admitted { "admitted" } else { "refused" },
+            if chain.require_confined {
+                "; the target takes only passes made under provable's own confinement"
+            } else {
+                ""
+            }
+        ),
+    ];
+    for requirement in &chain.requirements {
+        let stands = match &requirement.pass {
+            None => requirement.said.clone().unwrap_or_default(),
+            Some(pass) => pass_said(pass),
+        };
+        let met = if requirement.met { "met" } else { "not met" };
+        lines.push(format!("  {}: {met}; {stands}", requirement.name));
+        let Some(pass) = &requirement.pass else { continue };
+        lines.extend(pass.observed.as_ref().map(observed_said));
+        lines.extend(pass.marks.iter().flat_map(|marks| &marks.seen).map(mark_said));
+    }
+    lines.extend(passes_said(chain));
+    lines.extend(chain.channel.as_ref().map(|channel| channel_said(chain, channel)));
+    lines.extend(gaps(chain).iter().map(|gap| format!("  does not hold: {gap}")));
+    lines
+}
+
+/// One pass: where it was read, and how it ended when it was run again.
+fn pass_said(pass: &PassLink) -> String {
+    let again = match (pass.runs, pass.failed) {
+        (0, _) => "never run again".to_owned(),
+        (1, 0) => "ran again once and passed".to_owned(),
+        (runs, 0) => format!("ran again {runs} times and passed each"),
+        (runs, failed) => {
+            let newest = if pass.newest_failed {
+                "the newest among them"
+            } else {
+                "the newest passed"
+            };
+            format!("ran again {runs} times, {failed} failed, {newest}")
+        }
+    };
+    // Of those, the runs another machine saw, shared signed; and what could not be read of
+    // what other machines shared.
+    let again = match (pass.elsewhere, &pass.unseen) {
+        (0, None) => again,
+        (elsewhere, None) => format!("{again} ({elsewhere} of them on another machine, shared signed)"),
+        (_, Some(why)) => format!("{again}; what other machines saw of it could not be read: {why}"),
+    };
+    let named = start(&pass.named);
+    match (&pass.held, &pass.signed_by) {
+        (Some(_), signer) => format!(
+            "pass {named} (run {}) {}, {}; {again}",
+            pass.run.as_deref().unwrap_or_default(),
+            match (&pass.read_from, signer) {
+                (Some(from), Some(signer)) => format!(
+                    "made on another machine, read from {from} and its signature by {} checked here",
+                    crate::shared::short(signer)
+                ),
+                _ => "read here".to_owned(),
+            },
+            match pass.confined.as_deref() {
+                Some("provable") => "made under provable's confinement",
+                Some("inherited") => "made inside a sandbox around provable",
+                Some(_) => "made where nothing confined it",
+                None => "a host check's",
+            }
+        ),
+        (None, Some(signer)) => format!(
+            "pass {named} not read here: made on another machine, taken signed by {} (--shared reads it and checks that)",
+            crate::shared::short(signer)
+        ),
+        (None, None) => format!("pass {named} is not among this machine's records"),
+    }
+}
+
+/// What an observer saw of a pass's command, the newest time it was run again watched: the
+/// files outside the step's own folders, the store and the system's, by folder.
+fn observed_said(observed: &provable_steps::output::Observed) -> String {
+    let mut folders: Vec<(&String, &usize)> = observed.outside.iter().collect();
+    folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let shown: Vec<String> = folders
+        .iter()
+        .take(6)
+        .map(|(folder, opens)| format!("{folder} {opens}"))
+        .collect();
+    let outside = match shown.is_empty() {
+        true => String::new(),
+        false => format!(
+            " ({}{})",
+            shown.join(", "),
+            if folders.len() > shown.len() { ", …" } else { "" }
+        ),
+    };
+    let system = observed.system.as_ref().map_or_else(String::new, |system| {
+        let build = system.build.as_ref().map(|build| format!(" (build {build})"));
+        format!(", {} of the system's{}", system.opens, build.unwrap_or_default())
+    });
+    let short: Vec<String> = [
+        (observed.unresolved > 0).then(|| format!("{} of its opens could not be placed", observed.unresolved)),
+        observed.lost.then(|| "events were lost".to_owned()),
+        observed.behind.then(|| "the observer was behind".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        "      observed by {} {}: {} processes made {} opens, {} of files that are the machine's own{outside}{system}{}",
+        observed.observer,
+        observed.version,
+        observed.processes,
+        observed.opens,
+        observed.outside.values().sum::<usize>(),
+        match short.is_empty() {
+            true => String::new(),
+            false => format!("; {}", short.join(", ")),
+        }
+    )
+}
+
+/// Marked data in what a step left: which marker, where in the output it was, and where this
+/// machine wrote down that it was planted.
+fn mark_said(seen: &crate::marks::Seen) -> String {
+    let planted = crate::marks::default_root()
+        .and_then(|root| crate::marks::planted(&root, &seen.marker))
+        .map_or_else(
+            || "planted by nothing this machine wrote down".to_owned(),
+            |planted| format!("planted: {planted}"),
+        );
+    format!(
+        "    marked data: marker {} was in its {}, line {} ({planted})",
+        start(&seen.marker),
+        seen.within,
+        seen.line
+    )
+}
+
+/// Of all the passes: how much was looked through for marked data, so that none seen says
+/// something, and how many have a run that an observer watched.
+fn passes_said(chain: &Chain) -> Vec<String> {
+    let passes: Vec<&PassLink> = chain.requirements.iter().filter_map(|one| one.pass.as_ref()).collect();
+    if passes.is_empty() {
+        return vec![];
+    }
+    let scanned: Vec<_> = passes.iter().filter_map(|pass| pass.marks.as_ref()).collect();
+    let bytes: u64 = scanned.iter().map(|marks| marks.bytes).sum();
+    let watched = passes.iter().filter(|pass| pass.observed.is_some()).count();
+    vec![
+        format!(
+            "  marked data: {} in what the {} steps scanned left ({bytes} bytes of logs, events and outputs){}",
+            match scanned.iter().map(|marks| marks.seen.len()).sum::<usize>() {
+                0 => "none".to_owned(),
+                seen => format!("{seen} seen"),
+            },
+            scanned.len(),
+            match passes.len() - scanned.len() {
+                0 => String::new(),
+                unscanned =>
+                    format!("; {unscanned} passes say nothing of it (not read here, or made before steps were scanned)"),
+            }
+        ),
+        format!(
+            "  observed: {watched} of the {} passes have a run of them again that an observer watched{}",
+            passes.len(),
+            if watched == 0 {
+                " (prove --recheck --observe)"
+            } else {
+                ""
+            }
+        ),
+    ]
+}
+
+/// Whether the channel named the commit, and who signed that.
+fn channel_said(chain: &Chain, channel: &ChannelLink) -> String {
+    let reference = channel::reference(&chain.target);
+    let Some(at) = &channel.at else {
+        return format!("  {reference}: never published in this repository");
+    };
+    if channel.names != chain.commit {
+        return format!(
+            "  {reference}: at {at} it names {}, and no move of it named this commit",
+            channel.names
+        );
+    }
+    let signed = match channel.signed {
+        false => "not signed by a key the target pins".to_owned(),
+        true => {
+            // The end of each key: every key of one algorithm begins the same.
+            let ends: Vec<String> = channel
+                .signed_by
+                .iter()
+                .filter_map(|key| key.split_once(' '))
+                .map(|(algorithm, key)| {
+                    let end: String = key.chars().skip(key.chars().count().saturating_sub(12)).collect();
+                    format!("{algorithm} …{end}")
+                })
+                .collect();
+            format!("signed as the target pins it, by {}", ends.join(" and "))
+        }
+    };
+    format!("  {reference}: named this commit at {at}, {signed}")
+}
+
 /// What `provable show evidence --json` writes: the chain as it was read, whether it is
 /// complete, and each gap, for a program to read as the lines are for a person.
 pub fn json(chain: &Chain) -> serde_json::Value {

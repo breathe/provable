@@ -2,8 +2,9 @@
 
 use crate::{Done, or_user, zero_if};
 use provable_cli::asked::DeployRequest;
+use provable_cli::channel::VerifiedRef;
 use provable_cli::deploy::{self, Ran, RunOptions as DeployRunOptions};
-use provable_cli::{eprintln, print, println};
+use provable_cli::{eprintln, offered, print, println};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -38,16 +39,32 @@ pub fn run_when_due(root: &std::path::Path, name: &str, options: &DeployRunOptio
     deploy::run(root, name, options)
 }
 
+/// Say `text` of the deployment `name` with the time, in its log as well: see [`said`].
+fn said_now(name: &str, text: &str) {
+    said(&format!("{} provable deploy {name}: {text}\n", now()));
+}
+
+fn now() -> String {
+    provable_steps::timestamp(std::time::SystemTime::now())
+}
+
+/// How a command ended and where that is recorded, as a line about it ends.
+fn ended_as(exit: Option<i32>, record: Option<String>) -> String {
+    let code = exit.map_or("a signal".into(), |code| code.to_string());
+    let record = record.map(|record| format!("; record {record}")).unwrap_or_default();
+    format!("(exit {code}){record}")
+}
+
 /// Call the deployment's verify command, say what it answered, and return whether the deployed
 /// path is verified. `asked`: say also why nothing was verified. The agent's output is its log:
 /// there only what changed.
-pub fn verify_and_say(root: &Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
-    match deploy::verify(root, name, agent)? {
+fn verify_and_say(root: &Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
+    let (outcome, exit, record, output, published) = match deploy::verify(root, name, agent)? {
         deploy::Verified::Nothing(why) => {
             if asked && !agent {
                 println!("provable deploy {name}: not verified: {why}");
             }
-            Ok(false)
+            return Ok(false);
         }
         deploy::Verified::Attempted {
             outcome,
@@ -55,179 +72,39 @@ pub fn verify_and_say(root: &Path, name: &str, agent: bool, asked: bool) -> Resu
             record,
             output,
             published,
-        } => {
-            use provable_cli::channel::VerifiedRef;
-            let now = || provable_steps::timestamp(std::time::SystemTime::now());
-            match &published {
-                Some(Ok(VerifiedRef::Moved { reference, at, pushed })) => {
-                    let pushed = pushed.as_ref().map(|r| format!(", pushed to {r}")).unwrap_or_default();
-                    said(&format!(
-                        "{} provable deploy {name}: verified: {reference} now names it ({at}), signed{pushed}\n",
-                        now()
-                    ));
-                }
-                Some(Ok(VerifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => said(&format!(
-                    "{} provable deploy {name}: verified: {reference} stays at {names}, which this commit is not after\n",
-                    now()
-                )),
-                Some(Err(why)) => said(&format!(
-                    "{} provable deploy {name}: verified, but not published: {why}\n",
-                    now()
-                )),
-                _ => {}
-            }
-            if !agent || record.is_some() {
-                said(&output);
-                let code = exit.map_or("a signal".into(), |e| e.to_string());
-                let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
-                said(&format!(
-                    "{} provable deploy {name}: verify: {outcome:?} (exit {code}){record}\n",
-                    provable_steps::timestamp(std::time::SystemTime::now())
-                ));
-            }
-            Ok(outcome == deploy::Proof::Verified)
+        } => (outcome, exit, record, output, published),
+    };
+    let tells = !agent || record.is_some();
+    match &published {
+        Some(Ok(VerifiedRef::Moved { reference, at, pushed })) => {
+            let pushed = pushed.as_ref().map(|r| format!(", pushed to {r}")).unwrap_or_default();
+            said_now(
+                name,
+                &format!("verified: {reference} now names it ({at}), signed{pushed}"),
+            );
         }
+        Some(Ok(VerifiedRef::NotAfter { reference, names })) if tells => said_now(
+            name,
+            &format!("verified: {reference} stays at {names}, which this commit is not after"),
+        ),
+        Some(Err(why)) => said_now(name, &format!("verified, but not published: {why}")),
+        _ => {}
     }
+    if tells {
+        said(&output);
+        said_now(name, &format!("verify: {outcome:?} {}", ended_as(exit, record)));
+    }
+    Ok(outcome == deploy::Proof::Verified)
 }
 
 pub fn deploy(request: DeployRequest) -> Done {
-    let root = deploy::default_root().ok_or("HOME is not set")?;
-    let now = || provable_steps::timestamp(std::time::SystemTime::now());
-    // What a channel offers is read first, and is then wanted as if it had been told.
-    let request = match request {
-        DeployRequest::WantOffered(mut wanted, from, store) => {
-            let read = deploy::folder_of(&root, &wanted.name).and_then(|dir| provable_cli::offered::read(&dir, &from));
-            let said = match &read {
-                Ok(_) => None,
-                Err(why) => Some(why.as_str()),
-            };
-            deploy::refused(&root, &wanted.name, said)?;
-            match read {
-                Err(why) => {
-                    eprintln!("{} provable deploy {}: {why}", now(), wanted.name);
-                    return Ok(ExitCode::from(1));
-                }
-                Ok(None) => {
-                    println!(
-                        "{} provable deploy {}: no {} in {} yet",
-                        now(),
-                        wanted.name,
-                        provable_cli::channel::reference(&from.target),
-                        from.url
-                    );
-                    return Ok(ExitCode::SUCCESS);
-                }
-                Ok(Some(offered)) => {
-                    wanted.commit = offered.commit;
-                    wanted.path = offered.path;
-                    wanted.nar_hash = offered.nar_hash;
-                    wanted.from = store.or(offered.binary_cache);
-                    DeployRequest::Want(wanted)
-                }
-            }
-        }
-        // An undo says what is wanted instead, which is then put in place as any other.
-        DeployRequest::Undo(name, by) => {
-            let undone = deploy::undo(&root, &name, &or_user(by))?;
-            println!(
-                "{} provable deploy {name}: undone: back to {} ({}), the last that verified, until something other than {} is wanted",
-                now(),
-                undone.path,
-                undone.commit,
-                undone.instead_of
-            );
-            let by_hand = deploy::RunOptions {
-                agent: false,
-                force: false,
-            };
-            DeployRequest::Run(name, by_hand)
-        }
-        told => told,
-    };
+    let root = &deploy::default_root().ok_or("HOME is not set")?;
     match request {
-        DeployRequest::WantOffered(..) | DeployRequest::Undo(..) => unreachable!("turned into another above"),
-        DeployRequest::Want(wanted) => {
-            if deploy::want(&root, &wanted)? {
-                println!(
-                    "{} provable deploy {}: wants {} ({}); pending",
-                    now(),
-                    wanted.name,
-                    wanted.path,
-                    wanted.commit
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        DeployRequest::Run(name, options) => match run_when_due(&root, &name, &options)? {
-            Ran::NothingWanted => {
-                if !options.agent {
-                    println!("provable deploy {name}: nothing wanted yet");
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-            Ran::AlreadyDeployed => {
-                if !options.agent {
-                    println!("provable deploy {name}: already deployed");
-                }
-                // Deployed is `run`'s answer; what the verify command says is told and recorded.
-                verify_and_say(&root, &name, options.agent, false)?;
-                Ok(ExitCode::SUCCESS)
-            }
-            Ran::Held(held, not) => {
-                if !options.agent {
-                    println!("provable deploy {name}: {}", deploy::said_held(&name, &held, &not));
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-            Ran::Attempted {
-                outcome,
-                exit,
-                record,
-                output,
-                held,
-                authorized,
-            } => {
-                // The agent's output is its log: there only what changed, never every retry.
-                if !options.agent || record.is_some() {
-                    said(&output);
-                    let code = exit.map_or("a signal".into(), |e| e.to_string());
-                    let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
-                    let by = authorized
-                        .map(|by| match by.confirmed_by {
-                            Some(who) => format!(
-                                "; acting on the blessing {} by {}, confirmed by {who}",
-                                by.token, by.key
-                            ),
-                            None => format!("; acting on the approval {} by {}", by.token, by.key),
-                        })
-                        .unwrap_or_default();
-                    said(&format!(
-                        "{} provable deploy {name}: {outcome:?} (exit {code}){record}{by}\n",
-                        now()
-                    ));
-                    if let Some(hold) = held {
-                        said(&format!(
-                            "{} provable deploy {name}: held, waiting for approval of {}: {}{}. To approve: provable deploy approve {name} --id {}\n",
-                            now(),
-                            hold.id,
-                            hold.summary,
-                            match (&hold.scope, hold.within_scope) {
-                                (Some(scope), true) => format!(" (within the scope {scope})"),
-                                (Some(scope), false) => format!(" (outside the scope {scope})"),
-                                (None, _) => String::new(),
-                            },
-                            hold.id
-                        ));
-                    }
-                }
-                let deployed = outcome == deploy::Outcome::Deployed;
-                if deployed {
-                    verify_and_say(&root, &name, options.agent, false)?;
-                }
-                Ok(zero_if(deployed || options.agent))
-            }
-        },
-        DeployRequest::Verify(name, agent) => Ok(zero_if(verify_and_say(&root, &name, agent, true)? || agent)),
+        DeployRequest::Want(wanted) => want(root, &wanted),
+        DeployRequest::WantOffered(wanted, from, store) => want_offered(root, wanted, &from, store),
+        DeployRequest::Run(name, options) => run(root, &name, &options),
+        DeployRequest::Undo(name, by) => undo(root, &name, &or_user(by)),
+        DeployRequest::Verify(name, agent) => Ok(zero_if(verify_and_say(root, &name, agent, true)? || agent)),
         DeployRequest::Authorize {
             name,
             blessing,
@@ -241,25 +118,23 @@ pub fn deploy(request: DeployRequest) -> Done {
                 routes: routes.as_deref(),
             };
             let made = if blessing {
-                deploy::bless(&root, &name, &covers, seconds, &signing).map(|(file, until)| {
-                    format!(
-                        "blessed whatever its command says is within the scope {covers}, once confirmed, until {until}; approvals/{file}"
-                    )
-                })
+                let (file, until) = deploy::bless(root, &name, &covers, seconds, &signing)?;
+                format!(
+                    "blessed whatever its command says is within the scope {covers}, once confirmed, until {until}; approvals/{file}"
+                )
             } else {
-                deploy::approve(&root, &name, &covers, seconds, &signing).map(|(file, until, held)| {
-                    format!(
-                        "approved {covers} ({}) until {until}; approvals/{file}",
-                        held.hold.summary
-                    )
-                })
+                let (file, until, held) = deploy::approve(root, &name, &covers, seconds, &signing)?;
+                format!(
+                    "approved {covers} ({}) until {until}; approvals/{file}",
+                    held.hold.summary
+                )
             };
-            println!("{} provable deploy {name}: {}", now(), made?);
+            println!("{} provable deploy {name}: {made}", now());
             Ok(ExitCode::SUCCESS)
         }
         DeployRequest::Confirm { name, id, by } => {
             let by = or_user(by);
-            let (file, held) = deploy::confirm(&root, &name, &id, &by)?;
+            let (file, held) = deploy::confirm(root, &name, &id, &by)?;
             println!(
                 "{} provable deploy {name}: {by} confirmed {id} ({}); confirmations/{file}",
                 now(),
@@ -268,7 +143,7 @@ pub fn deploy(request: DeployRequest) -> Done {
             Ok(ExitCode::SUCCESS)
         }
         DeployRequest::Revoke(name, by) => {
-            let live = deploy::revoke(&root, &name, &or_user(by))?;
+            let live = deploy::revoke(root, &name, &or_user(by))?;
             println!(
                 "{} provable deploy {name}: revoked: {live} approval(s) or blessing(s) were in force, and none is now",
                 now()
@@ -276,34 +151,158 @@ pub fn deploy(request: DeployRequest) -> Done {
             Ok(ExitCode::SUCCESS)
         }
         DeployRequest::Status(name) => {
-            let status = deploy::status(&root, &name)?;
+            let status = deploy::status(root, &name)?;
             println!("{}", serde_json::to_string(&status).unwrap_or_default());
             Ok(zero_if(status.done))
         }
-        DeployRequest::Wait(name, options) => {
-            let status = match deploy::wait(&root, &name, &options)? {
-                Ok(status) => status,
-                Err(why) => {
-                    eprintln!("provable deploy {name}: {why}");
-                    return Ok(ExitCode::from(1));
-                }
-            };
-            // The wanted commit is the one waited for; the path may have been put into place
-            // for an earlier commit that offered the same path.
-            match (&status.wanted, &status.deployed) {
-                (Some(w), Some(d)) if w.commit == d.commit => {
-                    println!("provable deploy {name}: deployed {}: wanted by {}", d.path, w.commit);
-                }
-                (Some(w), Some(d)) => println!(
-                    "provable deploy {name}: deployed {}: wanted by {}, put into place for {}, which offered the same path",
-                    d.path, w.commit, d.commit
-                ),
-                _ => unreachable!("done means wanted and deployed"),
-            }
-            if let Some(q) = status.verification.filter(|_| status.verified) {
-                println!("provable deploy {name}: verified; see verifications/{}", q.record);
-            }
+        DeployRequest::Wait(name, options) => wait(root, &name, &options),
+    }
+}
+
+fn want(root: &Path, wanted: &deploy::Deployment) -> Done {
+    if deploy::want(root, wanted)? {
+        println!(
+            "{} provable deploy {}: wants {} ({}); pending",
+            now(),
+            wanted.name,
+            wanted.path,
+            wanted.commit
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Read what a channel offers, and want that as if it had been told.
+fn want_offered(root: &Path, mut wanted: deploy::Deployment, from: &offered::From, store: Option<String>) -> Done {
+    let read = deploy::folder_of(root, &wanted.name).and_then(|dir| offered::read(&dir, from));
+    deploy::refused(root, &wanted.name, read.as_ref().err().map(String::as_str))?;
+    match read {
+        Err(why) => {
+            eprintln!("{} provable deploy {}: {why}", now(), wanted.name);
+            Ok(ExitCode::from(1))
+        }
+        Ok(None) => {
+            println!(
+                "{} provable deploy {}: no {} in {} yet",
+                now(),
+                wanted.name,
+                provable_cli::channel::reference(&from.target),
+                from.url
+            );
             Ok(ExitCode::SUCCESS)
         }
+        Ok(Some(offered)) => {
+            wanted.commit = offered.commit;
+            wanted.path = offered.path;
+            wanted.nar_hash = offered.nar_hash;
+            wanted.from = store.or(offered.binary_cache);
+            want(root, &wanted)
+        }
     }
+}
+
+/// Want the last path that verified instead, and put that in place as any other.
+fn undo(root: &Path, name: &str, by: &str) -> Done {
+    let undone = deploy::undo(root, name, by)?;
+    println!(
+        "{} provable deploy {name}: undone: back to {} ({}), the last that verified, until something other than {} is wanted",
+        now(),
+        undone.path,
+        undone.commit,
+        undone.instead_of
+    );
+    let by_hand = DeployRunOptions {
+        agent: false,
+        force: false,
+    };
+    run(root, name, &by_hand)
+}
+
+fn run(root: &Path, name: &str, options: &DeployRunOptions) -> Done {
+    // The agent's output is its log: there only what changed, never every retry.
+    let by_hand = |what: &str| {
+        if !options.agent {
+            println!("provable deploy {name}: {what}");
+        }
+    };
+    match run_when_due(root, name, options)? {
+        Ran::NothingWanted => by_hand("nothing wanted yet"),
+        Ran::AlreadyDeployed => {
+            by_hand("already deployed");
+            // Deployed is `run`'s answer; what the verify command says is told and recorded.
+            verify_and_say(root, name, options.agent, false)?;
+        }
+        Ran::Held(held, not) => by_hand(&deploy::said_held(name, &held, &not)),
+        Ran::Attempted {
+            outcome,
+            exit,
+            record,
+            output,
+            held,
+            authorized,
+        } => {
+            if !options.agent || record.is_some() {
+                let by = authorized.map(|by| match by.confirmed_by {
+                    Some(who) => format!(
+                        "; acting on the blessing {} by {}, confirmed by {who}",
+                        by.token, by.key
+                    ),
+                    None => format!("; acting on the approval {} by {}", by.token, by.key),
+                });
+                said(&output);
+                let ended = ended_as(exit, record);
+                said_now(name, &format!("{outcome:?} {ended}{}", by.unwrap_or_default()));
+                if let Some(hold) = held {
+                    let scope = match (&hold.scope, hold.within_scope) {
+                        (Some(scope), true) => format!(" (within the scope {scope})"),
+                        (Some(scope), false) => format!(" (outside the scope {scope})"),
+                        (None, _) => String::new(),
+                    };
+                    let (id, summary) = (&hold.id, &hold.summary);
+                    said_now(
+                        name,
+                        &format!(
+                            "held, waiting for approval of {id}: {summary}{scope}. To approve: provable deploy approve {name} --id {id}"
+                        ),
+                    );
+                }
+            }
+            let deployed = outcome == deploy::Outcome::Deployed;
+            if deployed {
+                verify_and_say(root, name, options.agent, false)?;
+            }
+            return Ok(zero_if(deployed || options.agent));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn wait(root: &Path, name: &str, options: &deploy::WaitOptions) -> Done {
+    let status = match deploy::wait(root, name, options)? {
+        Ok(status) => status,
+        Err(why) => {
+            eprintln!("provable deploy {name}: {why}");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    // The wanted commit is the one waited for; the path may have been put into place for an
+    // earlier commit that offered the same path.
+    let (Some(wanted), Some(deployed)) = (&status.wanted, &status.deployed) else {
+        unreachable!("done means wanted and deployed");
+    };
+    let earlier = match wanted.commit == deployed.commit {
+        true => String::new(),
+        false => format!(", put into place for {}, which offered the same path", deployed.commit),
+    };
+    println!(
+        "provable deploy {name}: deployed {}: wanted by {}{earlier}",
+        deployed.path, wanted.commit
+    );
+    if let Some(verification) = status.verification.filter(|_| status.verified) {
+        println!(
+            "provable deploy {name}: verified; see verifications/{}",
+            verification.record
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }

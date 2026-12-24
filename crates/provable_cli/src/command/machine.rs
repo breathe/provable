@@ -3,6 +3,7 @@
 use crate::{Done, NOT_NOW, zero_if};
 use provable_cli::asked::{ServiceAsked, ServiceRequest};
 use provable_cli::{eprintln, println};
+use provable_effect::service::{Agent, Did, Hands, Launchctl, Restarted, remove, restart, restarting, stop};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -47,8 +48,60 @@ pub fn service_return(name: &str, holding: bool) -> ExitCode {
     }
 }
 
+/// What a service's change is made with here.
+fn with_hands<T>(change: impl FnOnce(&Hands) -> T) -> T {
+    // The command to run while an agent is stopped: its own output is its own.
+    let run = |command: &[String]| -> Result<(), String> {
+        let status = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .status()
+            .map_err(|error| format!("{} could not be started: {error}", command[0]))?;
+        match status.success() {
+            true => Ok(()),
+            false => Err(format!("{} ended with {status}", command[0])),
+        }
+    };
+    let end = |process: u32| {
+        if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
+        }
+    };
+    change(&Hands {
+        pause: &std::thread::sleep,
+        run: &run,
+        running: &provable_effect::service::running_as,
+        end: &end,
+    })
+}
+
+/// What a restart did, said.
+fn said_restarted(did: &Restarted) -> String {
+    let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
+    let how = match did.did {
+        Did::Left => return "left as it is: loaded, unchanged and not running".into(),
+        Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
+        Did::Replaced => "installed and loaded",
+        Did::Restarted => "restarted in place",
+        _ => "found unloaded, loaded",
+    };
+    let outside = match did.outside.as_slice() {
+        [] => String::new(),
+        outside => format!(", after ending process {outside:?}, which ran it outside its agent"),
+    };
+    let took: Vec<String> = did
+        .took
+        .iter()
+        .map(|(stage, long)| format!("{} {:.1}s", stage.said(), long.as_secs_f64()))
+        .collect();
+    format!(
+        "{how}{outside}; it ran as {}, and now runs as {} ({})",
+        process(did.before),
+        process(did.now),
+        took.join(", ")
+    )
+}
+
 pub fn service(asked: ServiceAsked) -> Done {
-    use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart, restarting};
     // A person's agents are loaded into their own session, and kept where launchd
     // looks for them.
     let own = |domain: Option<String>| domain.unwrap_or_else(|| format!("gui/{}", rustix::process::getuid().as_raw()));
@@ -58,31 +111,6 @@ pub fn service(asked: ServiceAsked) -> Done {
                 .join("Library/LaunchAgents")
                 .join(format!("{label}.plist"))
         })
-    };
-    let pause = |long: std::time::Duration| std::thread::sleep(long);
-    // The command to run while an agent is stopped: its own output is its own.
-    let run = |command: &[String]| -> Result<(), String> {
-        let status = std::process::Command::new(&command[0])
-            .args(&command[1..])
-            .status()
-            .map_err(|error| format!("{} could not be started: {error}", command[0]))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("{} ended with {status}", command[0]))
-        }
-    };
-    let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
-    let end = |process: u32| {
-        if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
-        }
-    };
-    let hands = Hands {
-        pause: &pause,
-        run: &run,
-        running: &provable_effect::service::running_as,
-        end: &end,
     };
     // One restart of a label at a time, unless whoever calls already holds its turn
     // (a check that borrowed the service, which stops and starts it through here).
@@ -108,7 +136,7 @@ pub fn service(asked: ServiceAsked) -> Done {
             let agent = Agent {
                 installed: kept(installed, &label),
                 domain: own(domain),
-                label: label.clone(),
+                label,
                 plist,
                 running,
                 if_running,
@@ -116,72 +144,40 @@ pub fn service(asked: ServiceAsked) -> Done {
                 program,
                 within,
             };
-            let change = || restart(&Launchctl, &agent, &hands);
+            let change = || with_hands(|hands| restart(&Launchctl, &agent, hands));
             let done = match holding {
                 true => change(),
-                false => restarting(&label, "provable machine service", change)?,
+                false => restarting(&name, "provable machine service", change)?,
             };
-            done.map(|did| {
-                let took: Vec<String> = did
-                    .took
-                    .iter()
-                    .map(|(stage, long)| format!("{} {:.1}s", stage.said(), long.as_secs_f64()))
-                    .collect();
-                match did.did {
-                    Did::Left => format!("{label}: left as it is: loaded, unchanged and not running"),
-                    done => format!(
-                        "{label}: {}{}; it ran as {}, and now runs as {} ({})",
-                        match done {
-                            Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
-                            Did::Replaced => "installed and loaded",
-                            Did::Restarted => "restarted in place",
-                            _ => "found unloaded, loaded",
-                        },
-                        match did.outside.as_slice() {
-                            [] => String::new(),
-                            outside => format!(", after ending process {outside:?}, which ran it outside its agent"),
-                        },
-                        process(did.before),
-                        process(did.now),
-                        took.join(", ")
-                    ),
-                }
-            })
+            done.map(|did| said_restarted(&did))
         }
         ServiceRequest::Stop {
-            label,
             domain,
             program,
             within,
-        } => provable_effect::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands).map(
+            ..
+        } => with_hands(|hands| stop(&Launchctl, &own(domain), &name, program.as_deref(), within, hands)).map(
             |outside| match outside.as_slice() {
-                [] => format!("{label}: stopped"),
-                outside => {
-                    format!("{label}: stopped, and process {outside:?}, which ran it outside its agent, ended")
-                }
+                [] => "stopped".into(),
+                outside => format!("stopped, and process {outside:?}, which ran it outside its agent, ended"),
             },
         ),
         ServiceRequest::Remove {
-            label,
             installed,
             domain,
             within,
-        } => remove(
-            &Launchctl,
-            &own(domain),
-            &label,
-            &kept(installed, &label),
-            within,
-            &pause,
-        )
-        .map(|there| match there {
-            true => format!("{label}: unloaded, and its property list removed"),
-            false => format!("{label}: nothing to take away: launchd did not have it, and no property list was there"),
-        }),
+            ..
+        } => {
+            let installed = kept(installed, &name);
+            remove(&Launchctl, &own(domain), &name, &installed, within, &std::thread::sleep).map(|there| match there {
+                true => "unloaded, and its property list removed".into(),
+                false => "nothing to take away: launchd did not have it, and no property list was there".into(),
+            })
+        }
     };
     match outcome {
         Ok(said) => {
-            println!("provable machine service: {said}");
+            println!("provable machine service: {name}: {said}");
             Ok(ExitCode::SUCCESS)
         }
         Err(failed) => {

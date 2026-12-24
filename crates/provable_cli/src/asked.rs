@@ -107,56 +107,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable --help [all|COMMAND]";
 
 pub enum Request {
-    /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
-    Authority {
-        make_key: bool,
-        /// For `make-key`: the kind of key, when not the hardware's first kind.
-        algorithm: Option<String>,
-        /// For `make-key`: a key that signs only once its holder is present, each time.
-        presence: bool,
-        helper: Option<PathBuf>,
-        out: PathBuf,
-    },
-    /// Make the declared keys this machine holds, and put their public keys in the lock.
-    AuthoritySync {
-        flake: PathBuf,
-        routes: Option<String>,
-        machine: String,
-        /// Make the keys and leave the lock as it is.
-        keys_only: bool,
-    },
-    /// Endorse a key in the lock with one it trusts.
-    AuthorityEndorse {
-        flake: PathBuf,
-        routes: Option<String>,
-        name: String,
-        by: String,
-    },
-    /// Print a hardware key's public half as a JSON Web Key, for a vault's provider.
-    AuthorityJwk {
-        name: String,
-        routes: Option<String>,
-    },
-    /// Report what this machine can act as beside what the flake asks for; change nothing.
-    AuthorityAudit {
-        routes: Option<String>,
-        flake: PathBuf,
-        state: Option<PathBuf>,
-        /// Fail when a replaceable mechanism is still in use.
-        check: bool,
-    },
-    /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
-    AuthorityWith {
-        name: String,
-        routes: Option<String>,
-        command: Vec<String>,
-    },
-    /// Sign what Git asks to have signed, as an authority whose key the hardware holds.
-    AuthorityGit {
-        name: String,
-        routes: Option<String>,
-        asked: Vec<String>,
-    },
+    /// What this machine acts with: its keys and its secrets.
+    Authority(AuthorityAsked),
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
     /// And who watches the run, when it is to be watched.
@@ -176,27 +128,13 @@ pub enum Request {
         cache: PathBuf,
         binary_cache: Option<CollectedCache>,
     },
-    /// Where one change stands: `show change`.
-    Change(ChangeAsked),
+    /// What was recorded, read and printed.
+    Show(ShowAsked),
     Converge {
         cache: Option<PathBuf>,
         machines: Vec<String>,
         hints: Vec<String>,
         wait: u64,
-        json: bool,
-    },
-    /// Where the time of the checks recorded in a state folder goes, or what each run of
-    /// one of them cost.
-    Costs {
-        check: Option<String>,
-        state: PathBuf,
-        runs: usize,
-        json: bool,
-    },
-    /// How right each check's key has been, from what a state folder recorded.
-    Keys {
-        state: PathBuf,
-        runs: usize,
         json: bool,
     },
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
@@ -208,51 +146,17 @@ pub enum Request {
     Judge(GateOptions, Option<String>),
     /// Ask other machines for checks of a commit, or withdraw what was asked.
     Ask(GateOptions, Vec<String>, bool),
-    /// Where each check a target requires of a commit stands: `show due`.
-    Outstanding(GateOptions),
     /// Say only that this machine has taken a request for its part of a commit.
     /// Or, given what it waits on, that it has the request and has not begun.
     /// Last, the request it is, when that names checks.
     Taking(GateOptions, Option<String>, Option<String>),
-    /// The records behind a commit, read together; and a file to write the chain to as a
-    /// Lean term.
-    /// The options, the file Lean is given the chain in, and whether it is said as JSON.
-    Evidence(crate::evidence::Options, Option<PathBuf>, bool),
     /// Whether a recheck follows, and what the attempt is called.
     Admit(AdmitOptions, bool, Option<String>),
-    Attempt {
-        flake: PathBuf,
-        state: PathBuf,
-        target: String,
-        name: Option<String>,
-        json: bool,
-    },
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
     Update(RunOptions, Vec<String>),
-    ShellEnv {
-        flake: PathBuf,
-        attribute: Option<String>,
-        cache: PathBuf,
-        /// The language of the lines; POSIX `export` lines when `None`.
-        format: Option<Format>,
-        /// The folders whose projects a prompt loads the shell of; not a prompt when empty.
-        within: Vec<PathBuf>,
-        /// Print one line that loads the shell each time it is evaluated.
-        deferred: bool,
-    },
-    ShellHook {
-        shell: crate::hook::Shell,
-        within: Vec<PathBuf>,
-        cache: PathBuf,
-    },
-    Shell {
-        flake: PathBuf,
-        attribute: Option<String>,
-        cache: PathBuf,
-        /// The command to start; the caller's own shell when empty.
-        command: Vec<String>,
-    },
+    /// The development shell, and the lines that load it.
+    Shell(ShellAsked),
     Deploy(DeployRequest),
     /// Read a check's step, while it runs or after, aimed by a selector.
     Sample(crate::sample::Asked),
@@ -266,24 +170,6 @@ pub enum Request {
         state: PathBuf,
         check: String,
         run: Option<String>,
-    },
-    /// How long the newest runs took to say something, and where that time went.
-    Signal {
-        state: PathBuf,
-        runs: usize,
-        json: bool,
-    },
-    /// Where each of some repositories is with the newest commit of an input any took.
-    Taken {
-        input: String,
-        folders: Vec<PathBuf>,
-        /// Said as one JSON document, for a program.
-        json: bool,
-    },
-    Status {
-        folders: Vec<PathBuf>,
-        cache: Option<PathBuf>,
-        json: bool,
     },
     /// Print the rules a repository's documents keep.
     GuideDocs,
@@ -307,6 +193,127 @@ pub enum Request {
     ServiceReturn {
         name: String,
         holding: bool,
+    },
+}
+
+/// `provable authority …`.
+pub enum AuthorityAsked {
+    /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
+    Make {
+        make_key: bool,
+        /// For `make-key`: the kind of key, when not the hardware's first kind.
+        algorithm: Option<String>,
+        /// For `make-key`: a key that signs only once its holder is present, each time.
+        presence: bool,
+        helper: Option<PathBuf>,
+        out: PathBuf,
+    },
+    /// Make the declared keys this machine holds, and put their public keys in the lock.
+    Sync {
+        flake: PathBuf,
+        routes: Option<String>,
+        machine: String,
+        /// Make the keys and leave the lock as it is.
+        keys_only: bool,
+    },
+    /// Endorse a key in the lock with one it trusts.
+    Endorse {
+        flake: PathBuf,
+        routes: Option<String>,
+        name: String,
+        by: String,
+    },
+    /// Print a hardware key's public half as a JSON Web Key, for a vault's provider.
+    Jwk { name: String, routes: Option<String> },
+    /// Report what this machine can act as beside what the flake asks for; change nothing.
+    Audit {
+        routes: Option<String>,
+        flake: PathBuf,
+        state: Option<PathBuf>,
+        /// Fail when a replaceable mechanism is still in use.
+        check: bool,
+    },
+    /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
+    With {
+        name: String,
+        routes: Option<String>,
+        command: Vec<String>,
+    },
+    /// Sign what Git asks to have signed, as an authority whose key the hardware holds.
+    Git {
+        name: String,
+        routes: Option<String>,
+        asked: Vec<String>,
+    },
+}
+
+/// `provable show …`, and `provable status`.
+pub enum ShowAsked {
+    /// Where one change stands: `show change`.
+    Change(ChangeAsked),
+    /// Where the time of the checks recorded in a state folder goes, or what each run of
+    /// one of them cost.
+    Costs {
+        check: Option<String>,
+        state: PathBuf,
+        runs: usize,
+        json: bool,
+    },
+    /// How right each check's key has been, from what a state folder recorded.
+    Keys { state: PathBuf, runs: usize, json: bool },
+    /// Where each check a target requires of a commit stands: `show due`.
+    Due(GateOptions),
+    /// The records behind a commit, read together; and a file to write the chain to as a
+    /// Lean term.
+    /// The options, the file Lean is given the chain in, and whether it is said as JSON.
+    Evidence(crate::evidence::Options, Option<PathBuf>, bool),
+    Attempt {
+        flake: PathBuf,
+        state: PathBuf,
+        target: String,
+        name: Option<String>,
+        json: bool,
+    },
+    /// How long the newest runs took to say something, and where that time went.
+    Signal { state: PathBuf, runs: usize, json: bool },
+    /// Where each of some repositories is with the newest commit of an input any took.
+    Taken {
+        input: String,
+        folders: Vec<PathBuf>,
+        /// Said as one JSON document, for a program.
+        json: bool,
+    },
+    Status {
+        folders: Vec<PathBuf>,
+        cache: Option<PathBuf>,
+        json: bool,
+    },
+}
+
+/// `provable shell`, `shell-env` and `shell-hook`.
+pub enum ShellAsked {
+    Env {
+        flake: PathBuf,
+        attribute: Option<String>,
+        cache: PathBuf,
+        /// The language of the lines; POSIX `export` lines when `None`.
+        format: Option<Format>,
+        /// The folders whose projects a prompt loads the shell of; not a prompt when empty.
+        within: Vec<PathBuf>,
+        /// Print one line that loads the shell each time it is evaluated.
+        deferred: bool,
+    },
+    Hook {
+        shell: crate::hook::Shell,
+        within: Vec<PathBuf>,
+        cache: PathBuf,
+    },
+    Start {
+        flake: PathBuf,
+        attribute: Option<String>,
+        cache: PathBuf,
+        /// The command to start; the caller's own shell when empty.
+        command: Vec<String>,
     },
 }
 
@@ -480,7 +487,7 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
         "take" => take(given, &mut brief),
         "gate" => gate(given),
         "ask" => ask(given),
-        "status" => status(given),
+        "status" => status(given).map(Request::Show),
         "converge" => converge(given),
         "sample" => sample(given),
         "run" => {
@@ -494,14 +501,14 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
             }))
         }
         "update" => Ok(Request::Update(run(&mut given)?, given.words()?)),
-        "shell" => Ok(Request::Shell {
+        "shell" => Ok(Request::Shell(ShellAsked::Start {
             flake: flake(&mut given)?,
             cache: cache_root(given.path("--cache")?)?,
             command: given.after()?.unwrap_or_default(),
             attribute: given.at_most_one("shell")?,
-        }),
-        "shell-env" => shell_env(given),
-        "shell-hook" => shell_hook(given),
+        })),
+        "shell-env" => shell_env(given).map(Request::Shell),
+        "shell-hook" => shell_hook(given).map(Request::Shell),
         "guide" => match given.words()?.as_slice() {
             [subject] if subject == "docs" => Ok(Request::GuideDocs),
             _ => Err("provable guide: its one subject is docs".into()),
@@ -512,8 +519,8 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
             let (word, given) = given.under();
             match first.as_str() {
                 "deploy" => deploy(&word, given).map(Request::Deploy),
-                "authority" => authority(&word, given),
-                "show" => show(&word, given),
+                "authority" => authority(&word, given).map(Request::Authority),
+                "show" => show(&word, given).map(Request::Show),
                 _ => machine(&word, given),
             }
         }
@@ -875,8 +882,8 @@ fn folders(words: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
     folders
 }
 
-fn status(mut given: Given) -> Result<Request, String> {
-    Ok(Request::Status {
+fn status(mut given: Given) -> Result<ShowAsked, String> {
+    Ok(ShowAsked::Status {
         json: given.flag("--json"),
         cache: given.path("--cache")?,
         folders: folders(given.words()?),
@@ -895,12 +902,12 @@ fn converge(mut given: Given) -> Result<Request, String> {
     Ok(request)
 }
 
-fn show(view: &str, mut given: Given) -> Result<Request, String> {
+fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
     match view {
         "change" | "board" => {
             let board = view == "board";
             let flake = flake(&mut given)?;
-            Ok(Request::Change(ChangeAsked {
+            Ok(ShowAsked::Change(ChangeAsked {
                 state: state(&mut given, &flake)?,
                 flake,
                 cache: given.path("--cache")?,
@@ -929,26 +936,26 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
             let (flake, state) = place(&mut given)?;
             let mut options = of_commit(&mut given, flake, state, cache_root(None)?)?;
             options.target = given.one("one target")?;
-            Ok(Request::Outstanding(options))
+            Ok(ShowAsked::Due(options))
         }
         "taken" => {
             let json = given.flag("--json");
             let input = given.wrong("it needs a flake input");
             let mut words = given.words()?.into_iter();
-            Ok(Request::Taken {
+            Ok(ShowAsked::Taken {
                 input: words.next().ok_or(input)?,
                 folders: folders(words),
                 json,
             })
         }
-        "costs" => Ok(Request::Costs {
+        "costs" => Ok(ShowAsked::Costs {
             state: state(&mut given, Path::new(""))?,
             runs: given.above_zero("--runs")?.unwrap_or(crate::costs::RUNS),
             json: given.flag("--json"),
             check: given.at_most_one("check")?,
         }),
         "keys" => {
-            let request = Request::Keys {
+            let request = ShowAsked::Keys {
                 state: state(&mut given, Path::new(""))?,
                 runs: given.above_zero("--runs")?.unwrap_or(crate::keys::RUNS),
                 json: given.flag("--json"),
@@ -958,7 +965,7 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
         }
         "signal" => {
             let (_, state) = place(&mut given)?;
-            let request = Request::Signal {
+            let request = ShowAsked::Signal {
                 state,
                 runs: given.above_zero("--runs")?.unwrap_or(crate::signal::RUNS),
                 json: given.flag("--json"),
@@ -978,7 +985,7 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
                 shared: given.flag("--shared"),
             };
             options.target = given.one("one target")?;
-            Ok(Request::Evidence(options, lean, json))
+            Ok(ShowAsked::Evidence(options, lean, json))
         }
         "attempt" => {
             let (flake, state) = place(&mut given)?;
@@ -986,7 +993,7 @@ fn show(view: &str, mut given: Given) -> Result<Request, String> {
             let takes = given.wrong("it takes a target, and the name of one attempt");
             let mut words = given.words()?.into_iter();
             match (words.next(), words.next(), words.next()) {
-                (Some(target), name, None) => Ok(Request::Attempt {
+                (Some(target), name, None) => Ok(ShowAsked::Attempt {
                     flake,
                     state,
                     target,
@@ -1069,7 +1076,7 @@ fn run(given: &mut Given) -> Result<RunOptions, String> {
     })
 }
 
-fn shell_env(mut given: Given) -> Result<Request, String> {
+fn shell_env(mut given: Given) -> Result<ShellAsked, String> {
     let format = match given.text("--format")? {
         None => None,
         Some(name) => {
@@ -1082,7 +1089,7 @@ fn shell_env(mut given: Given) -> Result<Request, String> {
     if deferred && (format.is_some() || !within.is_empty()) {
         return Err(given.wrong("--deferred prints one line for a POSIX shell; it takes neither --format nor --within"));
     }
-    Ok(Request::ShellEnv {
+    Ok(ShellAsked::Env {
         flake: flake(&mut given)?,
         cache: cache_root(given.path("--cache")?)?,
         format,
@@ -1092,14 +1099,14 @@ fn shell_env(mut given: Given) -> Result<Request, String> {
     })
 }
 
-fn shell_hook(mut given: Given) -> Result<Request, String> {
+fn shell_hook(mut given: Given) -> Result<ShellAsked, String> {
     let cache = cache_root(given.path("--cache")?)?;
     let takes = given.wrong("it takes bash, fish or zsh, and the folders whose projects it loads");
     let mut words = given.words()?.into_iter();
     let shell = words.next().and_then(|name| crate::hook::Shell::named(&name));
     let within: Vec<PathBuf> = words.map(PathBuf::from).collect();
     match shell {
-        Some(shell) if !within.is_empty() => Ok(Request::ShellHook { shell, within, cache }),
+        Some(shell) if !within.is_empty() => Ok(ShellAsked::Hook { shell, within, cache }),
         _ => Err(takes),
     }
 }
@@ -1389,7 +1396,7 @@ fn want(mut given: Given) -> Result<DeployRequest, String> {
     })
 }
 
-fn authority(word: &str, mut given: Given) -> Result<Request, String> {
+fn authority(word: &str, mut given: Given) -> Result<AuthorityAsked, String> {
     let name = |given: Given| given.one("an authority's name");
     match word {
         "seal" | "make-key" => {
@@ -1402,7 +1409,7 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
                     provable_trust::algorithms::COSIGN
                 )));
             }
-            let request = Request::Authority {
+            let request = AuthorityAsked::Make {
                 make_key,
                 algorithm,
                 presence,
@@ -1412,13 +1419,13 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             given.nothing_more()?;
             Ok(request)
         }
-        "jwk" => Ok(Request::AuthorityJwk {
+        "jwk" => Ok(AuthorityAsked::Jwk {
             routes: given.text("--routes")?,
             name: name(given)?,
         }),
         "with" => {
             let command = given.after()?;
-            Ok(Request::AuthorityWith {
+            Ok(AuthorityAsked::With {
                 command: given.need(command, "a command after --")?,
                 routes: given.text("--routes")?,
                 name: name(given)?,
@@ -1426,14 +1433,14 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
         }
         "git" => {
             let asked = given.after()?;
-            Ok(Request::AuthorityGit {
+            Ok(AuthorityAsked::Git {
                 asked: given.need(asked, "what Git asks for after --")?,
                 routes: given.text("--routes")?,
                 name: name(given)?,
             })
         }
         "audit" => {
-            let request = Request::AuthorityAudit {
+            let request = AuthorityAsked::Audit {
                 routes: given.text("--routes")?,
                 flake: flake(&mut given)?,
                 state: given.path("--state")?,
@@ -1443,7 +1450,7 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             Ok(request)
         }
         "sync" => {
-            let request = Request::AuthoritySync {
+            let request = AuthorityAsked::Sync {
                 flake: flake(&mut given)?,
                 routes: given.text("--routes")?,
                 machine: given.needed("--machine")?,
@@ -1452,7 +1459,7 @@ fn authority(word: &str, mut given: Given) -> Result<Request, String> {
             given.nothing_more()?;
             Ok(request)
         }
-        "endorse" => Ok(Request::AuthorityEndorse {
+        "endorse" => Ok(AuthorityAsked::Endorse {
             flake: flake(&mut given)?,
             routes: given.text("--routes")?,
             by: given.needed("--by")?,

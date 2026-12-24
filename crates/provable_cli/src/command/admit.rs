@@ -7,9 +7,11 @@ use provable_cli::asked::GateTurn;
 use provable_cli::build::LockOutcome;
 use provable_cli::channel::Published;
 use provable_cli::check::Options;
-use provable_cli::gate::GateOptions;
+use provable_cli::gate::{GateOptions, GateReport};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::{eprintln, println};
+use provable_judgement::Requirement;
+use provable_records::Name;
 use provable_steps::attempt::Came;
 use std::path::Path;
 use std::process::ExitCode;
@@ -40,11 +42,7 @@ pub fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> D
                 );
             }
             println!("request: {}", asked.at);
-            for (machine, told) in provable_cli::hint::send(&options.hints) {
-                if let Err(why) = told {
-                    println!("hint: {machine} could not be told to look ({why}); it looks by itself on its interval");
-                }
-            }
+            say_hinted(&provable_cli::hint::send(&options.hints), false);
             println!("where it stands: provable show due {target} --rev {}", asked.commit);
         })
     };
@@ -52,7 +50,7 @@ pub fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> D
 }
 
 /// The gate's answer, said; its exit status.
-pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -> ExitCode {
+pub fn say_gated(report: &GateReport, state: &Path) -> ExitCode {
     let admission = &report.admission;
     println!(
         "provable admit: {} at {}: {}",
@@ -60,53 +58,77 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
         admission.commit,
         if admission.admitted { "admitted" } else { "refused" }
     );
-    let width = admission
-        .requirements
-        .iter()
-        .map(|r| r.kind.len() + r.system.len() + r.name.len() + 2)
-        .max()
-        .unwrap_or(0);
-    for requirement in &admission.requirements {
-        if brief() && requirement.met {
-            continue;
-        }
-        let name = format!("{} {}/{}", requirement.kind, requirement.system, requirement.name);
+    say_requirements(report, state);
+    let published = say_channel(report);
+    say_waits(report);
+    // An admission on a second answer says what the first was.
+    for refusal in admission.refusals.iter().filter(|_| admission.admitted) {
+        println!(
+            "refused before: the machine of {} refused this commit at {}, and was asked again: {}",
+            refusal.system, refusal.at, refusal.said
+        );
+    }
+    say_passes(report);
+    // Said at every gate, whatever it judged: where the pinned keys are on their way to
+    // post-quantum ones, and the next step.
+    for next in report.trust.iter().filter(|_| !brief()) {
+        println!("trust: {next}");
+    }
+    say_claims(report);
+    // Where the admitted commit landed, when the target says where one does.
+    match &report.landed {
+        None => {}
+        Some(Ok(reference)) => println!("landed: {reference} names this commit"),
+        Some(Err(why)) => println!("landed: not landed: {why}"),
+    }
+    let landed = !matches!(report.landed, Some(Err(_)));
+    zero_if(admission.admitted && published && landed)
+}
+
+/// Each requirement and whether it is met, the lock of each system, and where the record is.
+fn say_requirements(report: &GateReport, state: &Path) {
+    let requirements = &report.admission.requirements;
+    let named = |r: &Requirement| format!("{} {}/{}", r.kind, r.system, r.name);
+    let width = requirements.iter().map(|r| named(r).len()).max().unwrap_or(0);
+    for requirement in requirements.iter().filter(|r| !(brief() && r.met)) {
+        let name = named(requirement);
         let state = if requirement.met { "met" } else { "not met" };
-        let detail = requirement
-            .evidence
-            .as_deref()
-            .or(requirement.why.as_deref())
-            .unwrap_or("");
-        println!("  {name:width$}  {state:7}  {detail}");
+        let detail = requirement.evidence.as_deref().or(requirement.why.as_deref());
+        println!("  {name:width$}  {state:7}  {}", detail.unwrap_or(""));
     }
     for (system, lock) in &report.locks {
         if brief() && !matches!(lock, LockOutcome::Conflict(_)) {
             continue;
         }
-        match lock {
-            LockOutcome::Written(name) => {
-                println!("lock {system}: {} (written)", state.join(name.as_str()).display())
+        let at = |name: &Name| state.join(name.as_str()).display().to_string();
+        println!(
+            "lock {system}: {}",
+            match lock {
+                LockOutcome::Written(name) => format!("{} (written)", at(name)),
+                LockOutcome::Confirmed(name) => format!("{} (already there)", at(name)),
+                LockOutcome::Conflict(why) => format!("refused, {why}"),
+                _ => "none, not every declared entry is in the binary cache".to_owned(),
             }
-            LockOutcome::Confirmed(name) => {
-                println!("lock {system}: {} (already there)", state.join(name.as_str()).display())
-            }
-            LockOutcome::Conflict(why) => println!("lock {system}: refused, {why}"),
-            _ => println!("lock {system}: none, not every declared entry is in the binary cache"),
-        }
+        );
     }
     println!("record: {}", state.join(report.record.as_str()).display());
     if let Some(earlier) = &report.earlier {
         println!("tree: {}", earlier.said(&report.admission.target));
     }
-    let to = |pushed: &Option<String>| match pushed {
-        Some(remote) => format!(", pushed to {remote}"),
-        None => String::new(),
+}
+
+/// What publishing did: the channel, what it holds in the binary cache, and the machines
+/// told of it. Whether the channel is as it should be.
+fn say_channel(report: &GateReport) -> bool {
+    let to = |pushed: &Option<String>| {
+        let to = pushed.as_ref().map(|remote| format!(", pushed to {remote}"));
+        to.unwrap_or_default()
     };
     if let Some(why) = &report.no_channel {
         println!("channel: none published: {why}");
     }
-    let published = match &report.channel {
-        None => true,
+    match &report.channel {
+        None => {}
         Some(Ok(Published::Moved {
             reference,
             at,
@@ -129,21 +151,15 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
             if let Some(source) = source {
                 println!("channel: it gives the commit's own outputs, from its source at {source}");
             }
-            true
         }
         Some(Ok(Published::Unchanged { reference, pushed, .. })) => {
             println!("channel: {reference} already names this commit{}", to(pushed));
-            true
         }
         Some(Ok(Published::NotAfter { reference, names })) => {
             println!("channel: {reference} stays at {names}, which this commit is not after");
-            true
         }
-        Some(Err(error)) => {
-            println!("channel: not published: {error}");
-            false
-        }
-    };
+        Some(Err(error)) => println!("channel: not published: {error}"),
+    }
     // Said when it went well too, however little is asked for: nothing said would read the
     // same as a gate that never tried.
     if let Some(holds) = &report.holds {
@@ -152,14 +168,26 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
     if let Some(why) = &report.holds_unrecorded {
         println!("holds: not recorded: {why}");
     }
-    for (machine, told) in &report.hinted {
+    say_hinted(&report.hinted, true);
+    !matches!(report.channel, Some(Err(_)))
+}
+
+/// The machines told to look: those a hint did not reach, and, when `all`, those it did.
+fn say_hinted(hinted: &[(String, Result<(), String>)], all: bool) {
+    for (machine, told) in hinted {
         match told {
-            Ok(()) => println!("hint: {machine} was told to look"),
+            Ok(()) if all => println!("hint: {machine} was told to look"),
+            Ok(()) => {}
             Err(why) => {
                 println!("hint: {machine} could not be told to look ({why}); it looks by itself on its interval")
             }
         }
     }
+}
+
+/// Each wait for another machine's part, and how it ended.
+fn say_waits(report: &GateReport) {
+    let admission = &report.admission;
     for waited in &report.waited {
         println!(
             "waited: {}s for a machine of {} to {}: {}{}",
@@ -179,7 +207,7 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
             match &waited.asked {
                 Ok(at) => format!(
                     " (asked by {} at {at})",
-                    provable_cli::channel::request_reference(&report.admission.target, &report.admission.commit)
+                    provable_cli::channel::request_reference(&admission.target, &admission.commit)
                 ),
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
@@ -197,13 +225,11 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
             None => {}
         }
     }
-    // An admission on a second answer says what the first was.
-    for refusal in admission.refusals.iter().filter(|_| admission.admitted) {
-        println!(
-            "refused before: the machine of {} refused this commit at {}, and was asked again: {}",
-            refusal.system, refusal.at, refusal.said
-        );
-    }
+}
+
+/// This machine's answer for the gate that asked, and the passes that came from other
+/// machines and went to them.
+fn say_passes(report: &GateReport) {
     match &report.answered {
         None => {}
         Some(Ok(true)) => println!("answer: said what became of this machine's part, for the gate that asked"),
@@ -230,12 +256,10 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
         Some(Ok(_)) | None => {}
         Some(Err(why)) => println!("passes: not shared: {why}"),
     }
-    // Said at every gate, whatever it judged: where the pinned keys are on their way to
-    // post-quantum ones, and the next step.
-    for next in report.trust.iter().filter(|_| !brief()) {
-        println!("trust: {next}");
-    }
-    // What the commit claims, and what its records and its parent's say of each claim.
+}
+
+/// What the commit claims, and what its records and its parent's say of each claim.
+fn say_claims(report: &GateReport) {
     match &report.claims {
         None => {}
         Some(Ok(judgement)) => {
@@ -249,23 +273,6 @@ pub fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Pat
         Ok(None) => {}
         Ok(Some(said)) => println!("claims: warning: {said}"),
         Err(why) => println!("claims: the commit's message could not be read: {why}"),
-    }
-    // Where the admitted commit landed, when the target says where one does.
-    let landed = match &report.landed {
-        None => true,
-        Some(Ok(reference)) => {
-            println!("landed: {reference} names this commit");
-            true
-        }
-        Some(Err(why)) => {
-            println!("landed: not landed: {why}");
-            false
-        }
-    };
-    if admission.admitted && published && landed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
     }
 }
 

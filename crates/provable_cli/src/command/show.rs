@@ -1,243 +1,64 @@
 //! `show`, `sample` and `converge`: what was recorded, read and said.
 
-use crate::{Done, NOT_NOW, say, zero_if};
-use provable_cli::asked::{ChangeAsked, told_to_look};
+use crate::{Done, NOT_NOW, ended, say, zero_if};
+use provable_cli::asked::{ChangeAsked, ShowAsked, told_to_look};
 use provable_cli::deploy;
 use provable_cli::gate::GateOptions;
 use provable_cli::nix::NixCli;
-use provable_cli::{eprintln, println};
+use provable_cli::{costs, eprintln, evidence, keys, println};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The chain behind a commit, link by link; its exit status.
-pub fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
-    use provable_cli::evidence::{complete, gaps};
-    let start = |key: &str| key.chars().take(12).collect::<String>();
-    let whole = complete(chain);
-    println!(
-        "provable show evidence: {} at {}: {}",
-        chain.target,
-        chain.commit,
-        if whole { "complete" } else { "not complete" }
-    );
-    println!(
-        "  {}: {}{}",
-        chain.admission,
-        if chain.admitted { "admitted" } else { "refused" },
-        if chain.require_confined {
-            "; the target takes only passes made under provable's own confinement"
-        } else {
-            ""
+pub fn command(asked: ShowAsked) -> ExitCode {
+    let done = ExitCode::SUCCESS;
+    match asked {
+        ShowAsked::Status { folders, cache, json } => show_status(&folders, cache, json),
+        ShowAsked::Taken { input, folders, json } => show_taken(&input, &folders, json),
+        ShowAsked::Signal { state, runs, json } => ended("show signal", show_signal(&state, runs, json)),
+        ShowAsked::Change(asked) => ended("show change", show_change(asked)),
+        ShowAsked::Due(options) => ended("show due", show_due(&options)),
+        ShowAsked::Evidence(options, lean, json) => ended("show evidence", show_evidence(&options, lean, json)),
+        ShowAsked::Attempt {
+            flake,
+            state,
+            target,
+            name,
+            json,
+        } => ended(
+            "show attempt",
+            show_attempt(&flake, &state, &target, name.as_deref(), json),
+        ),
+        ShowAsked::Costs {
+            check: Some(check),
+            state,
+            runs,
+            json,
+        } => {
+            let costs = costs::of_check(&state, runs, &check);
+            say(json, &costs, || costs::check_said(&costs, &state));
+            done
         }
-    );
-    for requirement in &chain.requirements {
-        let stands = match &requirement.pass {
-            None => requirement.said.clone().unwrap_or_default(),
-            Some(pass) => {
-                let again = match (pass.runs, pass.failed) {
-                    (0, _) => "never run again".to_owned(),
-                    (1, 0) => "ran again once and passed".to_owned(),
-                    (runs, 0) => format!("ran again {runs} times and passed each"),
-                    (runs, failed) if pass.newest_failed => {
-                        format!("ran again {runs} times, {failed} failed, the newest among them")
-                    }
-                    (runs, failed) => format!("ran again {runs} times, {failed} failed, the newest passed"),
-                };
-                // Of those, the runs another machine saw, shared signed; and what could
-                // not be read of what other machines shared.
-                let again = match (pass.elsewhere, &pass.unseen) {
-                    (0, None) => again,
-                    (elsewhere, None) => format!("{again} ({elsewhere} of them on another machine, shared signed)"),
-                    (_, Some(why)) => format!("{again}; what other machines saw of it could not be read: {why}"),
-                };
-                match (&pass.held, &pass.signed_by) {
-                    (Some(_), _) => format!(
-                        "pass {} (run {}) {}, {}; {again}",
-                        start(&pass.named),
-                        pass.run.as_deref().unwrap_or_default(),
-                        match (&pass.read_from, &pass.signed_by) {
-                            (Some(from), Some(signer)) => format!(
-                                "made on another machine, read from {from} and its signature by {} checked here",
-                                provable_cli::shared::short(signer)
-                            ),
-                            _ => "read here".to_owned(),
-                        },
-                        match pass.confined.as_deref() {
-                            Some("provable") => "made under provable's confinement",
-                            Some("inherited") => "made inside a sandbox around provable",
-                            Some(_) => "made where nothing confined it",
-                            None => "a host check's",
-                        }
-                    ),
-                    (None, Some(signer)) => format!(
-                        "pass {} not read here: made on another machine, taken signed by {} (--shared reads it and checks that)",
-                        start(&pass.named),
-                        provable_cli::shared::short(signer)
-                    ),
-                    (None, None) => format!("pass {} is not among this machine's records", start(&pass.named)),
-                }
-            }
-        };
-        println!(
-            "  {}: {}; {stands}",
-            requirement.name,
-            if requirement.met { "met" } else { "not met" }
-        );
-        // What an observer saw of its command, the newest time it was run again watched:
-        // the files outside the step's own folders, the store and the system's, by folder.
-        if let Some(observed) = requirement.pass.iter().find_map(|pass| pass.observed.as_ref()) {
-            let mut folders: Vec<(&String, &usize)> = observed.outside.iter().collect();
-            folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-            let shown: Vec<String> = folders
-                .iter()
-                .take(6)
-                .map(|(folder, opens)| format!("{folder} {opens}"))
-                .collect();
-            let mut short = vec![];
-            if observed.unresolved > 0 {
-                short.push(format!("{} of its opens could not be placed", observed.unresolved));
-            }
-            if observed.lost {
-                short.push("events were lost".to_owned());
-            }
-            if observed.behind {
-                short.push("the observer was behind".to_owned());
-            }
-            println!(
-                "      observed by {} {}: {} processes made {} opens, {} of files that are the machine's own{}{}{}",
-                observed.observer,
-                observed.version,
-                observed.processes,
-                observed.opens,
-                observed.outside.values().sum::<usize>(),
-                match shown.is_empty() {
-                    true => String::new(),
-                    false => format!(
-                        " ({}{})",
-                        shown.join(", "),
-                        if folders.len() > shown.len() { ", …" } else { "" }
-                    ),
-                },
-                match &observed.system {
-                    Some(system) => format!(
-                        ", {} of the system's{}",
-                        system.opens,
-                        system
-                            .build
-                            .as_ref()
-                            .map(|build| format!(" (build {build})"))
-                            .unwrap_or_default()
-                    ),
-                    None => String::new(),
-                },
-                match short.is_empty() {
-                    true => String::new(),
-                    false => format!("; {}", short.join(", ")),
-                }
-            );
+        ShowAsked::Costs { state, runs, json, .. } => {
+            let costs = costs::costs(&state, runs);
+            say(json, &costs, || costs::said(&costs, &state));
+            done
         }
-        // Marked data in what its step left: which marker, where this machine wrote down
-        // that it was planted, and where in the step's output it was.
-        for seen in requirement
-            .pass
-            .iter()
-            .flat_map(|pass| &pass.marks)
-            .flat_map(|marks| &marks.seen)
-        {
-            let planted = provable_cli::marks::default_root()
-                .and_then(|root| provable_cli::marks::planted(&root, &seen.marker))
-                .map_or_else(
-                    || "planted by nothing this machine wrote down".to_owned(),
-                    |planted| format!("planted: {planted}"),
-                );
-            println!(
-                "    marked data: marker {} was in its {}, line {} ({planted})",
-                start(&seen.marker),
-                seen.within,
-                seen.line
-            );
+        ShowAsked::Keys { state, runs, json } => {
+            let keys = keys::keys(&state, runs);
+            say(json, &keys, || keys::said(&keys, &state));
+            done
         }
     }
-    // And of all of them: how much was looked through, so that none seen says something,
-    // and how many passes' steps could not be looked at from here.
-    let passes: Vec<_> = chain
-        .requirements
-        .iter()
-        .filter_map(|requirement| requirement.pass.as_ref())
-        .collect();
-    if !passes.is_empty() {
-        let scanned: Vec<_> = passes.iter().filter_map(|pass| pass.marks.as_ref()).collect();
-        let (bytes, seen): (u64, usize) = scanned.iter().fold((0, 0), |(bytes, seen), marks| {
-            (bytes + marks.bytes, seen + marks.seen.len())
-        });
-        println!(
-            "  marked data: {} in what the {} steps scanned left ({bytes} bytes of logs, events and outputs){}",
-            match seen {
-                0 => "none".to_owned(),
-                seen => format!("{seen} seen"),
-            },
-            scanned.len(),
-            match passes.len() - scanned.len() {
-                0 => String::new(),
-                unscanned =>
-                    format!("; {unscanned} passes say nothing of it (not read here, or made before steps were scanned)"),
-            }
-        );
-    }
-    if !passes.is_empty() {
-        let watched = passes.iter().filter(|pass| pass.observed.is_some()).count();
-        println!(
-            "  observed: {watched} of the {} passes have a run of them again that an observer watched{}",
-            passes.len(),
-            if watched == 0 {
-                " (prove --recheck --observe)"
-            } else {
-                ""
-            }
-        );
-    }
-    if let Some(channel) = &chain.channel {
-        let reference = provable_cli::channel::reference(&chain.target);
-        match &channel.at {
-            Some(at) if channel.names == chain.commit => println!(
-                "  {reference}: named this commit at {at}, {}",
-                if channel.signed {
-                    // The end of each key: every key of one algorithm begins the same.
-                    let ends: Vec<String> = channel
-                        .signed_by
-                        .iter()
-                        .filter_map(|key| key.split_once(' '))
-                        .map(|(algorithm, key)| {
-                            let end: String = key.chars().skip(key.chars().count().saturating_sub(12)).collect();
-                            format!("{algorithm} …{end}")
-                        })
-                        .collect();
-                    format!("signed as the target pins it, by {}", ends.join(" and "))
-                } else {
-                    "not signed by a key the target pins".to_owned()
-                }
-            ),
-            Some(at) => println!(
-                "  {reference}: at {at} it names {}, and no move of it named this commit",
-                channel.names
-            ),
-            None => println!("  {reference}: never published in this repository"),
-        }
-    }
-    for gap in gaps(chain) {
-        println!("  does not hold: {gap}");
-    }
-    if whole { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
-pub fn show_signal(state: &Path, runs: usize, json: bool) -> Done {
+fn show_signal(state: &Path, runs: usize, json: bool) -> Done {
     let (signals, unread) = provable_cli::signal::runs(state, runs)?;
     let report = provable_cli::signal::json(state, &signals, &unread);
     say(json, &report, || vec![provable_cli::signal::said(&report)]);
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> ExitCode {
+fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> ExitCode {
     use provable_cli::status::Level;
     let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
     let now = provable_observe::now_ms();
@@ -251,7 +72,7 @@ pub fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> E
     }
 }
 
-pub fn show_taken(input: &str, folders: &[PathBuf], json: bool) -> ExitCode {
+fn show_taken(input: &str, folders: &[PathBuf], json: bool) -> ExitCode {
     use provable_cli::take::{Stands, stands_said, taken, taken_json};
     let (newest, stands) = taken(input, folders);
     say(json, &taken_json(input, newest.as_deref(), &stands), || {
@@ -300,7 +121,7 @@ pub fn sample_there(machine: &str, words: &[String]) -> ExitCode {
 
 /// The target a change is read of when none is said: the one judged here, or published by a
 /// remote.
-pub fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -> Result<String, String> {
+fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -> Result<String, String> {
     let judged = provable_records::files::names(&state.join("admissions"));
     let published = channels
         .iter()
@@ -318,7 +139,7 @@ pub fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -
 }
 
 /// Where one change stands, waited for when asked; or the board of the newest ones.
-pub fn show_change(asked: ChangeAsked) -> Done {
+fn show_change(asked: ChangeAsked) -> Done {
     use provable_cli::brought::Fetched;
     use provable_cli::change::{Asked, Change, Published, State, board, change, moved, published, recent, said};
     let flake = &asked.flake;
@@ -432,20 +253,16 @@ pub fn converge(cache: Option<PathBuf>, machines: Vec<String>, hints: Vec<String
     })
 }
 
-pub fn show_evidence(options: &provable_cli::evidence::Options, lean: Option<PathBuf>, json: bool) -> Done {
-    use provable_cli::evidence;
+fn show_evidence(options: &evidence::Options, lean: Option<PathBuf>, json: bool) -> Done {
     let chain = evidence::gather(options)?;
     if let Some(file) = &lean {
         std::fs::write(file, evidence::lean(&chain)).map_err(|error| format!("{}: {error}", file.display()))?;
     }
-    if !json {
-        return Ok(say_evidence(&chain));
-    }
-    say(true, &evidence::json(&chain), Vec::new);
+    say(json, &evidence::json(&chain), || evidence::said(&chain));
     Ok(zero_if(evidence::complete(&chain)))
 }
 
-pub fn show_due(options: &GateOptions) -> Done {
+fn show_due(options: &GateOptions) -> Done {
     use provable_cli::outstanding::{outstanding, passed, said};
     let outstanding = outstanding(&NixCli, options)?;
     for line in said(&options.target, &outstanding) {
@@ -454,7 +271,7 @@ pub fn show_due(options: &GateOptions) -> Done {
     Ok(passed(&outstanding).map_or(ExitCode::from(2), zero_if))
 }
 
-pub fn show_attempt(flake: &Path, state: &Path, target: &str, name: Option<&str>, json: bool) -> Done {
+fn show_attempt(flake: &Path, state: &Path, target: &str, name: Option<&str>, json: bool) -> Done {
     let Some(shown) = provable_cli::attempt::show(flake, state, target, name)? else {
         println!("provable show attempt: no such attempt on {target} is recorded here");
         return Ok(ExitCode::from(1));
