@@ -262,32 +262,9 @@ struct Admitted {
     shared: Option<provable_judgement::SharedFrom>,
 }
 
-/// The admissions before this one that are read as a chain: v4 does not say where shared
-/// passes were looked for, v5 does not say as which authority the cache was read, and v6
-/// does not say what the gate waited for.
-const ADMISSIONS_BEFORE: [&str; 3] = [
-    "provable.admission.v4",
-    "provable.admission.v5",
-    "provable.admission.v6",
-];
-
-/// The admission `name` of `store`, when it is one this provable reads as a chain.
-fn admitted(store: &dyn Store, name: &Name) -> Result<Option<Admitted>, String> {
-    let Some(bytes) = store.read(name).map_err(|e| e.to_string())? else {
-        return Ok(None);
-    };
-    let record: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    match record["schema"].as_str() {
-        Some(schema) if schema == Admission::SCHEMA || ADMISSIONS_BEFORE.contains(&schema) => {
-            serde_json::from_value(record).map(Some).map_err(|e| e.to_string())
-        }
-        schema => Err(format!(
-            "its schema is {}, and this provable reads {} and {}",
-            schema.unwrap_or("not said"),
-            Admission::SCHEMA,
-            ADMISSIONS_BEFORE.join(", ")
-        )),
-    }
+impl Schema for Admitted {
+    const SCHEMA: &'static str = Admission::SCHEMA;
+    const BEFORE: &'static [&'static str] = Admission::BEFORE;
 }
 
 #[derive(Deserialize)]
@@ -337,7 +314,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     let mut read: Vec<(Name, Admitted)> = vec![];
     let mut unread = vec![];
     for name in names {
-        match admitted(&store, &name) {
+        match provable_records::read::<Admitted>(&store, &name) {
             Ok(Some(admission)) => read.push((name, admission)),
             Ok(None) => {}
             Err(error) => unread.push(format!("{name}: {error}")),

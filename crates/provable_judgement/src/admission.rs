@@ -132,4 +132,13 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 
 impl Schema for Admission {
     const SCHEMA: &'static str = "provable.admission.v8";
+    /// v4 does not say where shared passes were looked for, v5 does not say as which
+    /// authority the cache was read, v6 does not say what the gate waited for, and v7 does
+    /// not list the refusals. Before v4 an admission does not name the passes it rests on.
+    const BEFORE: &'static [&'static str] = &[
+        "provable.admission.v4",
+        "provable.admission.v5",
+        "provable.admission.v6",
+        "provable.admission.v7",
+    ];
 }

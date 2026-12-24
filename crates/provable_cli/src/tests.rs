@@ -24961,6 +24961,27 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
         report.record.to_string(),
         "the newest that admitted it"
     );
+    // An admission of every version since v4, the first to name its passes, is read as this
+    // one is: they differ by what they may lack.
+    let written = state.path().join(&whole.admission);
+    let now = fs::read_to_string(&written).unwrap();
+    let schema = |version: u32| format!("provable.admission.v{version}");
+    let newest: u32 = <provable_judgement::Admission as provable_records::Schema>::SCHEMA
+        .trim_start_matches("provable.admission.v")
+        .parse()
+        .unwrap();
+    for version in 4..newest {
+        let earlier = now.replace(&schema(newest), &schema(version));
+        assert_ne!(earlier, now);
+        fs::remove_file(&written).unwrap();
+        fs::write(&written, earlier).unwrap();
+        let read = chain(&ids[0]).unwrap();
+        assert!(
+            complete(&read) && read.admission == whole.admission,
+            "v{version}: {read:#?}"
+        );
+    }
+    fs::write(&written, &now).unwrap();
     assert_eq!(
         (&whole.admission_target, &whole.admission_commit),
         (&"main".to_owned(), &ids[0])
