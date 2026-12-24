@@ -1,15 +1,16 @@
 //! `provable deploy run`: put the wanted path into place, when it is due.
 
-use super::attempt::{Attempt, Called, InHand, bound_log, left_open, tail};
+use super::attempt::{Attempt, Called, InHand, bound_log, kept, left_open, tail};
 use super::replace::replace;
 use super::store::{Fetch, held_here};
 use super::{
-    Attempts, DeployRecord, Deployed, LOG_LIMIT, NOT_YET, Outcome, folder, mark_pending, read_json, read_wanted, reason,
+    Attempts, DeployRecord, Deployed, Deployment, LOG_LIMIT, NOT_YET, Outcome, folder, mark_pending, read_json,
+    read_wanted, reason,
 };
+use crate::hold;
 use provable_effect::service;
-use provable_judgement::{Because, Came, MayNotDeploy, NotDue, Place, judge_due};
+use provable_judgement::{Because, Before, Came, MayNotDeploy, NotDue, Place, count_attempt, judge_due};
 use provable_records::files::replace_json;
-use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
 use std::fs;
 use std::path::Path;
@@ -119,16 +120,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         let _ = fs::remove_file(dir.join("pending"));
         return Ok(Ran::NothingWanted);
     };
-    // What was cut short on the service it replaces, by an earlier run killed half way or by
-    // a check that borrowed it, is settled whether or not there is anything to deploy: the
-    // deployment's agent comes at its interval and at the machine's start.
-    if let Some(service) = &wanted.service {
-        match service::settle_if_left(service, &format!("deployment {name}")) {
-            Ok(None) => {}
-            Ok(Some(settled)) => eprintln!("provable deploy {name}: {settled}"),
-            Err(why) => eprintln!("provable deploy {name}: {why}"),
-        }
-    }
+    settle_service(name, &wanted);
     // An earlier run of this deployment that was killed half way: whatever is recorded as
     // deployed, what is in place is not known until the command has been called again.
     let left = left_open(&dir);
@@ -145,25 +137,25 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         eprintln!("provable deploy {name}: the log could not be kept small: {why}");
     }
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
-    let pending = dir.join("pending").exists();
+    let deployed = deployed.as_ref().map(|deployed| deployed.path.as_str());
     // A held deployment: the command is given the id it may act on when something
     // authorizes it (judged now, as the command is started). Without that the agent leaves
     // it be; a person's run calls the command again, which says afresh what it would do.
-    let holding = crate::hold::current(&dir, &wanted)?;
-    let crate::hold::Authorization { by: authorized, not } = holding.as_ref().map_or_else(Default::default, |held| {
-        crate::hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies)
+    let holding = hold::current(&dir, &wanted)?;
+    let hold::Authorization { by: authorized, not } = holding.as_ref().map_or_else(Default::default, |held| {
+        hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies)
     });
     let judged = judge_due(&Place {
         wanted: &wanted.path,
-        deployed: deployed.as_ref().map(|deployed| deployed.path.as_str()),
-        pending,
+        deployed,
+        pending: dir.join("pending").exists(),
         cut_short: left.as_ref().map(|left| left.run.as_str()),
         held: holding.as_ref().map(|held| held.hold.id.as_str()),
         authorized: authorized.is_some(),
         by_machine: options.agent,
         forced: options.force,
     });
-    let due = match (judged, &holding) {
+    let due = match (judged, holding.as_ref()) {
         (Ok(due), _) => due,
         (Err(NotDue::Held), Some(held)) => {
             let _ = fs::remove_file(dir.join("pending"));
@@ -183,193 +175,201 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     if let Some(left) = &left {
         attempt.say(serde_json::json!({ "kind": "settles", "run": left.run }));
     }
-    let fetched = wanted.from.as_deref().map(|from| {
-        let began = Instant::now();
-        let fetched = fetch(from, &wanted.path, &dir);
-        attempt.say(serde_json::json!({
-            "kind": "fetch",
-            "from": from,
-            "path": wanted.path,
-            "ok": fetched.is_ok(),
-            "seconds": began.elapsed().as_secs_f64(),
-            "why": fetched.as_ref().err(),
-        }));
-        fetched
-    });
+    let fetched = fetched(&attempt, &wanted, &dir, fetch);
     let came = match &fetched {
         None => Came::Brought,
         Some(Ok(holds)) => Came::Holds(holds),
         Some(Err(why)) => Came::Not(why),
     };
-    let Called {
-        started,
-        finished,
-        exit,
-        stopped,
-        mut output,
-        places,
-        places_cut,
-    } = match due.arrived(came, wanted.nar_hash.as_deref()) {
-        Ok(may) => replace(
-            &attempt,
-            &turn,
-            &wanted,
-            may,
-            deployed.as_ref().map(|deployed| deployed.path.as_str()),
-        ),
+    let mut called = match due.arrived(came, wanted.nar_hash.as_deref()) {
+        Ok(may) => replace(&attempt, &turn, &wanted, may, deployed),
         // As a command that found its far side unready would say, and one that failed.
         Err(MayNotDeploy::NotYet(why)) => Called::refused(NOT_YET, &why),
         Err(MayNotDeploy::Another(why)) => Called::refused(1, &why),
     };
-    let mut outcome = if stopped.is_some() {
-        Outcome::Failed
-    } else {
-        Outcome::of(exit)
-    };
-    // Held is an answer only with what is held: the id to approve.
-    let mut held = None;
-    if outcome == Outcome::Held {
-        match crate::hold::Hold::of(places.as_ref()) {
-            Ok(hold) if approved.as_deref() == Some(hold.id.as_str()) => {
-                outcome = Outcome::Failed;
-                output.push_str(&format!(
-                    "{}: it said it is held (exit {}) for {}, the id it was given as approved\n",
-                    wanted.command,
-                    crate::hold::HELD,
-                    hold.id
-                ));
-            }
-            Ok(hold) => held = Some(hold),
-            Err(why) => {
-                outcome = Outcome::Failed;
-                output.push_str(&format!(
-                    "{}: it said it is held (exit {}), but {why}\n",
-                    wanted.command,
-                    crate::hold::HELD
-                ));
-            }
-        }
-    }
-    let (output_tail, output_cut) = tail(&output);
-    attempt.end(
-        match outcome {
-            Outcome::Deployed => "Succeeded",
-            Outcome::NotYet => "NotYet",
-            Outcome::Held => "Held",
-            Outcome::Failed => "Failed",
-        },
-        serde_json::to_value(outcome)
-            .ok()
-            .as_ref()
-            .and_then(|word| word.as_str())
-            .unwrap_or_default(),
-        exit,
-    );
+    let (outcome, held) = answer(&mut called, &wanted.command, approved.as_deref());
+    attempt.end(outcome.state(), &outcome, called.exit);
 
-    // Records only when the outcome changes; a repeat only counts.
-    let previous: Option<Attempts> = read_json(&dir.join("attempts.json"))?;
-    let same_path = previous.as_ref().filter(|p| p.path == wanted.path);
-    let attempts = same_path.map_or(0, |p| p.attempts) + 1;
-    let first_attempt = same_path.map_or_else(|| timestamp(started), |p| p.first_attempt.clone());
-    let held_id = held.as_ref().map(|hold| hold.id.clone());
-    let repeat =
-        same_path.is_some_and(|p| p.outcome == outcome && p.exit == exit && p.held == held_id) && !options.force;
-    let said_reason = reason(places.as_ref(), &output_tail);
-    let record = if repeat {
-        None
-    } else {
-        let id = crate::check::run_id(started);
-        let record = DeployRecord {
-            deployment: name.to_owned(),
+    let ended = Ended {
+        outcome,
+        held,
+        because,
+        authorized: authorized.filter(|_| approved.is_some()),
+        called,
+    };
+    let (record, holds) = ended.recorded(&dir, &wanted, options)?;
+    ended.leaves(&dir, &wanted, holds, holding.as_ref())?;
+    Ok(Ran::Attempted {
+        outcome,
+        exit: ended.called.exit,
+        record,
+        output: ended.called.output,
+        held: ended.held,
+        authorized: ended.authorized,
+    })
+}
+
+/// Settle what was cut short on the service the deployment replaces, by an earlier run killed
+/// half way or by a check that borrowed it. It is done whether or not there is anything to
+/// deploy: the deployment's agent comes at its interval and at the machine's start.
+fn settle_service(name: &str, wanted: &Deployment) {
+    let Some(service) = &wanted.service else {
+        return;
+    };
+    match service::settle_if_left(service, &format!("deployment {name}")) {
+        Ok(None) => {}
+        Ok(Some(settled)) => eprintln!("provable deploy {name}: {settled}"),
+        Err(why) => eprintln!("provable deploy {name}: {why}"),
+    }
+}
+
+/// Bring the wanted path here, when the deployment names a store to fetch it from: the hash
+/// of what it holds, or why it did not come. None when whoever wants it brought it.
+fn fetched(attempt: &Attempt, wanted: &Deployment, dir: &Path, fetch: Fetch) -> Option<Result<String, String>> {
+    let from = wanted.from.as_deref()?;
+    let began = Instant::now();
+    let fetched = fetch(from, &wanted.path, dir);
+    attempt.say(serde_json::json!({
+        "kind": "fetch",
+        "from": from,
+        "path": wanted.path,
+        "ok": fetched.is_ok(),
+        "seconds": began.elapsed().as_secs_f64(),
+        "why": fetched.as_ref().err(),
+    }));
+    Some(fetched)
+}
+
+/// What the call of `command` came to, and what it is held for. Held is an answer only with
+/// what is held, the id to approve, and that is another than the id `approved`: a command
+/// that says it is held without one has failed, and its output says why.
+fn answer(called: &mut Called, command: &str, approved: Option<&str>) -> (Outcome, Option<hold::Hold>) {
+    let outcome = match called.stopped {
+        Some(_) => Outcome::Failed,
+        None => Outcome::of(called.exit),
+    };
+    if outcome != Outcome::Held {
+        return (outcome, None);
+    }
+    let said = match hold::Hold::of(called.places.as_ref()) {
+        Ok(hold) if approved != Some(hold.id.as_str()) => return (outcome, Some(hold)),
+        Ok(hold) => format!(" for {}, the id it was given as approved", hold.id),
+        Err(why) => format!(", but {why}"),
+    };
+    called
+        .output
+        .push_str(&format!("{command}: it said it is held (exit {}){said}\n", hold::HELD));
+    (Outcome::Failed, None)
+}
+
+/// An attempt that ended, and what it came to.
+struct Ended {
+    outcome: Outcome,
+    /// What the command holds for now, when that was its answer.
+    held: Option<hold::Hold>,
+    because: Because,
+    /// What authorized the id it was given to act on, when it was given one.
+    authorized: Option<hold::Authorized>,
+    called: Called,
+}
+
+impl Ended {
+    /// Count the attempt, and record it when its answer is new. Returns the record it wrote,
+    /// and the one that holds the answer: that one, or the earlier one it repeats.
+    fn recorded(
+        &self,
+        dir: &Path,
+        wanted: &Deployment,
+        options: &RunOptions,
+    ) -> Result<(Option<String>, String), String> {
+        let called = &self.called;
+        let (exit, started) = (called.exit, timestamp(called.started));
+        let held = self.held.as_ref().map(|hold| hold.id.clone());
+        let (output_tail, output_cut) = tail(&called.output);
+        let reason = reason(called.places.as_ref(), &output_tail);
+        let previous: Option<Attempts> = read_json(&dir.join("attempts.json"))?;
+        let before = previous.as_ref().filter(|p| p.path == wanted.path).map(|p| Before {
+            attempts: p.attempts,
+            first: &p.first_attempt,
+            record: &p.record,
+            repeated: p.outcome == self.outcome && p.exit == exit && p.held == held,
+        });
+        let count = count_attempt(before, &started, options.force);
+        let (written, holds) = kept(dir, "records", called.started, &count, || DeployRecord {
+            deployment: wanted.name.clone(),
             commit: wanted.commit.clone(),
             path: wanted.path.clone(),
             command: wanted.command.clone(),
-            due: Some(because),
-            outcome,
+            due: Some(self.because.clone()),
+            outcome: self.outcome,
             exit,
-            stopped,
-            attempts,
-            first_attempt: first_attempt.clone(),
-            started: timestamp(started),
-            finished: timestamp(finished),
-            by: if options.agent { "agent" } else { "hand" }.into(),
+            stopped: called.stopped.clone(),
+            attempts: count.attempts,
+            first_attempt: count.first.clone(),
+            started: started.clone(),
+            finished: timestamp(called.finished),
+            by: super::by(options.agent),
             forced: options.force,
-            places,
-            places_cut,
+            places: called.places.clone(),
+            places_cut: called.places_cut,
             output_tail,
             output_cut,
-            held: held.clone(),
-            authorized: authorized.clone().filter(|_| approved.is_some()),
-        };
-        let file = format!("{id}.json");
-        let store = DirectoryStore::new(dir.join("records"));
-        provable_records::create(&store, &Name::new(file.clone()).map_err(|e| e.to_string())?, &record)
-            .map_err(|e| e.to_string())?;
-        Some(file)
-    };
-    let began = record
-        .clone()
-        .or_else(|| same_path.map(|p| p.record.clone()))
-        .unwrap_or_default();
-    replace_json(
-        &dir.join("attempts.json"),
-        &Attempts {
+            held: self.held.clone(),
+            authorized: self.authorized.clone(),
+        })?;
+        let attempts = Attempts {
             path: wanted.path.clone(),
             command: Some(wanted.command.clone()),
             commit: wanted.commit.clone(),
-            outcome,
+            outcome: self.outcome,
             exit,
-            held: held_id,
-            attempts,
-            first_attempt,
-            last_attempt: timestamp(started),
-            record: began.clone(),
-            reason: said_reason,
-        },
-    )?;
-    match &held {
-        // The hold the agent then waits on. An id named before keeps when it was first named.
-        Some(hold) => {
-            let before = holding.as_ref().filter(|before| before.hold.id == hold.id);
-            replace_json(
-                &dir.join("held.json"),
-                &crate::hold::Held {
-                    path: wanted.path.clone(),
-                    command: wanted.command.clone(),
-                    commit: wanted.commit.clone(),
-                    hold: hold.clone(),
-                    since: before.map_or_else(|| timestamp(started), |before| before.since.clone()),
-                    record: before.map_or_else(|| began.clone(), |before| before.record.clone()),
-                },
-            )?;
-        }
-        None if outcome == Outcome::Deployed => {
-            let _ = fs::remove_file(dir.join("held.json"));
-        }
-        None => {}
+            held,
+            attempts: count.attempts,
+            first_attempt: count.first,
+            last_attempt: started,
+            record: holds.clone(),
+            reason,
+        };
+        replace_json(&dir.join("attempts.json"), &attempts)?;
+        Ok((written, holds))
     }
-    if outcome == Outcome::Held {
-        // Nothing to try again until someone approves, which marks it pending.
-        let _ = fs::remove_file(dir.join("pending"));
-    } else if outcome == Outcome::Deployed {
-        replace_json(
-            &dir.join("deployed.json"),
-            &Deployed {
+
+    /// Leave the deployment as the attempt's answer has it: deployed, held until someone
+    /// approves, or still to be tried. `record` holds that answer, and `holding` is what the
+    /// deployment was held for before.
+    fn leaves(
+        &self,
+        dir: &Path,
+        wanted: &Deployment,
+        record: String,
+        holding: Option<&hold::Held>,
+    ) -> Result<(), String> {
+        if let Some(hold) = &self.held {
+            // The hold the agent then waits on. An id named before keeps when it was first named.
+            let before = holding.filter(|before| before.hold.id == hold.id);
+            let held = hold::Held {
+                path: wanted.path.clone(),
+                command: wanted.command.clone(),
+                commit: wanted.commit.clone(),
+                hold: hold.clone(),
+                since: before.map_or_else(|| timestamp(self.called.started), |before| before.since.clone()),
+                record: before.map_or(record, |before| before.record.clone()),
+            };
+            replace_json(&dir.join("held.json"), &held)?;
+        } else if self.outcome == Outcome::Deployed {
+            let _ = fs::remove_file(dir.join("held.json"));
+            let deployed = Deployed {
                 path: wanted.path.clone(),
                 commit: wanted.commit.clone(),
-                record: began,
-            },
-        )?;
+                record,
+            };
+            replace_json(&dir.join("deployed.json"), &deployed)?;
+        } else {
+            return mark_pending(dir);
+        }
+        // Deployed; or held, with nothing to try again until someone approves, which marks it
+        // pending.
         let _ = fs::remove_file(dir.join("pending"));
-    } else {
-        mark_pending(&dir)?;
+        Ok(())
     }
-    Ok(Ran::Attempted {
-        outcome,
-        exit,
-        record,
-        output,
-        held,
-        authorized: authorized.filter(|_| approved.is_some()),
-    })
 }

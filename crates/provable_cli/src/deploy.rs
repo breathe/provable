@@ -253,6 +253,21 @@ impl Outcome {
             _ => Outcome::Failed,
         }
     }
+
+    /// The state of the step that came to it.
+    fn state(self) -> &'static str {
+        match self {
+            Outcome::Deployed => "Succeeded",
+            Outcome::NotYet => "NotYet",
+            Outcome::Held => "Held",
+            Outcome::Failed => "Failed",
+        }
+    }
+}
+
+/// Who ran a command, as a record says it: the machine's agent, or a person or a script.
+fn by(agent: bool) -> String {
+    if agent { "agent" } else { "hand" }.to_owned()
 }
 
 /// One change of outcome for a wanted path: written once, never changed.

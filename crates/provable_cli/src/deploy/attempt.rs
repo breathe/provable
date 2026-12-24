@@ -2,6 +2,7 @@
 
 use super::{COMMIT_VARIABLE, DEFAULT_TIMEOUT, Deployment, LOG_LIMIT, REPORT_VARIABLE};
 use crate::said::cut;
+use provable_judgement::Attempted;
 use provable_records::files;
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::runs::{self, RunRecord};
@@ -214,9 +215,12 @@ impl Attempt {
         let _ = crate::events::say(&self.run_dir(), self.step, event);
     }
 
-    /// The step's end: its event, then its record; the log held to its limit; and the
-    /// attempts before it held to how many are kept.
-    pub(super) fn end(self, state: &str, outcome: &str, exit: Option<i32>) {
+    /// The step's end: its event, then its record, with the `outcome` as the deployment's
+    /// own records say it; the log held to its limit; and the attempts before it held to how
+    /// many are kept.
+    pub(super) fn end(self, state: &str, outcome: &impl Serialize, exit: Option<i32>) {
+        let outcome = serde_json::to_value(outcome).expect("plain data");
+        let outcome = outcome.as_str().unwrap_or_default();
         let state = match self.processes.borrow().is_empty() {
             true if state != "Succeeded" => "NotStarted",
             _ => state,
@@ -259,6 +263,25 @@ impl Attempt {
         let _ = fs::remove_dir_all(self.run_dir().join(".provable"));
         forget_attempts(&self.dir, self.step);
     }
+}
+
+/// Keep the record of an attempt that began at `started`, in `folder` of the deployment's,
+/// when `count` says its answer is new. Returns the name of the record written, and of the
+/// one that holds the answer: that one, or the earlier one.
+pub(super) fn kept<R: Schema + Serialize>(
+    dir: &Path,
+    folder: &str,
+    started: SystemTime,
+    count: &Attempted,
+    record: impl FnOnce() -> R,
+) -> Result<(Option<String>, String), String> {
+    if let Some(recorded) = &count.recorded {
+        return Ok((None, recorded.clone()));
+    }
+    let file = format!("{}.json", crate::check::run_id(started));
+    let name = Name::new(file.clone()).map_err(|e| e.to_string())?;
+    provable_records::create(&DirectoryStore::new(dir.join(folder)), &name, &record()).map_err(|e| e.to_string())?;
+    Ok((Some(file.clone()), file))
 }
 
 /// Hold the runs of `step` kept in a deployment's folder to their number: beyond the newest

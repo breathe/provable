@@ -153,6 +153,46 @@ pub fn judge_putting_back(before: Option<&str>, failed: &str) -> Option<MayDeplo
     })
 }
 
+/// The attempts at one path so far, as they were last recorded.
+#[derive(Debug, Clone, Copy)]
+pub struct Before<'a> {
+    pub attempts: u64,
+    /// When the first of them began.
+    pub first: &'a str,
+    /// The record that holds the answer they last gave.
+    pub record: &'a str,
+    /// Whether the attempt that just ended gave that answer again.
+    pub repeated: bool,
+}
+
+/// The attempts at one path, the one that just ended included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempted {
+    pub attempts: u64,
+    pub first: String,
+    /// The record that already holds this answer; none when the answer is new and a record
+    /// of it is to be written.
+    pub recorded: Option<String>,
+}
+
+/// Count an attempt that began at `started`. A deployment is tried again and again, so an
+/// attempt that gave the same answer as the one before it is counted and not recorded
+/// again, unless it was `insisted` on.
+pub fn count_attempt(before: Option<Before>, started: &str, insisted: bool) -> Attempted {
+    match before {
+        None => Attempted {
+            attempts: 1,
+            first: started.to_owned(),
+            recorded: None,
+        },
+        Some(before) => Attempted {
+            attempts: before.attempts + 1,
+            first: before.first.to_owned(),
+            recorded: (before.repeated && !insisted).then(|| before.record.to_owned()),
+        },
+    }
+}
+
 /// One answer of a deployment's verify command about a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Proven<'a> {
@@ -294,6 +334,34 @@ mod tests {
                         !newer.iter().any(|p| good.contains(&p.path) && p.verified.is_some()),
                         "{seen:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Over every short series of answers, with and without insisting: each attempt is
+    /// counted, the first keeps its time, a new record is wanted exactly when the answer
+    /// changed or was insisted on, and a repeat names the record that holds its answer.
+    #[test]
+    fn an_answer_is_recorded_when_it_changes_and_counted_each_time() {
+        for series in 0..3usize.pow(4) {
+            for insisted in [false, true] {
+                let answers: Vec<usize> = (0..4).map(|at| series / 3usize.pow(at) % 3).collect();
+                let mut last: Option<(Attempted, String)> = None;
+                for (at, answer) in answers.iter().enumerate() {
+                    let repeated = at > 0 && answers[at - 1] == *answer;
+                    let before = last.as_ref().map(|(attempted, record)| Before {
+                        attempts: attempted.attempts,
+                        first: &attempted.first,
+                        record,
+                        repeated,
+                    });
+                    let now = count_attempt(before, &format!("at {at}"), insisted);
+                    assert_eq!((now.attempts, now.first.as_str()), (at as u64 + 1, "at 0"));
+                    assert_eq!(now.recorded.is_none(), insisted || !repeated, "{answers:?} at {at}");
+                    let record = now.recorded.clone().unwrap_or(format!("{answer} from {at}"));
+                    assert!(record.starts_with(&format!("{answer} from ")), "{answers:?} at {at}");
+                    last = Some((now, record));
                 }
             }
         }

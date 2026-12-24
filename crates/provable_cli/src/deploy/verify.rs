@@ -1,10 +1,12 @@
 //! `provable deploy verify`: look whether each place runs what was deployed.
 
-use super::attempt::{Attempt, Called, InHand, call, left_open, tail};
+use super::attempt::{Attempt, Called, InHand, call, kept, left_open, tail};
 use super::store::hold_verified;
-use super::{Deployed, NOT_YET, folder, machine_routes, read_json, read_told, read_wanted, undone};
+use super::{Deployed, Deployment, NOT_YET, folder, machine_routes, read_json, read_told, read_wanted, undone};
+use crate::channel::{self, VerifiedRef};
+use provable_judgement::{Before, count_attempt};
+use provable_records::Schema;
 use provable_records::files::replace_json;
-use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -20,6 +22,25 @@ pub enum Proof {
     NotYet,
     /// Anything else, or stopped: some place does not run it.
     Failed,
+}
+
+impl Proof {
+    fn of(called: &Called) -> Proof {
+        match (&called.stopped, called.exit) {
+            (None, Some(0)) => Proof::Verified,
+            (None, Some(NOT_YET)) => Proof::NotYet,
+            _ => Proof::Failed,
+        }
+    }
+
+    /// The state of the step that came to it.
+    fn state(self) -> &'static str {
+        match self {
+            Proof::Verified => "Succeeded",
+            Proof::NotYet => "NotYet",
+            Proof::Failed => "Failed",
+        }
+    }
 }
 
 /// One change of what the verify command says of a deployed path: written once, never changed.
@@ -112,88 +133,11 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
     };
 
     let attempt = Attempt::begin(&dir, name, "verify");
-    let Called {
-        started,
-        finished,
-        exit,
-        stopped,
-        output,
-        places,
-        places_cut,
-    } = call(&attempt, None, verify, &wanted, None);
-    let outcome = match (&stopped, exit) {
-        (None, Some(0)) => Proof::Verified,
-        (None, Some(NOT_YET)) => Proof::NotYet,
-        _ => Proof::Failed,
-    };
-    attempt.end(
-        match outcome {
-            Proof::Verified => "Succeeded",
-            Proof::NotYet => "NotYet",
-            Proof::Failed => "Failed",
-        },
-        serde_json::to_value(outcome)
-            .ok()
-            .as_ref()
-            .and_then(|word| word.as_str())
-            .unwrap_or_default(),
-        exit,
-    );
-    let (output_tail, output_cut) = tail(&output);
+    let called = call(&attempt, None, verify, &wanted, None);
+    let outcome = Proof::of(&called);
+    attempt.end(outcome.state(), &outcome, called.exit);
 
-    let previous: Option<Verification> = read_json(&dir.join("verification.json"))?;
-    let same = previous
-        .as_ref()
-        .filter(|p| p.path == wanted.path && p.command == *verify);
-    let attempts = same.map_or(0, |p| p.attempts) + 1;
-    let first_attempt = same.map_or_else(|| timestamp(started), |p| p.first_attempt.clone());
-    let record = if same.is_some_and(|p| p.outcome == outcome && p.exit == exit) {
-        None
-    } else {
-        let file = format!("{}.json", crate::check::run_id(started));
-        let record = VerifyRecord {
-            deployment: name.to_owned(),
-            commit: wanted.commit.clone(),
-            path: wanted.path.clone(),
-            command: verify.clone(),
-            deployed_by: deployed.record.clone(),
-            outcome,
-            exit,
-            stopped,
-            attempts,
-            first_attempt: first_attempt.clone(),
-            started: timestamp(started),
-            finished: timestamp(finished),
-            by: if agent { "agent" } else { "hand" }.into(),
-            places,
-            places_cut,
-            output_tail,
-            output_cut,
-        };
-        let store = DirectoryStore::new(dir.join("verifications"));
-        provable_records::create(&store, &Name::new(file.clone()).map_err(|e| e.to_string())?, &record)
-            .map_err(|e| e.to_string())?;
-        Some(file)
-    };
-    // The record that holds this answer: the one just written, or the one before.
-    let proven = record
-        .clone()
-        .or_else(|| same.map(|p| p.record.clone()))
-        .unwrap_or_default();
-    replace_json(
-        &dir.join("verification.json"),
-        &Verification {
-            path: wanted.path.clone(),
-            commit: wanted.commit.clone(),
-            command: verify.clone(),
-            outcome,
-            exit,
-            attempts,
-            first_attempt,
-            last_attempt: timestamp(started),
-            record: proven.clone(),
-        },
-    )?;
+    let (record, holds) = recorded(&dir, &wanted, verify, &deployed, (outcome, &called), agent)?;
     if outcome == Proof::Verified
         && let Err(why) = hold_verified(&dir, &wanted.path)
     {
@@ -204,42 +148,99 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
     // A path an undo went back to was published when it first verified, and is not said to
     // be the newest again.
     let back = read_told(&dir)?.map_or(Ok(None), |told| undone(&dir, &told))?.is_some();
-    let authority = wanted.verified_authority.as_ref().filter(|_| !back);
-    let published = match (authority, outcome) {
-        (Some(authority), Proof::Verified) => Some(match &wanted.repository {
-            // The key is had by name, for this one publication.
-            Some(repository) => machine_routes(wanted.routes.as_deref())
-                .and_then(|routes| crate::channel::Held::of(&routes, authority, "the deployment's verified authority"))
-                .and_then(|held| {
-                    crate::channel::publish_verified(
-                        Path::new(repository),
-                        &crate::channel::Proved {
-                            target: &wanted.target,
-                            commit: &wanted.commit,
-                            path: &wanted.path,
-                            deployment: name,
-                            record: &proven,
-                        },
-                        &crate::channel::Publication {
-                            remote: wanted.verified_remote.as_deref(),
-                            key: held.key.as_deref(),
-                            hardware: held.hardware.as_ref(),
-                            ..Default::default()
-                        },
-                    )
-                }),
-            None => Err(
-                "the channel's repository is not on this machine, and what is verified is published to a ref of it"
-                    .into(),
-            ),
-        }),
+    let published = match &wanted.verified_authority {
+        Some(authority) if outcome == Proof::Verified && !back => Some(publish(&wanted, authority, &holds)),
         _ => None,
     };
     Ok(Verified::Attempted {
         outcome,
-        exit,
+        exit: called.exit,
         record,
-        output,
+        output: called.output,
         published,
     })
+}
+
+/// Count this answer, and record it when it is new. Returns the record written, and the one
+/// that holds the answer: that one, or the earlier one it repeats.
+fn recorded(
+    dir: &Path,
+    wanted: &Deployment,
+    verify: &str,
+    deployed: &Deployed,
+    (outcome, called): (Proof, &Called),
+    agent: bool,
+) -> Result<(Option<String>, String), String> {
+    let (exit, started) = (called.exit, timestamp(called.started));
+    let (output_tail, output_cut) = tail(&called.output);
+    let previous: Option<Verification> = read_json(&dir.join("verification.json"))?;
+    let before = previous
+        .as_ref()
+        .filter(|p| p.path == wanted.path && p.command == verify)
+        .map(|p| Before {
+            attempts: p.attempts,
+            first: &p.first_attempt,
+            record: &p.record,
+            repeated: p.outcome == outcome && p.exit == exit,
+        });
+    let count = count_attempt(before, &started, false);
+    let (written, holds) = kept(dir, "verifications", called.started, &count, || VerifyRecord {
+        deployment: wanted.name.clone(),
+        commit: wanted.commit.clone(),
+        path: wanted.path.clone(),
+        command: verify.to_owned(),
+        deployed_by: deployed.record.clone(),
+        outcome,
+        exit,
+        stopped: called.stopped.clone(),
+        attempts: count.attempts,
+        first_attempt: count.first.clone(),
+        started: started.clone(),
+        finished: timestamp(called.finished),
+        by: super::by(agent),
+        places: called.places.clone(),
+        places_cut: called.places_cut,
+        output_tail,
+        output_cut,
+    })?;
+    let verification = Verification {
+        path: wanted.path.clone(),
+        commit: wanted.commit.clone(),
+        command: verify.to_owned(),
+        outcome,
+        exit,
+        attempts: count.attempts,
+        first_attempt: count.first,
+        last_attempt: started,
+        record: holds.clone(),
+    };
+    replace_json(&dir.join("verification.json"), &verification)?;
+    Ok((written, holds))
+}
+
+/// Publish that the wanted path verified, as `record` says, signed by `authority`, which is
+/// had by name for this one publication.
+fn publish(wanted: &Deployment, authority: &str, record: &str) -> Result<VerifiedRef, String> {
+    let repository = wanted
+        .repository
+        .as_ref()
+        .ok_or("the channel's repository is not on this machine, and what is verified is published to a ref of it")?;
+    let routes = machine_routes(wanted.routes.as_deref())?;
+    let held = channel::Held::of(&routes, authority, "the deployment's verified authority")?;
+    channel::publish_verified(
+        Path::new(repository),
+        &channel::Proved {
+            target: &wanted.target,
+            commit: &wanted.commit,
+            path: &wanted.path,
+            deployment: &wanted.name,
+            record,
+        },
+        &channel::Publication {
+            remote: wanted.verified_remote.as_deref(),
+            key: held.key.as_deref(),
+            hardware: held.hardware.as_ref(),
+            ..Default::default()
+        },
+    )
 }
