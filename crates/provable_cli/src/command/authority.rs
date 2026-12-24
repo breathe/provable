@@ -2,10 +2,10 @@
 
 use crate::{Done, ended, status_of, zero_if};
 use provable_cli::asked::AuthorityAsked;
-use provable_cli::audit::{Declared, Use, last_uses};
 use provable_cli::deploy::machine_routes;
 use provable_cli::nix::{DeclaredCache, Nix, NixCli, Target};
 use provable_cli::{authorities, channel, print, println};
+use provable_observation::audit::{Declared, Use, last_uses};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -150,7 +150,7 @@ fn audit(routes: Option<&str>, flake: &Path, state: Option<PathBuf>) -> Result<u
     let variables: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
         .collect();
-    let report = provable_cli::audit::audit(&routes, &declared, &uses, &variables, &|authority| {
+    let report = provable_observation::audit::audit(&routes, &declared, &uses, &variables, &|authority| {
         routes.public_key(authority)
     });
     print!("{report}");

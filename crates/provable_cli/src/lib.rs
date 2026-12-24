@@ -13,7 +13,6 @@ pub mod answer;
 pub mod ask;
 pub mod asked;
 pub mod attempt;
-pub mod audit;
 pub mod authorities;
 pub mod brought;
 pub mod build;

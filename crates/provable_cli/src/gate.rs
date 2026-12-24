@@ -886,8 +886,11 @@ pub fn judge(
 /// The next step of each list of keys the target pins on its way to post-quantum keys;
 /// `built` are those a required build must be signed by.
 fn next_keys(options: &GateOptions, target: &crate::nix::Target, built: &[String]) -> Vec<String> {
-    let algorithms =
-        |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
+    let algorithms = |keys: &[String]| -> Vec<String> {
+        keys.iter()
+            .map(|key| provable_observation::audit::algorithm_of(key))
+            .collect()
+    };
     let mut next = vec![];
     if target.has_channel() {
         let list = format!("provable.targets.{}.channelKeys", options.target);

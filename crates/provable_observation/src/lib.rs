@@ -1,5 +1,6 @@
 //! Readings of named resources (docs/design.md, Crates): each reads one, and changes none.
 //!
+//! - `audit`: what this machine can act as, against what a flake declares and what was used.
 //! - `earlier`: an earlier run of the same tree, read from a state folder's runs.
 //! - `keys`: how well checks' keys hold, read from rechecks and observed reads.
 //! - `marks`: marked data planted where checks should not read, and scans of what a step
@@ -9,6 +10,7 @@
 //!   before it is believed.
 //! - `reads`: what a check read of its inputs, kept to predict when a changed file was not read.
 
+pub mod audit;
 pub mod earlier;
 pub mod keys;
 pub mod marks;

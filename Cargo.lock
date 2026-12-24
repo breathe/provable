@@ -553,6 +553,7 @@ dependencies = [
  "provable-observe",
  "provable-records",
  "provable-steps",
+ "provable-trust",
  "serde",
  "serde_json",
  "tempfile",

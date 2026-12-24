@@ -14,6 +14,7 @@ provable-judgement.workspace = true
 provable-observe.workspace = true
 provable-records.workspace = true
 provable-steps.workspace = true
+provable-trust.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
