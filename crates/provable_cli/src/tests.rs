@@ -22526,8 +22526,8 @@ fn a_borrower_that_never_gives_back() {
 #[test]
 fn a_service_comes_back_though_its_borrower_is_killed() {
     let work = tempfile::tempdir().unwrap();
-    let folder = work.path().join("provable-service");
-    fs::create_dir(&folder).unwrap();
+    let folder = work.path().join(".local/state/provable-service");
+    fs::create_dir_all(&folder).unwrap();
     let (log, go) = (work.path().join("log"), work.path().join("go"));
     let says = |word: &str| format!("append {} {word}", log.display());
     let stop = acts(work.path(), "stop", &[&says("stop")]);
@@ -22565,7 +22565,7 @@ fn a_service_comes_back_though_its_borrower_is_killed() {
     let mut borrower = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "tests::a_borrower_that_never_gives_back", "--nocapture"])
         .env(BORROWS, "app")
-        .env("XDG_STATE_HOME", work.path())
+        .env("HOME", work.path())
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -24571,10 +24571,7 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
         .expect("the provable command is built beside this test program");
     let command = |arguments: &[&str]| {
         let mut command = std::process::Command::new(&provable);
-        command
-            .args(arguments)
-            .env("XDG_STATE_HOME", home.path())
-            .env("HOME", home.path());
+        command.args(arguments).env("HOME", home.path());
         command
     };
     let run = |arguments: &[&str]| {
@@ -24748,7 +24745,6 @@ fn a_deployment_run_by_hand_is_in_the_deployments_log_too() {
     let run = |arguments: &[&str]| {
         let output = std::process::Command::new(&provable)
             .args(arguments)
-            .env("XDG_STATE_HOME", home.path())
             .env("HOME", home.path())
             .output()
             .unwrap();

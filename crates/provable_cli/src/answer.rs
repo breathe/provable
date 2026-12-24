@@ -39,7 +39,7 @@ pub struct Proves {
     pub target: String,
     /// The keys a request must be signed by.
     pub signed_by: Vec<String>,
-    /// The folder it keeps its state in ([`default_state`]).
+    /// The folder it keeps its state in (`~/.local/state/provable-prove`).
     pub state: PathBuf,
     /// The provable that builds, and checks what is not checked by one it builds.
     pub provable: PathBuf,
@@ -60,12 +60,6 @@ pub enum Came {
     Refused(String),
     /// It could not be tried now, and why. It is tried at the next look.
     Later(String),
-}
-
-/// `~/.local/state/provable-prove`.
-pub fn default_state() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(PathBuf::from(home).join(".local/state/provable-prove"))
 }
 
 /// A request that stands: its own commit, and its ref.

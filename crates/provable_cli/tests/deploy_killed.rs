@@ -90,7 +90,6 @@ fn a_killed_runs_command_is_waited_for(service: Option<&str>) {
         Command::new(provable())
             .args(["deploy", "run", "app"])
             .env("HOME", work.path())
-            .env("XDG_STATE_HOME", &state)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

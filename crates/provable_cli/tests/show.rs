@@ -178,7 +178,6 @@ fn every_commands_help_is_said_and_nothing_is_done() {
             .current_dir(&empty)
             .env("HOME", empty.path())
             .env_remove("XDG_CACHE_HOME")
-            .env_remove("XDG_STATE_HOME")
             .output()
             .unwrap();
         assert!(asked.status.success(), "{command}: {asked:?}");
@@ -187,6 +186,23 @@ fn every_commands_help_is_said_and_nothing_is_done() {
         assert_eq!(problems, "", "{command}");
         assert_eq!(empty.path().read_dir().unwrap().count(), 0, "{command} left something");
     }
+}
+
+/// The jobs of a machine take turns whatever each was started by, a service or a shell, so
+/// its folder of turns is the same one whatever the environment says of folders.
+#[test]
+fn a_machines_turns_are_in_one_folder_whatever_the_environment() {
+    let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let lock = home.path().join(".local/state/provable-turns/job.lock");
+    let ran = Command::new(provable())
+        .args(["machine", "turn", "job", "--", "true"])
+        .env("HOME", home.path())
+        .env("XDG_STATE_HOME", other.path())
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(lock.is_file(), "{ran:?}");
+    assert_eq!(other.path().read_dir().unwrap().count(), 0);
 }
 
 /// A reader that has read enough closes the pipe, and that changes nothing of what the

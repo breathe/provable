@@ -121,7 +121,7 @@ say. When one is unset or empty, its file is read (`provable/machine.json`, File
 | `PROVABLE_AUTHORITIES` | How this machine has each authority, without `--authority` or `--routes`: the whole path of the machine's routes file (The routes file), or `NAME=FILE`, several separated by commas. |
 | `PROVABLE_HINTS` | The machines that `admit` and `take` tell to look, without `--hint`: `HOST:PORT`, several separated by commas. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
-| `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
+| `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. What a machine keeps for its user is under `$HOME/.local/state`, and no other variable moves it. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
 | `NIX_STATE_DIR` | Nix's state folder, as Nix reads it: where a check's step reads the store's database (`db/db.sqlite`) for what each phase added (`output.store`). `/nix/var/nix` when unset. |
 | `AWS_*` | Not read, and not passed on: every `nix` provable starts has the static keys, session, profile and role variables removed, its shared credentials and configuration files pointed away from the user's (`/dev/null`) and the instance metadata service turned off, so a cache or a fetch gets credentials only as an authority (`--authority`). |
@@ -412,15 +412,13 @@ A channel's ref is a flake that others take as an input
 
 ### The machine and its user
 
-`<user>` is `XDG_STATE_HOME`, or `~/.local/state`.
-
 | Path | Holds | Schema | Described in |
 |---|---|---|---|
 | `provable/machine.json` in `XDG_CONFIG_HOME`, or `~/.config` | What the machine knows of itself, for when no variable says; written by its configuration | `provable.machine` | [machine.rs](../crates/provable_cli/src/machine.rs) |
-| `<user>/provable-service/<name>.json` | A service a check may borrow; written by the machine's configuration | `provable.service` | [service.rs](../crates/provable_effect/src/service.rs) |
-| `<user>/provable-service/<label>.lock` | Who has the service's turn, or had it last | | [service.rs](../crates/provable_effect/src/service.rs) |
-| `<user>/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
-| `<user>/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
+| `~/.local/state/provable-service/<name>.json` | A service a check may borrow; written by the machine's configuration | `provable.service` | [service.rs](../crates/provable_effect/src/service.rs) |
+| `~/.local/state/provable-service/<label>.lock` | Who has the service's turn, or had it last | | [service.rs](../crates/provable_effect/src/service.rs) |
+| `~/.local/state/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
+| `~/.local/state/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
 | `~/.local/state/provable-prove/<name>.*` | What a machine that proves for a gate elsewhere keeps for a repository: the requests it answered and those it told to wait, and the records of what it ran | | [answer.rs](../crates/provable_cli/src/answer.rs) |
 | `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_cli/src/marks.rs) |
 | `/etc/provable/root.json` | What the machine declares of root | | [root.rs](../crates/provable_cli/src/root.rs) |

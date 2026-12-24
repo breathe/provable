@@ -351,6 +351,15 @@ impl std::fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// Where a machine keeps `what` for its user, `~/.local/state/provable-<what>`; none when no
+/// `HOME` says whose. No other variable moves it: a deployment's agent, a check and a person's
+/// shell are to find the same folder, and each has an environment of its own.
+pub fn machine_state(what: &str) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    let state = std::path::Path::new(&home).join(".local/state");
+    Some(state.join(format!("provable-{what}")))
+}
+
 /// `time` as a name has it: [`timestamp`]'s letters and digits, `20261123T101500123Z`, so
 /// names that begin with one come in the order of their times.
 pub fn stamp(time: std::time::SystemTime) -> String {

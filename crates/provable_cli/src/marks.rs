@@ -54,11 +54,9 @@ pub use provable_judgement::{Scanned, Seen};
 /// The most markers one step's record lists: a file full of them says so and no more.
 pub const SEEN_LIMIT: usize = 100;
 
-/// Where this machine's markers are written down: `$HOME/.local/state/provable-marks`.
+/// Where this machine's markers are written down.
 pub fn default_root() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".local/state/provable-marks"))
+    provable_steps::machine_state("marks")
 }
 
 /// The marker these 17 bytes spell: five bits to a character.

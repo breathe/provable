@@ -723,15 +723,9 @@ pub fn held(label: &str) -> Option<Turn> {
     }
 }
 
-/// Where a machine keeps what it knows of its services, and their locks:
-/// `<state>/provable-service`, where `<state>` is `XDG_STATE_HOME` or `~/.local/state`.
+/// Where a machine keeps what it knows of its services, and their locks.
 pub fn folder() -> Result<PathBuf, String> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .ok_or("no state folder: set HOME or XDG_STATE_HOME")?;
-    Ok(state.join("provable-service"))
+    provable_steps::machine_state("service").ok_or("HOME is not set".into())
 }
 
 /// A service as a machine declares it: `<folder>/<name>.json`, written by whatever

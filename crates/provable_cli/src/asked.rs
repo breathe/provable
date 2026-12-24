@@ -15,6 +15,7 @@ use crate::nix::CacheOverride;
 use crate::run::RunOptions;
 use crate::subject::Of;
 use provable_observation::observer::Asked;
+use provable_steps::machine_state;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1139,7 +1140,7 @@ fn machine(command: &str, mut given: Given) -> Result<Request, String> {
         }
         "answer" => {
             let mut turn = turn(&mut given)?;
-            let state = given.path("--state")?.or_else(crate::answer::default_state);
+            let state = given.path("--state")?.or_else(|| machine_state("prove"));
             let mut proves = crate::answer::Proves {
                 name: String::new(),
                 url: given.needed("--url")?,
@@ -1181,7 +1182,7 @@ fn now() -> u64 {
 
 /// The turn a job of this machine's takes, but whose it is.
 fn turn(given: &mut Given) -> Result<crate::turn::Asked, String> {
-    let root = given.path("--turns")?.or_else(crate::turn::default_root);
+    let root = given.path("--turns")?.or_else(|| machine_state("turns"));
     Ok(crate::turn::Asked {
         root: root.ok_or_else(|| given.wrong("HOME is not set"))?,
         name: String::new(),

@@ -296,11 +296,9 @@ pub struct Deployed {
     pub record: String,
 }
 
-/// `~/.local/state/provable-deploy`, from `HOME`.
+/// Where this machine's deployments are kept.
 pub fn default_root() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".local/state/provable-deploy"))
+    provable_steps::machine_state("deploy")
 }
 
 /// The folder of the deployment `name`, which holds its attempts as runs: what a sample of

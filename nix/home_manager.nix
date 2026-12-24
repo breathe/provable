@@ -420,7 +420,7 @@ in
                     );
                   in
                   ''
-                    services="''${XDG_STATE_HOME:-$HOME/.local/state}/provable-service"
+                    services="$HOME/.local/state/provable-service"
                     run mkdir -p "$services"
                     run install -m 444 ${declared} "$services/${name}.json"
                     installed="$HOME/Library/LaunchAgents/${service.label}.plist"

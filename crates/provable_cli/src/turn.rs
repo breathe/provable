@@ -78,17 +78,6 @@ impl Turn {
     }
 }
 
-/// `~/.local/state/provable-turns`, or under `XDG_STATE_HOME`.
-pub fn default_root() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_STATE_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?)
-            .join(".local")
-            .join("state"),
-    };
-    Some(base.join("provable-turns"))
-}
-
 fn running(root: &Path, name: &str) -> bool {
     match File::options().write(true).open(root.join(format!("{name}.lock"))) {
         // Held by the job's own process: the lock is let go when that ends, however it ends.
