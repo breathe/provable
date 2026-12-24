@@ -12,7 +12,7 @@
 
 use crate::StepRecord;
 use provable_records::files::{listed, read};
-use provable_records::{Error, Schema, decode};
+use provable_records::{Error, Name, Schema, Store, decode};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -166,6 +166,30 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
+    /// Say in `store`, before any step of `run`, what it is: a reader that started it can then
+    /// find it while it runs, before any step has a log.
+    pub fn begin(
+        store: &dyn Store,
+        run: &str,
+        started: SystemTime,
+        command: &str,
+        checks: Vec<String>,
+        subject: Option<&Subject>,
+    ) -> Result<(), String> {
+        let name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
+        let begun = RunRecord {
+            run: run.to_owned(),
+            pid: std::process::id(),
+            started: crate::timestamp(started),
+            command: command.to_owned(),
+            checks,
+            subject: subject.cloned(),
+        };
+        provable_records::create(store, &name, &begun)
+            .map(drop)
+            .map_err(|e| format!("{name}: {e}"))
+    }
+
     /// Whether the run means to run `check`: by its name, or as a member of a family it
     /// names.
     pub fn plans(&self, check: &str) -> bool {

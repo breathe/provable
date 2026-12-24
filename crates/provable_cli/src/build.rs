@@ -11,7 +11,7 @@ use crate::check::{Outcome, Phases, Report};
 use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
 use crate::step::Ended;
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
-use provable_steps::runs::OfAttempt;
+use provable_steps::runs::{OfAttempt, RunRecord};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -141,16 +141,8 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
 
     // The run says what it is before any step, as a check's does, so a reader finds it
     // while it runs (`provable sample`): an entry's step is read as a check's is.
-    let begun = provable_steps::runs::RunRecord {
-        run: run.clone(),
-        pid: std::process::id(),
-        started: timestamp(SystemTime::now()),
-        command: "build".into(),
-        checks: entries.iter().map(|entry| entry.name.clone()).collect(),
-        subject: subject.clone(),
-    };
-    let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
-    provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
+    let names = entries.iter().map(|entry| entry.name.clone()).collect();
+    RunRecord::begin(&store, &run, SystemTime::now(), "build", names, subject.as_ref())?;
 
     let run_dir = state.join("runs").join(&run);
     // Links holding what is built until it is pushed; removed when the run ends.

@@ -177,17 +177,9 @@ impl Attempt {
     pub(super) fn begin(dir: &Path, deployment: &str, step: &'static str) -> Attempt {
         let started = SystemTime::now();
         let run = provable_steps::runs::run_id(started);
-        let begun = RunRecord {
-            run: run.clone(),
-            pid: std::process::id(),
-            started: timestamp(started),
-            command: "deploy".into(),
-            checks: vec![step.to_owned()],
-            subject: None,
-        };
-        if let Ok(name) = Name::new(format!("runs/{run}/run.json")) {
-            let _ = provable_records::create(&DirectoryStore::new(dir), &name, &begun);
-        }
+        // A deployment goes on without the record: it is for a reader, and decides nothing.
+        let checks = vec![step.to_owned()];
+        let _ = RunRecord::begin(&DirectoryStore::new(dir), &run, started, "deploy", checks, None);
         Attempt {
             dir: dir.to_path_buf(),
             run,

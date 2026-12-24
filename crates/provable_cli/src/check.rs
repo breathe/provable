@@ -749,6 +749,25 @@ fn observing(asked: &provable_observation::observer::Asked, run: &str, run_dir: 
 
 type Observing = Result<provable_observation::observer::Observer, String>;
 
+/// Hold what the checks of `run` read, to the run's end, whatever collects: it is in the
+/// store because the evaluation copied it there, and nothing else holds it. Inputs that a
+/// derivation makes are not there yet, and are built as their check starts. A run whose root
+/// cannot be made goes on, said, as one whose store lock cannot be taken does.
+fn hold_reads(
+    nix: &dyn Nix,
+    cache: &Path,
+    run: &str,
+    specs: &[Spec],
+    given: &BTreeMap<String, Made>,
+) -> Result<roots::RunRoot, String> {
+    let there = |inputs: &&String| Path::new(inputs).starts_with(nix.store()) && Path::new(inputs).exists();
+    let inputs = specs.iter().map(|spec| &spec.inputs).filter(there);
+    let reads: BTreeSet<&String> = inputs.chain(given.values().map(|made| &made.consumed.path)).collect();
+    let reads: Vec<String> = reads.into_iter().cloned().collect();
+    roots::hold_run(nix, cache, run, &reads)
+        .inspect_err(|why| eprintln!("provable: what this run reads is not held from a garbage collection: {why}"))
+}
+
 /// The run named by its state folder and name, once it has begun and holds the store.
 /// `collected` is how long it waited for a collection to let it.
 fn check_begun(
@@ -786,30 +805,10 @@ fn check_begun(
     // Before anything names the run, so nothing can take the folder before it is held.
     let _folder =
         scratch::RunFolder::hold(run).map_err(|error| format!("{}: {error}", scratch::run_folder(run).display()))?;
-    // The run says what it is before any step, so a reader that started it can find it while
-    // it runs, before any step has a log (`provable sample`).
-    let begun = runs::RunRecord {
-        run: run.to_owned(),
-        pid: std::process::id(),
-        started: provable_steps::timestamp(SystemTime::now()),
-        command: crate::sample::made(),
-        checks: specs.iter().map(|s| s.name.clone()).collect(),
-        subject: taken.subject.clone(),
-    };
-    let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
-    provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
-    // What the checks read is in the store because the evaluation copied it there, and
-    // nothing holds it: held from here to the run's end, whatever collects. Inputs that a
-    // derivation makes are not there yet, and are built as their check starts. A run whose
-    // root cannot be made goes on, said, as one whose store lock cannot be taken does.
-    let reads: BTreeSet<String> = specs
-        .iter()
-        .map(|spec| spec.inputs.clone())
-        .filter(|inputs| Path::new(inputs).starts_with(nix.store()) && Path::new(inputs).exists())
-        .chain(given.values().map(|made| made.consumed.path.clone()))
-        .collect();
-    let _reads = roots::hold_run(nix, &options.cache.root, run, &reads.into_iter().collect::<Vec<_>>())
-        .inspect_err(|why| eprintln!("provable: what this run reads is not held from a garbage collection: {why}"));
+    let checks = specs.iter().map(|spec| spec.name.clone()).collect();
+    let command = crate::sample::made();
+    runs::RunRecord::begin(&store, run, SystemTime::now(), &command, checks, taken.subject.as_ref())?;
+    let _reads = hold_reads(nix, &options.cache.root, run, &specs, &given);
     // The machine's status says the run is going on: published beside the run, so that
     // its first step waits for none of it.
     {

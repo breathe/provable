@@ -891,117 +891,135 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .selector
         .wait
         .map(|seconds| started + Duration::from_secs(seconds));
-    // A wait that begins before any run has said what it is (a reader started beside the
-    // run it means to read) waits for one, as it would for anything else, and does not end
-    // on there being nothing yet.
-    let first = loop {
-        match (locate(&asked.state, &asked.check, asked.run.as_deref()), deadline) {
-            (Ok(first), _) => break first,
-            // A run that was named, has said what it is, does not mean to run the step and
-            // is over will never have it: that is known now, not when the time is up.
-            (Err(why), Some(_)) if never(&asked.state, &asked.check, asked.run.as_deref()) => return Err(why),
-            (Err(_), Some(deadline)) if Instant::now() < deadline => std::thread::sleep(POLL),
-            (Err(why), None) => return Err(why),
-            // The time is up and no run began: what was there instead says which of the
-            // ways of there being none this was.
-            (Err(why), Some(_)) => {
-                return Err(format!(
-                    "waited {:.1} s and no run began that has {}: {why}. {}",
-                    started.elapsed().as_secs_f64(),
-                    asked.check,
-                    nothing_yet(&asked.state, &asked.check)
-                ));
-            }
-        }
-    };
+    let first = run_to_read(asked, started, deadline)?;
     // How long the wait went before there was a run to read: none of it is the step's.
     let run_awaited_ms = started.elapsed().as_millis() as u64;
     // What a wait's silence is compared with: the check's recorded runs, and how often this
     // step has woken a reader for silence already.
-    let waits = deadline.is_some();
-    let normal = match waits {
-        true => history(&asked.state, &asked.check, &first.run),
-        false => History::default(),
+    let normal = match deadline {
+        Some(_) => history(&asked.state, &asked.check, &first.run),
+        None => History::default(),
     };
     let earlier = files::within(&asked.state.join("samples").join(&first.run).join(&asked.check))
         .iter()
         .filter_map(|sample| files::json::<Value>(sample))
         .filter(|sample| sample["woke"] == "silence")
         .count() as u32;
-    let policy = waits.then(|| thresholds(&normal, earlier).from);
-    let mut wake: Option<Wake> = None;
-    let (located, found, woke) = loop {
-        let located = locate(&asked.state, &asked.check, Some(&first.run))?;
+    let (located, found, woke, wake) = loop {
         let read_at = provable_steps::timestamp(SystemTime::now());
-        // Whether the process running the run is gone, read before the step: a run that
-        // ended normally has written the step's record by then.
-        let run = Run::of(&asked.state, &located.run);
-        let gone = match said_of(&run) {
-            Some(record) => !alive(record.pid),
-            // A run that ended while it was beginning never said what it runs.
-            None => beginning(&run).is_some_and(|beginning| !alive(beginning.pid)),
+        let (located, found, ended) = looked(asked, &first.run, deadline)?;
+        // Silence that its recorded runs do not make normal is worth a look before the time is
+        // up: a slow step and a stuck one part ways here.
+        let wake = match ended {
+            Some(_) => None,
+            None => silence(&located, &found, &read_at, &normal, earlier)
+                .or_else(|| beginning_overdue(&asked.state, &located.run, &read_at, earlier)),
         };
-        let found = read(&located)?;
-        let any = !selected(&found.events, &asked.selector).is_empty();
-        match deadline {
-            None => break (located, found, "now"),
-            // A reused step will say nothing more, whatever was asked for: a wait ends on
-            // its word that nothing runs here, and is not left to the step's record.
-            Some(_) if reused(&found.events).is_some() => break (located, found, "reused"),
-            Some(_) if any => break (located, found, "event"),
-            Some(_) if found.step_state.is_some() => break (located, found, "end"),
-            // The run's process is gone and the step never ended: it will not end now. A
-            // slow step and a dead one are told apart here, not at the timeout.
-            Some(_) if gone => break (located, found, "gone"),
-            Some(deadline) if Instant::now() >= deadline => break (located, found, "time"),
-            Some(_) => {
-                // Silence that its recorded runs do not make normal is worth a look before
-                // the time is up: a slow step and a stuck one part ways here.
-                wake = silence(&located, &found, &read_at, &normal, earlier)
-                    .or_else(|| beginning_overdue(&asked.state, &located.run, &read_at, earlier));
-                if wake.is_some() {
-                    break (located, found, "silence");
-                }
-                std::thread::sleep(POLL)
-            }
+        match ended.or(wake.is_some().then_some("silence")) {
+            Some(woke) => break (located, found, woke, wake),
+            None => std::thread::sleep(POLL),
         }
     };
-    let waited_ms = started.elapsed().as_millis() as u64;
-    let chosen = selected(&found.events, &asked.selector);
-    let tail: Vec<&str> = {
-        let lines: Vec<&str> = found.log.lines().collect();
-        lines[lines.len().saturating_sub(asked.selector.lines)..].to_vec()
-    };
     let now = SystemTime::now();
-    let at = provable_steps::timestamp(now);
-    let run = Run::of(&asked.state, &located.run);
     let record = SampleRecord {
         run: located.run.clone(),
         check: asked.check.clone(),
-        at: at.clone(),
+        at: provable_steps::timestamp(now),
         selector: asked.selector.clone(),
         log_bytes: found.log.len() as u64,
         log_events: found.events.len(),
-        returned: chosen.iter().map(|event| event.index).collect(),
+        returned: selected(&found.events, &asked.selector)
+            .iter()
+            .map(|event| event.index)
+            .collect(),
         step_state: found.step_state.clone(),
         woke: woke.to_owned(),
-        waited_ms,
-        run_awaited_ms: waits.then_some(run_awaited_ms),
-        policy: policy.clone(),
-        wake: wake.clone(),
+        waited_ms: started.elapsed().as_millis() as u64,
+        run_awaited_ms: deadline.map(|_| run_awaited_ms),
+        policy: deadline.map(|_| thresholds(&normal, earlier).from),
+        wake,
     };
-    let store = DirectoryStore::new(&asked.state);
-    let stamp = provable_steps::stamp(now);
     let name = Name::new(format!(
-        "samples/{}/{}/{stamp}-{}-{}.json",
+        "samples/{}/{}/{}-{}-{}.json",
         located.run,
         asked.check,
+        provable_steps::stamp(now),
         std::process::id(),
         SAMPLES.fetch_add(1, Ordering::Relaxed)
     ))
     .map_err(|e| e.to_string())?;
+    let store = DirectoryStore::new(&asked.state);
     provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
+    Ok(printed(asked, &located, &found, &record, &name))
+}
 
+/// The run a sample reads: the one named, or the newest that has the check. A wait that
+/// begins before any run has said what it is (a reader started beside the run it means to
+/// read) waits for one, as it would for anything else, and does not end on there being
+/// nothing yet.
+fn run_to_read(asked: &Asked, started: Instant, deadline: Option<Instant>) -> Result<Located, String> {
+    loop {
+        let why = match locate(&asked.state, &asked.check, asked.run.as_deref()) {
+            Ok(first) => return Ok(first),
+            Err(why) => why,
+        };
+        let Some(deadline) = deadline else { return Err(why) };
+        // A run that was named, has said what it is, does not mean to run the step and is
+        // over will never have it: that is known now, not when the time is up.
+        if never(&asked.state, &asked.check, asked.run.as_deref()) {
+            return Err(why);
+        }
+        // The time is up and no run began: what was there instead says which of the ways of
+        // there being none this was.
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "waited {:.1} s and no run began that has {}: {why}. {}",
+                started.elapsed().as_secs_f64(),
+                asked.check,
+                nothing_yet(&asked.state, &asked.check)
+            ));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Read the step in `run` as it is now, and say what ends a wait for it, when something
+/// does: a sample that does not wait ends at once.
+fn looked(
+    asked: &Asked,
+    run: &str,
+    deadline: Option<Instant>,
+) -> Result<(Located, Read, Option<&'static str>), String> {
+    let located = locate(&asked.state, &asked.check, Some(run))?;
+    // Whether the process running the run is gone, read before the step: a run that ended
+    // normally has written the step's record by then.
+    let run = Run::of(&asked.state, &located.run);
+    let gone = match said_of(&run) {
+        Some(record) => !alive(record.pid),
+        // A run that ended while it was beginning never said what it runs.
+        None => beginning(&run).is_some_and(|beginning| !alive(beginning.pid)),
+    };
+    let found = read(&located)?;
+    let ended = match deadline {
+        None => Some("now"),
+        // A reused step will say nothing more, whatever was asked for: a wait ends on its
+        // word that nothing runs here, and is not left to the step's record.
+        Some(_) if reused(&found.events).is_some() => Some("reused"),
+        Some(_) if !selected(&found.events, &asked.selector).is_empty() => Some("event"),
+        Some(_) if found.step_state.is_some() => Some("end"),
+        // The run's process is gone and the step never ended: it will not end now. A slow
+        // step and a dead one are told apart here, not at the timeout.
+        Some(_) if gone => Some("gone"),
+        Some(deadline) if Instant::now() >= deadline => Some("time"),
+        Some(_) => None,
+    };
+    Ok((located, found, ended))
+}
+
+/// What a sample prints: what its `record`, kept as `name`, says of the read, and what was
+/// found.
+fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord, name: &Name) -> Value {
+    let run = Run::of(&asked.state, &located.run);
     let stands = reused(&found.events);
     // When the step ended, from its record: a step that ended long before the read is an
     // earlier run's, which a reader waiting for a run of its own must not take for it.
@@ -1017,36 +1035,21 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             .filter(|usage| !usage.is_null()),
         None => crate::usage::newest(&run.folder, &asked.check).and_then(|reading| serde_json::to_value(reading).ok()),
     };
-    // What its command said of its tests: how many ended, which failed, and which started
-    // and have not ended: running now with how long each has, or, the step being over,
-    // never finished.
-    let in_flight = running(&found, millis(&at).unwrap_or(0));
-    let tests = found.tests.as_ref().map(|tests| {
-        let mut said = json!({ "ended": tests.ended, "failed": tests.failed, "unread": tests.unread });
-        match found.step_state {
-            None => {
-                said["running"] = in_flight
-                    .iter()
-                    .map(|(test, ran)| json!({ "name": test, "running_ms": ran.as_millis() as u64 }))
-                    .collect()
-            }
-            Some(_) => said["unfinished"] = in_flight.iter().map(|(test, _)| json!(test)).collect(),
-        }
-        said
-    });
-    Ok(json!({
+    let lines: Vec<&str> = found.log.lines().collect();
+    let chosen = selected(&found.events, &asked.selector);
+    json!({
         "run": located.run,
         "check": asked.check,
-        "at": at,
-        "tests": tests,
-        "step": step_word(&found, stands.as_ref()),
+        "at": record.at,
+        "tests": tests_told(found, &record.at),
+        "step": step_word(found, stands.as_ref()),
         "reused": stands.as_ref().map(|stands| evidence(&asked.state, &asked.check, stands)),
         "running": found.step_state.is_none() && stands.is_none(),
         "state": found.step_state,
-        "woke": woke,
-        "wake": wake,
-        "policy": policy,
-        "waited_ms": waited_ms,
+        "woke": record.woke,
+        "wake": record.wake,
+        "policy": record.policy,
+        "waited_ms": record.waited_ms,
         "run_awaited_ms": record.run_awaited_ms,
         // The run itself, where the step has not started: whether it is still beginning
         // (it has not said what it runs), and why it ended, when it ended with no report.
@@ -1060,9 +1063,28 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "log_bytes": record.log_bytes,
         "log_events": record.log_events,
         "events": chosen.iter().map(|event| event.told()).collect::<Vec<_>>(),
-        "tail": tail,
+        "tail": lines[lines.len().saturating_sub(asked.selector.lines)..],
         "record": name.to_string(),
-    }))
+    })
+}
+
+/// What the step's command said of its tests by `at`: how many ended, which failed, and which
+/// started and have not ended: running now with how long each has, or, the step being over,
+/// never finished.
+fn tests_told(found: &Read, at: &str) -> Option<Value> {
+    let tests = found.tests.as_ref()?;
+    let in_flight = running(found, millis(at).unwrap_or(0));
+    let mut said = json!({ "ended": tests.ended, "failed": tests.failed, "unread": tests.unread });
+    match found.step_state {
+        None => {
+            said["running"] = in_flight
+                .iter()
+                .map(|(test, ran)| json!({ "name": test, "running_ms": ran.as_millis() as u64 }))
+                .collect()
+        }
+        Some(_) => said["unfinished"] = in_flight.iter().map(|(test, _)| json!(test)).collect(),
+    }
+    Some(said)
 }
 
 /// A test's step in `run`: each line of `text` that starts `! ` is an event recorded at that
@@ -1772,7 +1794,6 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     // and there was nothing to watch. It says where the evidence is instead.
     let stands = reused(&found.events);
     if stands.is_some() || found.step_state.as_deref() == Some("Reused") {
-        let taken = provable_records::files::names(&folder).len();
         let reused = stands.as_ref().map(|stands| evidence(state, check, stands));
         let why = match &reused {
             Some(reused) => format!(
@@ -1793,7 +1814,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             "scored": false,
             "why": why,
             "reused": reused,
-            "samples": taken,
+            "samples": files::names(&folder).len(),
         }));
     }
     let mut samples: Vec<(String, Value)> = files::names(&folder)
@@ -1801,57 +1822,81 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
         .filter_map(|name| Some((name.clone(), files::json(&folder.join(name))?)))
         .collect();
     samples.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
-
-    // What any reader asked for: events of the kinds its selector names, or all.
-    let kinds: Vec<Option<String>> = samples
-        .iter()
-        .map(|(_, s)| s["selector"]["kind"].as_str().map(str::to_owned))
-        .collect();
-    let wanted = |event: &Event| {
-        kinds
-            .iter()
-            .any(|kind| kind.is_none() || kind.as_deref() == event.kind())
+    let (seen, missed) = seen(&found.events, &samples);
+    let wakes = wakes(&located, &found, &samples);
+    let useful = |(name, sample): &(String, Value)| {
+        sample["returned"].as_array().is_some_and(|r| !r.is_empty())
+            || matches!(sample["woke"].as_str(), Some("end") | Some("gone"))
+            || wakes
+                .iter()
+                .any(|wake| wake["sample"] == name.as_str() && wake["found"] == true)
     };
-    let mut seen = vec![];
-    let mut missed = vec![];
-    for event in found.events.iter().filter(|e| wanted(e)) {
-        let by = samples.iter().find(|(_, s)| {
-            s["returned"]
-                .as_array()
-                .is_some_and(|r| r.iter().any(|i| i.as_u64() == Some(event.index as u64)))
-        });
-        let Some((name, s)) = by else {
+    let empty: Vec<&String> = samples
+        .iter()
+        .filter(|sample| !useful(sample))
+        .map(|(name, _)| name)
+        .collect();
+    Ok(json!({
+        "run": located.run,
+        "check": check,
+        "step": step_word(&found, None),
+        "state": found.step_state,
+        "scored": true,
+        "samples": samples.len(),
+        "events": found.events.len(),
+        "recall": { "wanted": seen.len() + missed.len(), "seen": seen.len(), "missed": missed },
+        "precision": { "samples": samples.len(), "useful": samples.len() - empty.len(), "empty": empty },
+        "wakes": wakes,
+        "staleness": seen,
+        "staleness_ms_max": seen.iter().filter_map(|s| s["staleness_ms"].as_i64()).max(),
+    }))
+}
+
+/// Of the `events` any reader asked for (those of the kinds its selector names, or all):
+/// each that a sample returned, with how long it waited to be seen, and each that none did.
+fn seen(events: &[Event], samples: &[(String, Value)]) -> (Vec<Value>, Vec<Value>) {
+    let wanted = |event: &&Event| {
+        samples.iter().any(|(_, sample)| {
+            let kind = sample["selector"]["kind"].as_str();
+            kind.is_none() || kind == event.kind()
+        })
+    };
+    let returned = |sample: &Value, event: &Event| {
+        let returned = sample["returned"].as_array();
+        returned.is_some_and(|all| all.iter().any(|index| index.as_u64() == Some(event.index as u64)))
+    };
+    let (mut seen, mut missed) = (vec![], vec![]);
+    for event in events.iter().filter(wanted) {
+        let Some((name, sample)) = samples.iter().find(|(_, sample)| returned(sample, event)) else {
             missed.push(json!({ "index": event.index, "kind": event.kind() }));
             continue;
         };
         // An event says when it happened and a sample when it read: how long the event
         // waited to be seen is the one from the other, with nothing to bound or guess.
-        let staleness_ms = match (millis(&event.at), s["at"].as_str().and_then(millis)) {
-            (Some(happened), Some(read)) => Some((read - happened).max(0)),
-            _ => None,
-        };
+        let happened = millis(&event.at);
+        let read = sample["at"].as_str().and_then(millis);
         seen.push(json!({
             "index": event.index,
             "kind": event.kind(),
             "at": event.at,
             "seen_by": name,
-            "seen_at": s["at"],
-            "staleness_ms": staleness_ms,
+            "seen_at": sample["at"],
+            "staleness_ms": happened.zip(read).map(|(happened, read)| (read - happened).max(0)),
         }));
     }
-    // Each wake on silence, judged by what became of the step: one whose step then passed
-    // woke its reader for a step that was only slow, and its threshold was early; one whose
-    // step ended any other way, or has not ended, found what it was there to find.
-    let ended = located
-        .step
-        .as_deref()
-        .and_then(files::json::<Value>)
-        .and_then(|record| record["ended"].as_str().and_then(millis));
-    let wakes: Vec<Value> = samples
-        .iter()
-        .filter(|(_, s)| s["woke"] == "silence")
-        .map(|(name, s)| {
-            let later = match (ended, s["at"].as_str().and_then(millis)) {
+    (seen, missed)
+}
+
+/// Each wake on silence, judged by what became of the step: one whose step then passed woke
+/// its reader for a step that was only slow, and its threshold was early; one whose step
+/// ended any other way, or has not ended, found what it was there to find.
+fn wakes(located: &Located, found: &Read, samples: &[(String, Value)]) -> Vec<Value> {
+    let step: Option<Value> = located.step.as_deref().and_then(files::json);
+    let ended = step.and_then(|record| record["ended"].as_str().and_then(millis));
+    let woken = samples.iter().filter(|(_, sample)| sample["woke"] == "silence");
+    woken
+        .map(|(name, sample)| {
+            let later = match (ended, sample["at"].as_str().and_then(millis)) {
                 (Some(ended), Some(at)) => format!(" {:.1} s later", (ended - at).max(0) as f64 / 1000.0),
                 _ => String::new(),
             };
@@ -1865,49 +1910,15 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             };
             json!({
                 "sample": name,
-                "reason": s["wake"]["reason"],
-                "observed_ms": s["wake"]["observed_ms"],
-                "threshold_ms": s["wake"]["threshold_ms"],
-                "from": s["wake"]["from"],
+                "reason": sample["wake"]["reason"],
+                "observed_ms": sample["wake"]["observed_ms"],
+                "threshold_ms": sample["wake"]["threshold_ms"],
+                "from": sample["wake"]["from"],
                 "found": found,
                 "then": then,
             })
         })
-        .collect();
-    let found_by_wake = |name: &String| {
-        wakes
-            .iter()
-            .any(|wake| wake["sample"] == name.as_str() && wake["found"] == true)
-    };
-    let useful: Vec<&String> = samples
-        .iter()
-        .filter(|(name, s)| {
-            s["returned"].as_array().is_some_and(|r| !r.is_empty())
-                || matches!(s["woke"].as_str(), Some("end") | Some("gone"))
-                || found_by_wake(name)
-        })
-        .map(|(name, _)| name)
-        .collect();
-    let empty: Vec<&String> = samples
-        .iter()
-        .map(|(name, _)| name)
-        .filter(|name| !useful.contains(name))
-        .collect();
-    let wanted_count = seen.len() + missed.len();
-    Ok(json!({
-        "run": located.run,
-        "check": check,
-        "step": step_word(&found, None),
-        "state": found.step_state,
-        "scored": true,
-        "samples": samples.len(),
-        "events": found.events.len(),
-        "recall": { "wanted": wanted_count, "seen": seen.len(), "missed": missed },
-        "precision": { "samples": samples.len(), "useful": useful.len(), "empty": empty },
-        "wakes": wakes,
-        "staleness": seen,
-        "staleness_ms_max": seen.iter().filter_map(|s| s["staleness_ms"].as_i64()).max(),
-    }))
+        .collect()
 }
 
 #[cfg(test)]
