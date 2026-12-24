@@ -9,6 +9,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+provable-events.workspace = true
 provable-judgement.workspace = true
 provable-observe.workspace = true
 provable-records.workspace = true

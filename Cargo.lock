@@ -548,6 +548,7 @@ name = "provable-observation"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "provable-events",
  "provable-judgement",
  "provable-observe",
  "provable-records",

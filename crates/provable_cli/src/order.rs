@@ -87,7 +87,8 @@ pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSe
             let sent = provable_steps::events::read(&run.events(&step)).unwrap_or_default();
             let observes = |entry: &provable_steps::events::Entry| {
                 let name = entry.event.as_ref().and_then(|event| event["name"].as_str());
-                (entry.kind() == Some("test") || crate::measured::is_reading(entry.kind())) && name.is_some_and(matches)
+                (entry.kind() == Some("test") || provable_observation::measured::is_reading(entry.kind()))
+                    && name.is_some_and(matches)
             };
             if sent.iter().any(observes) {
                 found.insert(name.clone());

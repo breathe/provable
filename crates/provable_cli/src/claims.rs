@@ -366,7 +366,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
             continue;
         }
         measured.checks.insert(step.check.clone());
-        match crate::measured::of(step.state, &step.record) {
+        match provable_observation::measured::of(step.state, &step.record) {
             Ok(measurements) => measured.read.extend(measurements.into_iter().flat_map(|measurement| {
                 let of = measurement.of.run;
                 let how = (measurement.conditions, measurement.projection);
@@ -374,7 +374,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
                 measurement.values.into_iter().map(move |value| Read {
                     run: of.clone(),
                     check: step.check.clone(),
-                    metric: crate::measured::named(&how.1.name, &value.name),
+                    metric: provable_observation::measured::named(&how.1.name, &value.name),
                     how: How {
                         conditions: how.0.clone(),
                         unit: value.unit,

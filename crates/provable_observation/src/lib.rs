@@ -2,8 +2,10 @@
 //!
 //! - `marks`: marked data planted where checks should not read, and scans of what a step
 //!   left behind.
+//! - `measured`: measurements of a step, read from its record and events and kept by key.
 //! - `observer`: what the processes of a run's steps did, from an observer that is proven
 //!   before it is believed.
 
 pub mod marks;
+pub mod measured;
 pub mod observer;

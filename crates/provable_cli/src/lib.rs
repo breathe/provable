@@ -42,7 +42,6 @@ pub mod inputs;
 pub mod keys;
 pub mod landed;
 pub mod machine;
-pub mod measured;
 pub mod nix;
 pub mod objects;
 pub mod offered;

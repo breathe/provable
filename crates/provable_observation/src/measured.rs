@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// How many of a step's tests, the slowest, are each a value of `tests`.
-pub const TESTS: usize = 20;
+const TESTS: usize = 20;
 
 type Project = fn(&Path, &StepRecord) -> Result<Option<Measurement>, String>;
 

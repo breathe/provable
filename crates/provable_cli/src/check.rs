@@ -1225,7 +1225,7 @@ impl<'a> Steps<'a> {
         // The numbers its command sent, kept when its events are gone; before its record
         // too, for the same reason.
         if !record.processes.is_empty()
-            && let Err(error) = crate::measured::keep(self.state, &record)
+            && let Err(error) = provable_observation::measured::keep(self.state, &record)
         {
             record.observe("measurement_error", error);
         }

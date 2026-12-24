@@ -2532,7 +2532,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests inputs
-        keys landed machine measured nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
+        keys landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")

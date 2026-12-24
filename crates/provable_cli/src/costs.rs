@@ -12,7 +12,7 @@
 //! and by nothing done to the others.
 //!
 //! Of one check it says instead what each run cost, from the run's measurements
-//! ([`crate::measured`]).
+//! (`provable_observation::measured`).
 
 use provable_steps::State;
 use provable_steps::events;
@@ -376,7 +376,7 @@ pub fn of_check(state: &Path, runs: usize, check: &str) -> CheckCosts {
                 others.insert(record.step);
                 continue;
             }
-            let (measurements, unread) = match crate::measured::of(state, &record) {
+            let (measurements, unread) = match provable_observation::measured::of(state, &record) {
                 Ok(measurements) => (measurements, None),
                 Err(why) => (vec![], Some(why)),
             };
