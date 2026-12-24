@@ -256,10 +256,7 @@ fn short(public: &str) -> String {
 
 /// The records of one kind under the deployment's folder, oldest first, with their files.
 fn records<T: for<'de> Deserialize<'de> + Schema>(dir: &Path, kind: &str) -> Vec<(String, T)> {
-    files::within(&dir.join(kind))
-        .into_iter()
-        .filter_map(|file| Some((file.file_name()?.to_string_lossy().into_owned(), files::record(&file)?)))
-        .collect()
+    files::records(&dir.join(kind))
 }
 
 fn create<T: Serialize + Schema>(dir: &Path, kind: &str, record: &T) -> Result<String, String> {
@@ -384,15 +381,22 @@ pub fn authorization(
         }
     };
     let now = unix(now);
+    // One that cannot be read may void any of them.
+    let revocations = match files::every::<Revocation>(&dir.join("revocations")) {
+        Ok(revocations) => revocations,
+        Err(why) => {
+            found.not.push(format!(
+                "a revocation cannot be read, so nothing is taken to authorize this: {why}"
+            ));
+            return found;
+        }
+    };
     let confirmation = records::<Confirmation>(dir, "confirmations")
         .into_iter()
         .rev()
         .find(|(_, confirmation)| confirmation.id == held.hold.id);
     let standing = Standing {
-        revoked: records::<Revocation>(dir, "revocations")
-            .into_iter()
-            .map(|(_, revocation)| revocation.at)
-            .max(),
+        revoked: revocations.iter().map(|revocation| revocation.at).max(),
         confirmed: confirmation.is_some(),
     };
     // The newest first: the one a person just made is the one they mean.

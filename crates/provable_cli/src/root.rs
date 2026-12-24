@@ -246,23 +246,24 @@ pub enum Decision {
     Refused(String),
 }
 
-/// The newest revocation's time that a pinned key signed, in `state`.
-fn revoked_at(config: &Config, state: &Path) -> u64 {
-    records::<Revocation>(state, "revocations")
-        .into_iter()
-        .filter(|(_, r)| {
-            r.machine == config.machine && r.signed.holds(config, &Revocation::message(&r.machine, r.issued))
-        })
-        .map(|(_, r)| r.issued)
+/// The newest revocation's time that a pinned key signed, in `state`; the error is why one
+/// of them cannot be read.
+fn revoked_at(config: &Config, state: &Path) -> Result<u64, String> {
+    let revocations = files::every::<Revocation>(&state.join("revocations"))?;
+    Ok(revocations
+        .iter()
+        .filter(|r| r.machine == config.machine && r.signed.holds(config, &Revocation::message(&r.machine, r.issued)))
+        .map(|r| r.issued)
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 /// What becomes of `request` at `now`, from the machine's declaration and its records in
 /// `state`: refused when it is for another machine, has ended, lasts longer than
-/// [`REQUEST_LIMIT`] or has already run; run when an approval of it, or a live grant that
-/// covers its command and asker, was signed by a pinned key after the newest revocation;
-/// otherwise it waits.
+/// [`REQUEST_LIMIT`] or has already run, or when a revocation cannot be read, which may void
+/// whatever authorizes it; run when an approval of it, or a live grant that covers its
+/// command and asker, was signed by a pinned key after the newest revocation; otherwise it
+/// waits.
 pub fn decide(config: &Config, state: &Path, request: &Request, now: u64) -> Decision {
     if request.machine != config.machine {
         return Decision::Refused(format!("it is for {}, not {}", request.machine, config.machine));
@@ -279,7 +280,14 @@ pub fn decide(config: &Config, state: &Path, request: &Request, now: u64) -> Dec
     if now > request.expires {
         return Decision::Refused(format!("{} ended without an approval", request.id));
     }
-    let revoked = revoked_at(config, state);
+    let revoked = match revoked_at(config, state) {
+        Ok(revoked) => revoked,
+        Err(why) => {
+            return Decision::Refused(format!(
+                "a revocation cannot be read, so nothing is taken to authorize it: {why}"
+            ));
+        }
+    };
     let approved = records::<Approval>(state, "approvals")
         .into_iter()
         .any(|(_, approval)| {
@@ -323,12 +331,9 @@ pub fn decide(config: &Config, state: &Path, request: &Request, now: u64) -> Dec
 
 /// The records of one kind in `state`, oldest first, with their names.
 fn records<T: for<'de> Deserialize<'de> + Schema>(state: &Path, kind: &str) -> Vec<(String, T)> {
-    files::within(&state.join(kind))
+    files::records(&state.join(kind))
         .into_iter()
-        .filter_map(|file| {
-            let record = files::record(&file)?;
-            Some((format!("{kind}/{}", file.file_name()?.to_string_lossy()), record))
-        })
+        .map(|(name, record)| (format!("{kind}/{name}"), record))
         .collect()
 }
 

@@ -18905,6 +18905,18 @@ fn root_runs_only_what_a_pinned_key_approved_or_granted_by_name() {
     assert!(crate::root::grant(&declared, "services", None, 86_401, "root", Some(&owner)).is_err());
     assert!(crate::root::grant(&declared, "anything", None, 60, "root", Some(&owner)).is_err());
 
+    // A revocation that cannot be read, as one in a later form, may void the grant: nothing
+    // runs by it, and why is said.
+    let unread = state.path().join("revocations/1.json");
+    fs::create_dir_all(unread.parent().unwrap()).unwrap();
+    fs::write(&unread, "{\"schema\":\"provable.root_revocation.v2\"}").unwrap();
+    let queue = asked("/bin/echo restart queue", "agent-1");
+    assert!(
+        matches!(service.answer(Asked::Ask(queue)), Answer::Refused(why) if why.contains("a revocation cannot be read") && why.contains("revocations/1.json"))
+    );
+    fs::remove_file(&unread).unwrap();
+    ran(service.answer(Asked::Ask(asked("/bin/echo restart queue", "agent-1"))));
+
     // Revoked: what was signed before authorizes nothing.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let revoked = crate::root::revocation("m1", "root", Some(&owner)).unwrap();
@@ -19281,6 +19293,22 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         None
     );
     fs::remove_file(dir.join("approvals/zz-changed.json")).unwrap();
+
+    // A revocation that cannot be read, as one in a later form, may void the approval, so
+    // it authorizes nothing, and why is said.
+    let unread = dir.join("revocations/unread.json");
+    fs::create_dir_all(unread.parent().unwrap()).unwrap();
+    fs::write(&unread, "{\"schema\":\"provable.deploy_revocation.v2\"}").unwrap();
+    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &crate::shared::verifies);
+    assert!(found.by.is_none(), "{:?}", found.by);
+    assert!(
+        found.not.len() == 1
+            && found.not[0].contains("a revocation cannot be read")
+            && found.not[0].contains("revocations/unread.json"),
+        "{:?}",
+        found.not
+    );
+    fs::remove_file(&unread).unwrap();
 
     // The command is given the id, acts, and the record names the approval.
     let Ran::Attempted {

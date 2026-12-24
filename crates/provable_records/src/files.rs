@@ -38,6 +38,37 @@ pub fn record<T: DeserializeOwned + Schema>(file: &Path) -> Option<T> {
     decode(&fs::read(file).ok()?).ok()
 }
 
+/// The records in `folder` that can be read, in the order of their names, each with its own.
+pub fn records<T: DeserializeOwned + Schema>(folder: &Path) -> Vec<(String, T)> {
+    names(folder)
+        .into_iter()
+        .filter_map(|name| record(&folder.join(&name)).map(|record| (name, record)))
+        .collect()
+}
+
+/// Every record in `folder`, or why one cannot be read: for records that forbid something,
+/// where passing one over would allow it. A folder that is not there holds none.
+pub fn every<T: DeserializeOwned + Schema>(folder: &Path) -> Result<Vec<T>, String> {
+    let because = |path: &Path, why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(because(folder, &error)),
+    };
+    let mut records = vec![];
+    for entry in entries {
+        let entry = entry.map_err(|error| because(folder, &error))?;
+        // One being written, or the system's, as [`names`] has it.
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let file = entry.path();
+        let bytes = fs::read(&file).map_err(|error| because(&file, &error))?;
+        records.push(decode(&bytes).map_err(|error| because(&file, &error))?);
+    }
+    Ok(records)
+}
+
 /// A name beside `file`, in its folder, for what will be given its name once it is whole:
 /// no other writer's, in this process or another, and one that [`names`] leaves out.
 pub(crate) fn beside(file: &Path) -> PathBuf {
