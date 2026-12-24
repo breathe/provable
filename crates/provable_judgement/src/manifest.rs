@@ -41,11 +41,73 @@ impl Manifest {
     /// The names of the entries at the top of the tree, in order: none for a tree that is a
     /// file or a link.
     pub fn top(&self) -> Vec<String> {
-        self.entries
-            .keys()
-            .filter(|path| path.as_str() != "." && !path.contains('/'))
-            .cloned()
-            .collect()
+        self.children(None)
+    }
+
+    /// The names of the entries directly inside `dir`, or at the top of the tree when `dir`
+    /// is `None`, in order.
+    pub fn children(&self, dir: Option<&str>) -> Vec<String> {
+        match dir {
+            None => self
+                .entries
+                .keys()
+                .filter(|path| path.as_str() != "." && !path.contains('/'))
+                .cloned()
+                .collect(),
+            Some(dir) => {
+                let prefix = format!("{dir}/");
+                self.entries
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(&prefix))
+                    .filter(|rest| !rest.contains('/'))
+                    .map(str::to_owned)
+                    .collect()
+            }
+        }
+    }
+
+    /// Follow a relative symbolic link at `path` whose target stays within this manifest's
+    /// tree, up to 8 hops. Non-links, absolute links, and links whose target escapes above
+    /// the tree's root are returned unchanged. A link that stays inside the tree and names
+    /// no entry, or a cycle, returns an error.
+    pub fn resolve_internal(&self, path: &str) -> Result<String, String> {
+        let mut current = path.to_owned();
+        for _ in 0..8 {
+            let Some(Entry::Link { target }) = self.entries.get(&current) else {
+                return Ok(current);
+            };
+            if target.starts_with('/') {
+                return Ok(current);
+            }
+            let mut parts: Vec<&str> = match current.rsplit_once('/') {
+                Some((parent, _)) => parent.split('/').collect(),
+                None => vec![],
+            };
+            let mut escaped = false;
+            for segment in target.split('/') {
+                match segment {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.pop().is_none() {
+                            escaped = true;
+                            break;
+                        }
+                    }
+                    other => parts.push(other),
+                }
+            }
+            if escaped || parts.is_empty() {
+                return Ok(current);
+            }
+            let next = parts.join("/");
+            if !self.entries.contains_key(&next) {
+                return Err(format!(
+                    "symbolic link {current:?} points to {next:?}, which is not in the outputs"
+                ));
+            }
+            current = next;
+        }
+        Err(format!("symbolic link {path:?} loops within the outputs"))
     }
 
     /// The manifest of the entry `name` at the top of the tree, as [`Manifest::of`] gives it

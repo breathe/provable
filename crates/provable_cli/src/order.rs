@@ -9,14 +9,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+/// The producer check name and optional folder inside its outputs named by an `each`
+/// value: `"compile"` is `("compile", None)` and `"compile/tests-slow"` is
+/// `("compile", Some("tests-slow"))`.
+pub(crate) fn each_source(value: &str) -> (&str, Option<&str>) {
+    match value.split_once('/') {
+        Some((producer, under)) => (producer, Some(under)),
+        None => (value, None),
+    }
+}
+
+/// Whether the folder part of an `each` source names a clean relative path inside the
+/// producer's outputs (no empty segments, `.` or `..`).
+pub(crate) fn valid_each_under(under: &str) -> bool {
+    !under.is_empty()
+        && under
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// The checks whose outputs `spec` reads, whole or by item.
-pub(crate) fn producers(spec: &Spec) -> impl Iterator<Item = &String> {
-    spec.consumes.values().chain(spec.each.values())
+pub(crate) fn producers(spec: &Spec) -> impl Iterator<Item = &str> {
+    spec.consumes
+        .values()
+        .map(String::as_str)
+        .chain(spec.each.values().map(|value| each_source(value).0))
 }
 
 /// The checks that run before `spec`: those whose outputs it reads and those it needs.
-pub(crate) fn before(spec: &Spec) -> impl Iterator<Item = &String> {
-    producers(spec).chain(spec.needs.iter())
+pub(crate) fn before(spec: &Spec) -> impl Iterator<Item = &str> {
+    producers(spec).chain(spec.needs.iter().map(String::as_str))
 }
 
 /// What a check's recorded runs say, for choosing which of the checks that may run next runs
@@ -149,6 +171,17 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
                 spec.each.len()
             ));
         }
+        for value in spec.each.values() {
+            if let (_, Some(under)) = each_source(value)
+                && !valid_each_under(under)
+            {
+                return Err(format!(
+                    "check {:?} names {value:?} in `each`; the folder inside a producer's outputs must be a clean \
+                     relative path",
+                    spec.name
+                ));
+            }
+        }
         if spec.each.is_empty() && !spec.members.is_empty() {
             return Err(format!(
                 "check {:?} declares `members` and is no family; a family declares `each`",
@@ -163,7 +196,7 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
             ));
         }
         for producer in producers(spec) {
-            match specs.iter().find(|s| &s.name == producer) {
+            match specs.iter().find(|s| s.name == producer) {
                 None => {
                     let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
                     return Err(format!(
@@ -201,7 +234,7 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
     let mut behind = vec![0.0_f64; specs.len()];
     for index in by_name.iter().rev() {
         behind[*index] = (0..specs.len())
-            .filter(|follower| before(&specs[*follower]).any(|name| name == &specs[*index].name))
+            .filter(|follower| before(&specs[*follower]).any(|name| name == specs[*index].name))
             .map(|follower| seconds(follower) + behind[follower])
             .fold(0.0, f64::max);
     }
@@ -224,7 +257,7 @@ fn place(specs: &[Spec], first: &dyn Fn(usize, usize) -> std::cmp::Ordering) -> 
         let ready = (0..specs.len())
             .filter(|index| {
                 !placed.contains(index)
-                    && before(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
+                    && before(&specs[*index]).all(|producer| placed.iter().any(|p| specs[*p].name == producer))
             })
             .min_by(|a, b| first(*a, *b));
         match ready {

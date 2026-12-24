@@ -1156,3 +1156,99 @@ fn what_is_generated_is_up_to_date_only_when_every_file_is_committed_as_it_is() 
         Err(NotCommitted::Link("b".to_owned()))
     );
 }
+
+/// A family reading a folder inside a producer's outputs lists only entries directly under
+/// that folder and follows relative symbolic links whose targets stay inside the outputs.
+#[test]
+fn manifest_children_and_internal_links_resolve_shared_items() {
+    let file = |content: &str| Entry::File {
+        sha256: provable_records::hash(content),
+        executable: false,
+    };
+    let manifest = Manifest {
+        entries: [
+            (".", Entry::Directory),
+            ("items", Entry::Directory),
+            ("items/a", Entry::Directory),
+            ("items/a/bin", file("bytes-a")),
+            ("items/b", Entry::Directory),
+            ("items/b/bin", file("bytes-b")),
+            ("fast", Entry::Directory),
+            (
+                "fast/a",
+                Entry::Link {
+                    target: "../items/a".into(),
+                },
+            ),
+            (
+                "fast/b",
+                Entry::Link {
+                    target: "../items/b".into(),
+                },
+            ),
+            ("slow", Entry::Directory),
+            (
+                "slow/b",
+                Entry::Link {
+                    target: "../items/b".into(),
+                },
+            ),
+            ("slow/chain", Entry::Link { target: "b".into() }),
+            (
+                "slow/broken",
+                Entry::Link {
+                    target: "../items/missing".into(),
+                },
+            ),
+            (
+                "slow/loop_a",
+                Entry::Link {
+                    target: "loop_b".into(),
+                },
+            ),
+            (
+                "slow/loop_b",
+                Entry::Link {
+                    target: "loop_a".into(),
+                },
+            ),
+            (
+                "slow/outside",
+                Entry::Link {
+                    target: "../../elsewhere".into(),
+                },
+            ),
+            (
+                "slow/abs",
+                Entry::Link {
+                    target: "/nix/store/x".into(),
+                },
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect(),
+    };
+
+    assert_eq!(manifest.children(None), ["fast", "items", "slow"]);
+    assert_eq!(manifest.children(Some("fast")), ["a", "b"]);
+    assert_eq!(
+        manifest.children(Some("slow")),
+        ["abs", "b", "broken", "chain", "loop_a", "loop_b", "outside"]
+    );
+    assert!(manifest.children(Some("absent")).is_empty());
+
+    assert_eq!(manifest.resolve_internal("fast/a"), Ok("items/a".to_owned()));
+    assert_eq!(manifest.resolve_internal("slow/b"), Ok("items/b".to_owned()));
+    assert_eq!(manifest.resolve_internal("slow/chain"), Ok("items/b".to_owned()));
+    assert_eq!(manifest.resolve_internal("items/a"), Ok("items/a".to_owned()));
+    // External and absolute links are kept as-is.
+    assert_eq!(manifest.resolve_internal("slow/outside"), Ok("slow/outside".to_owned()));
+    assert_eq!(manifest.resolve_internal("slow/abs"), Ok("slow/abs".to_owned()));
+    // Broken internal links and cycles are errors.
+    assert!(manifest.resolve_internal("slow/broken").is_err());
+    assert!(manifest.resolve_internal("slow/loop_a").is_err());
+    // Following the link gives the item's own manifest, shared between `fast` and `slow`.
+    let target = manifest.resolve_internal("slow/b").unwrap();
+    assert_eq!(manifest.under(&target), manifest.under("items/b"));
+}

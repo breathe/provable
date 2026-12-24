@@ -8297,6 +8297,318 @@ fn what_nix_says_of_a_collection_is_read_for_the_paths_it_deleted() {
     assert_eq!(garbage.said, "2 store paths deleted, 1.5 MiB freed");
 }
 
+/// Families reading folders inside one producer's outputs (`compile/fast`, `compile/slow`)
+/// share items via internal relative links without copying them: each family runs only its
+/// linked items, shared `members` reaches mixed, default-only, and apart-only items regardless
+/// of which families are scheduled, stale or misplaced `members` names and empty folders fail,
+/// editing one item leaves shared items reused, ordinary `each` does not follow internal links,
+/// and the gate judges the families from the producer's manifest alone.
+#[test]
+fn families_read_folders_of_one_producers_outputs_via_internal_links() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::DeclaredMember;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let folder = store.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        folder
+    };
+    let (src1, src2, data) = (folder("src1"), folder("src2"), folder("data"));
+    for (dir, a_val) in [(&src1, "a-v1"), (&src2, "a-v2")] {
+        fs::write(dir.join("a.txt"), a_val).unwrap();
+        fs::write(dir.join("b.txt"), "b-v1").unwrap();
+        fs::write(dir.join("c.txt"), "c-v1").unwrap();
+    }
+
+    let compile = acts(
+        store.path(),
+        "compile",
+        &[
+            "take a a.txt && write $OUT/a $a",
+            "take b b.txt && write $OUT/b $b",
+            "take c c.txt && write $OUT/c $c",
+            "link ../a $OUT/fast/a",
+            "link ../b $OUT/fast/b",
+            "link ../b $OUT/slow/b",
+            "link ../c $OUT/slow/c",
+        ],
+    );
+    let test = acts(store.path(), "test", &["take v $ITEM && say $v $TAG"]);
+    let producer = |src: &Path| Spec {
+        outputs: Some("OUT".into()),
+        ..spec("compile", &compile, src)
+    };
+    let member = |tag: &str, drv: &str| DeclaredMember {
+        env: [("TAG".to_owned(), tag.to_owned())].into(),
+        realise: vec![drv.to_owned()],
+    };
+    // Shared `members` passed to both families: `a` (fast-only), `b` (mixed), `c` (slow-only).
+    let shared_members: std::collections::BTreeMap<String, DeclaredMember> = [
+        ("a".to_owned(), member("only-fast", "a.drv^out")),
+        ("b".to_owned(), member("mixed", "b.drv^out")),
+        ("c".to_owned(), member("only-slow", "c.drv^out")),
+    ]
+    .into();
+    let fast = Spec {
+        each: [("ITEM".to_owned(), "compile/fast".to_owned())].into(),
+        members: shared_members.clone(),
+        ..spec("tests", &test, &data)
+    };
+    let slow = Spec {
+        each: [("ITEM".to_owned(), "compile/slow".to_owned())].into(),
+        members: shared_members.clone(),
+        ..spec("tests-slow", &test, &data)
+    };
+    let nix = FakeNix::new(store.path(), vec![producer(&src1), fast.clone(), slow.clone()]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+
+    let first = check(&nix, &options).unwrap();
+    let mut ended = states(&first);
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        ended,
+        [
+            ("compile".into(), State::Succeeded),
+            ("tests-slow.b".into(), State::Succeeded),
+            ("tests-slow.c".into(), State::Succeeded),
+            ("tests.a".into(), State::Succeeded),
+            ("tests.b".into(), State::Succeeded),
+        ]
+    );
+    // Each member saw its own TAG across both families (mixed `b`, fast-only `a`, slow-only `c`).
+    for (step, expected) in [
+        ("tests.a", "a-v1 only-fast"),
+        ("tests.b", "b-v1 mixed"),
+        ("tests-slow.b", "b-v1 mixed"),
+        ("tests-slow.c", "c-v1 only-slow"),
+    ] {
+        let log = fs::read_to_string(first.run_dir.join(format!("logs/{step}.log"))).unwrap();
+        assert!(log.contains(expected), "{step}: {log}");
+    }
+
+    // Scheduling only one family (`tests-slow`) or one member (`tests-slow.c`) validates the
+    // same regardless of which families were scheduled, and reuses passes cleanly.
+    // Also verify `tests` alone never realises `c.drv^out` and `tests-slow` never realises `a.drv^out`.
+    for only in [
+        vec!["tests-slow".into()],
+        vec!["tests-slow.c".into()],
+        vec!["tests".into()],
+    ] {
+        let scoped = check(
+            &nix,
+            &Options {
+                only,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        assert!(scoped.all_passed(), "{scoped:#?}");
+    }
+    {
+        let fresh_state = tempfile::tempdir().unwrap();
+        nix.realised.borrow_mut().clear();
+        let slow_only = check(
+            &nix,
+            &Options {
+                state: fresh_state.path().into(),
+                only: vec!["tests-slow".into()],
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        assert!(slow_only.all_passed(), "{slow_only:#?}");
+        let realised = nix.realised.borrow().clone();
+        assert!(realised.iter().any(|d| d == "c.drv^out"), "{realised:?}");
+        assert!(!realised.iter().any(|d| d == "a.drv^out"), "{realised:?}");
+    }
+
+    // Changing only `a` (via a new store path `src2`) reruns `compile` and `tests.a`, leaving
+    // `tests.b`, `tests-slow.b`, and `tests-slow.c` reused because their resolved item
+    // manifests (`b` and `c`) are unchanged.
+    *nix.specs.borrow_mut() = vec![producer(&src2), fast.clone(), slow.clone()];
+    let second = check(&nix, &options).unwrap();
+    let mut ended = states(&second);
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        ended,
+        [
+            ("compile".into(), State::Succeeded),
+            ("tests-slow.b".into(), State::Reused),
+            ("tests-slow.c".into(), State::Reused),
+            ("tests.a".into(), State::Succeeded),
+            ("tests.b".into(), State::Reused),
+        ]
+    );
+
+    // The gate judges both families (and a single family alone) from stored passes and
+    // manifests alone, requiring only the members in each folder.
+    let target = crate::nix::Target {
+        checks: [(
+            "test-system".into(),
+            vec!["compile".into(), "tests".into(), "tests-slow".into()],
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let slow_only_target = crate::nix::Target {
+        checks: [("test-system".into(), vec!["compile".into(), "tests-slow".into()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    nix.targets.borrow_mut().insert("slow".into(), slow_only_target);
+    let gate_for = |target: &str| {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: PathBuf::from("."),
+                state: state.path().into(),
+                target: target.into(),
+                commit: Some("commit-1".into()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                publish: false,
+                hints: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let judged = gate_for("main");
+    assert!(judged.admission.admitted, "{:#?}", judged.admission);
+    let required: Vec<&str> = judged.admission.requirements.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        required,
+        ["compile", "tests.a", "tests.b", "tests-slow.b", "tests-slow.c"]
+    );
+    let judged_slow = gate_for("slow");
+    assert!(judged_slow.admission.admitted, "{:#?}", judged_slow.admission);
+    let slow_req: Vec<&str> = judged_slow
+        .admission
+        .requirements
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(slow_req, ["compile", "tests-slow.b", "tests-slow.c"]);
+
+    // Stale member name (present in neither `fast` nor `slow`) is refused with `no_such_item`.
+    let mut stale_members = shared_members.clone();
+    stale_members.insert("stale".into(), member("gone", "stale.drv^out"));
+    *nix.specs.borrow_mut() = vec![
+        producer(&src2),
+        Spec {
+            members: stale_members.clone(),
+            ..fast.clone()
+        },
+        Spec {
+            members: stale_members,
+            ..slow.clone()
+        },
+    ];
+    let stale_run = check(&nix, &options).unwrap();
+    let stale_step = stale_run.outcomes.iter().find(|o| o.name == "tests").unwrap();
+    assert_eq!(stale_step.record.state, State::Failed);
+    assert_eq!(
+        stale_step.record.cause.as_ref().map(|c| c.code.as_str()),
+        Some("no_such_item")
+    );
+
+    // Misplaced per-family member (`slow` alone declaring `a`, which is only in `fast` and
+    // not in `fast.members`) is also refused with `no_such_item`.
+    *nix.specs.borrow_mut() = vec![
+        producer(&src2),
+        Spec {
+            members: Default::default(),
+            ..fast.clone()
+        },
+        Spec {
+            members: [("a".to_owned(), member("wrong-family", "a.drv^out"))].into(),
+            ..slow.clone()
+        },
+    ];
+    let misplaced = check(&nix, &options).unwrap();
+    let misplaced_step = misplaced.outcomes.iter().find(|o| o.name == "tests-slow").unwrap();
+    assert_eq!(misplaced_step.record.state, State::Failed);
+    assert_eq!(
+        misplaced_step.record.cause.as_ref().map(|c| c.code.as_str()),
+        Some("no_such_item")
+    );
+
+    // An empty projection folder (`compile/absent`) is refused with `no_items`.
+    let empty_fam = Spec {
+        each: [("ITEM".to_owned(), "compile/absent".to_owned())].into(),
+        ..spec("tests-empty", &test, &data)
+    };
+    *nix.specs.borrow_mut() = vec![producer(&src2), empty_fam];
+    let empty_run = check(&nix, &options).unwrap();
+    let empty_step = empty_run.outcomes.iter().find(|o| o.name == "tests-empty").unwrap();
+    assert_eq!(empty_step.record.state, State::Failed);
+    assert_eq!(
+        empty_step.record.cause.as_ref().map(|c| c.code.as_str()),
+        Some("no_items")
+    );
+
+    // Ordinary `each` (`compile`, without `/<folder>`) keeps top-level symbolic links as links
+    // rather than dereferencing them to another item.
+    let link_compile = acts(
+        store.path(),
+        "link_compile",
+        &["write $OUT/real hello", "link real $OUT/alias"],
+    );
+    let link_producer = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("link_compile", &link_compile, &src1)
+    };
+    let link_check = acts(store.path(), "link_check", &["say ok"]);
+    let plain_family = Spec {
+        each: [("ITEM".to_owned(), "link_compile".to_owned())].into(),
+        ..spec("plain", &link_check, &data)
+    };
+    let plain_nix = FakeNix::new(store.path(), vec![link_producer, plain_family]);
+    let plain_run = check(&plain_nix, &options).unwrap();
+    assert!(plain_run.all_passed(), "{plain_run:#?}");
+    let key_of = |name: &str| {
+        plain_run
+            .outcomes
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .record
+            .key
+            .clone()
+    };
+    assert_ne!(
+        key_of("plain.alias"),
+        key_of("plain.real"),
+        "ordinary each must not collapse a top-level link into its target"
+    );
+
+    // Invalid folder paths in `each` are refused by `order`.
+    for bad in ["compile/", "compile/..", "compile/a/../b", "compile//a"] {
+        let broken = Spec {
+            each: [("ITEM".to_owned(), bad.to_owned())].into(),
+            ..spec("tests", &test, &data)
+        };
+        assert!(crate::order::order(&[producer(&src1), broken]).is_err(), "{bad}");
+    }
+}
+
 /// What one member of a family reads by name is declared for it alone (`members`): it runs
 /// again when that changes and the others do not, only what a member that runs names is
 /// fetched, and what it names is held from collection. A name the shell, provable or another

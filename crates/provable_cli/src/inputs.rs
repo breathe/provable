@@ -79,7 +79,7 @@ fn stands_for(declared: &[Spec], only: &[String], given: &Given) -> Result<BTree
                 "{variable} is the outputs of {producer} to one check of the run and of {other} to another"
             ));
         }
-        if asked().any(|name| &name == producer) {
+        if asked().any(|name| name == producer) {
             return Err(format!(
                 "{variable} is given in place of the outputs of {producer}, which is named too: it would not run"
             ));
@@ -93,7 +93,7 @@ fn stands_for(declared: &[Spec], only: &[String], given: &Given) -> Result<BTree
                 folder.display()
             ));
         }
-        if stands.insert(producer.clone(), folder).is_some() {
+        if stands.insert(producer.to_owned(), folder).is_some() {
             return Err(format!(
                 "the outputs of {producer} are given twice, by two variables: give one"
             ));
@@ -117,8 +117,11 @@ fn stands_for(declared: &[Spec], only: &[String], given: &Given) -> Result<BTree
 }
 
 /// The check whose outputs `spec` reads by `variable`, when it does.
-fn read_by<'a>(spec: &'a Spec, variable: &str) -> Option<&'a String> {
-    spec.consumes.get(variable).or(spec.each.get(variable))
+fn read_by<'a>(spec: &'a Spec, variable: &str) -> Option<&'a str> {
+    spec.consumes
+        .get(variable)
+        .map(String::as_str)
+        .or_else(|| spec.each.get(variable).map(|value| crate::order::each_source(value).0))
 }
 
 /// What is given, in the store, by the check whose outputs it stands in for. Nothing holds

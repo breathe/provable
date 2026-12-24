@@ -29,6 +29,7 @@
 //! | `exit STATUS` | Ends with that status. |
 //! | `fail STATUS TEXT` | Writes the text to standard error and ends with that status. |
 //! | `write FILE TEXT` | Makes the file hold the text and a new line. |
+//! | `link TARGET PATH` | Makes `PATH` a symbolic link to `TARGET`, creating parent folders. |
 //! | `append FILE TEXT` | Adds the text and a new line to the file. |
 //! | `fill FILE COUNT` | Makes the file hold that many zeros and nothing else. |
 //! | `is LEFT RIGHT` | Holds when the two words are equal. |
@@ -210,6 +211,13 @@ impl Told {
                 .map(drop)
                 .map_err(|e| io(&word(1), e))?,
             Some("remove-folder") => fs::remove_dir(word(1)).map_err(|e| io(&word(1), e))?,
+            Some("link") => {
+                let (target, at) = (word(1), word(2));
+                if let Some(parent) = Path::new(&at).parent().filter(|p| !p.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent).map_err(|e| io(parent.to_str().unwrap_or(""), e))?;
+                }
+                std::os::unix::fs::symlink(&target, &at).map_err(|e| io(&at, e))?;
+            }
             Some("chdir") => std::env::set_current_dir(word(1)).map_err(|e| io(&word(1), e))?,
             Some("take") => {
                 let first = first_line(&word(2))?;

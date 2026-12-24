@@ -26,7 +26,7 @@
 
 use crate::cache::CacheConfig;
 use crate::nix::{Nix, Spec};
-use crate::order::{before, order_by, predicting, producers, ranks};
+use crate::order::{before, each_source, order_by, predicting, producers, ranks};
 use crate::passes::Records;
 use crate::roots::{self, check_root, outputs_root};
 use crate::scratch;
@@ -631,8 +631,8 @@ pub(crate) fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<Stri
     let mut next = 0;
     while let Some(name) = wanted.get(next).cloned() {
         for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
-            if !wanted.contains(producer) {
-                wanted.push(producer.clone());
+            if !wanted.iter().any(|existing| existing == producer) {
+                wanted.push(producer.to_owned());
             }
         }
         next += 1;
@@ -1108,17 +1108,7 @@ impl<'a> Steps<'a> {
         // is, since what the passes say of a check that did not run is not asked.
         let demanded = spec.outputs.is_some()
             && self.until.is_none()
-            && (self.holder != self.flake
-                || demanded(
-                    self.nix,
-                    self.store,
-                    self.specs,
-                    &self.taken.system,
-                    self.offered,
-                    &going.complete,
-                    &|name| self.rechecks(name),
-                )
-                .contains(&spec.name));
+            && (self.holder != self.flake || demanded(self, &going.complete).contains(&spec.name));
         Ok(scope.spawn(move || {
             let started = Instant::now();
             let mut phases = Phases::default();
@@ -1396,17 +1386,17 @@ pub(crate) fn system_updated(
 /// tried again), when a check it consumes from may run (its outputs are then not known yet),
 /// or when it is itself to make its outputs again. One of `ended` ran in this run or was
 /// reused, and does not run again. `specs` are in an [`order`].
-fn demanded(
-    nix: &dyn Nix,
-    store: &Records,
-    specs: &[Spec],
-    system: &str,
-    asked: &[String],
-    ended: &BTreeSet<String>,
-    rechecks: &dyn Fn(&String) -> bool,
-) -> BTreeSet<String> {
+fn demanded(steps: &Steps, ended: &BTreeSet<String>) -> BTreeSet<String> {
+    let (nix, store, specs, declared, system, asked) = (
+        steps.nix,
+        steps.store,
+        steps.specs,
+        &steps.taken.specs,
+        steps.taken.system.as_str(),
+        steps.offered,
+    );
     let nix_store = nix.store();
-    let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
+    let (mut may_run, mut gone): (BTreeSet<&str>, BTreeSet<&str>) = (BTreeSet::new(), BTreeSet::new());
     for spec in specs {
         let over = ended.contains(&spec.name);
         // The pass under a key, when it is one that would be taken.
@@ -1417,17 +1407,17 @@ fn demanded(
             (over || stands).then_some(pass)
         };
         let stands = || -> Option<bool> {
-            if !over && (spec.always || rechecks(&spec.name)) {
+            if !over && (spec.always || steps.rechecks(&spec.name)) {
                 return None;
             }
-            let consumed = consumed_from_passes(store, nix_store, specs, system, spec).ok()?;
+            let consumed = consumed_from_passes(store, nix_store, declared, system, spec).ok()?;
             if spec.each.is_empty() {
                 let key = key_inputs(spec, system, consumed, None).key(nix_store).ok()?;
                 let outputs = taken(&key)?.outputs;
                 return Some(outputs.is_some_and(|outputs| fs::symlink_metadata(outputs.path).is_err()));
             }
             // Nothing consumes a member's outputs, so none is ever needed again.
-            for member in members_from_passes(store, nix_store, specs, system, spec).ok()? {
+            for member in members_from_passes(store, nix_store, declared, system, spec).ok()? {
                 let unit = member_spec(spec, &member);
                 let key = key_inputs(&unit, system, consumed.clone(), Some(member.item))
                     .key(nix_store)
@@ -1443,15 +1433,23 @@ fn demanded(
             Some(false) => false,
         };
     }
-    let mut demanded: BTreeSet<String> = asked.iter().filter(|name| gone.contains(name)).cloned().collect();
+    let mut demanded: BTreeSet<String> = asked
+        .iter()
+        .filter(|name| gone.contains(name.as_str()))
+        .cloned()
+        .collect();
     loop {
         let before = demanded.len();
         for spec in specs {
-            let runs = may_run.contains(&spec.name)
+            let runs = may_run.contains(spec.name.as_str())
                 || demanded.contains(&spec.name)
                 || producers(spec).any(|producer| demanded.contains(producer));
             if runs {
-                demanded.extend(producers(spec).filter(|producer| gone.contains(producer)).cloned());
+                demanded.extend(
+                    producers(spec)
+                        .filter(|producer| gone.contains(*producer))
+                        .map(str::to_owned),
+                );
             }
         }
         if demanded.len() == before {
@@ -1547,7 +1545,7 @@ fn steps_of(
     declared: &[Spec],
     chosen: &BTreeMap<String, Vec<String>>,
 ) -> Vec<(Spec, Given)> {
-    let not_passed = |producer: &String| {
+    let not_passed = |producer: &str| {
         let summary = format!(
             "{} did not start: {producer}, whose outputs it consumes, did not pass",
             family.name
@@ -1591,8 +1589,8 @@ fn steps_of(
     match (family.each.values().next(), consumed) {
         (None, consumed) => alone(consumed.map(|consumed| (consumed, None))),
         (Some(_), Err(refused)) => alone(Err(refused)),
-        (Some(producer), Ok(consumed)) => match made.get(producer) {
-            None => alone(Err(not_passed(producer))),
+        (Some(source), Ok(consumed)) => match made.get(each_source(source).0) {
+            None => alone(Err(not_passed(each_source(source).0))),
             Some(produced) => match members(store, declared, family, &produced.consumed) {
                 Err(refused) => alone(Err((State::Failed, refused))),
                 Ok(mut found) => {
@@ -1616,7 +1614,7 @@ fn steps_of(
                     } else {
                         let items: Vec<&String> = found.iter().map(|m| &m.item.name).collect();
                         let summary = format!(
-                            "{} has no item {absent:?}: the outputs of {producer} hold {items:?}",
+                            "{} has no item {absent:?}: the outputs of {source} hold {items:?}",
                             family.name
                         );
                         let details = json!({ "absent": absent, "items": items, "outputs": produced.consumed.path });
@@ -1687,7 +1685,8 @@ pub fn members(
     family: &Spec,
     produced: &Consumed,
 ) -> Result<Vec<Member>, Refused> {
-    let (variable, producer) = family.each.iter().next().expect("a family has each");
+    let (variable, source) = family.each.iter().next().expect("a family has each");
+    let (producer, under) = each_source(source);
     let name = &family.name;
     let unreadable = |error: provable_records::Error| Refused {
         code: "passes_unreadable",
@@ -1697,26 +1696,61 @@ pub fn members(
         details: json!({ "manifest": produced.manifest }),
     };
     let manifest = read_manifest(store, &produced.manifest).map_err(unreadable)?;
-    let items = manifest.top();
+    let items = manifest.children(under);
     if items.is_empty() {
         return Err(Refused {
             code: "no_items",
-            summary: format!("{name} has no members: the outputs of {producer} hold nothing"),
+            summary: format!("{name} has no members: the outputs of {source} hold nothing"),
             details: json!({ "outputs": produced.path }),
         });
     }
     // A declaration for no member would be read by nobody: a name misspelt, or an item gone.
-    let nobody: Vec<&String> = family.members.keys().filter(|item| !items.contains(item)).collect();
+    // For `<check>/<folder>`, a shared `members` entry is accepted when a sibling folder
+    // projection of the same producer both declares and holds that item.
+    let sibling_folders: Vec<(&Spec, Vec<String>)> = if under.is_some() {
+        declared
+            .iter()
+            .filter_map(|other| {
+                let (p, u) = each_source(other.each.values().next()?);
+                (p == producer && u.is_some()).then(|| (other, manifest.children(u)))
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    let nobody: Vec<&String> = family
+        .members
+        .keys()
+        .filter(|item| {
+            !items.contains(item)
+                && !sibling_folders.iter().any(|(other, children)| {
+                    other.name != family.name && other.members.contains_key(*item) && children.contains(item)
+                })
+        })
+        .collect();
     if !nobody.is_empty() {
+        let held: Vec<String> = if under.is_some() {
+            sibling_folders
+                .into_iter()
+                .flat_map(|(_, children)| children)
+                .collect::<BTreeSet<String>>()
+                .into_iter()
+                .collect()
+        } else {
+            items.clone()
+        };
         return Err(Refused {
             code: "no_such_item",
             summary: format!(
-                "{name} declares `members` {nobody:?}, which are no items of the outputs of {producer}; they hold {items:?}"
+                "{name} declares `members` {nobody:?}, which are no items of the outputs of {source}; they hold {held:?}"
             ),
-            details: json!({ "absent": nobody, "items": items, "outputs": produced.path }),
+            details: json!({ "absent": nobody, "items": held, "outputs": produced.path }),
         });
     }
     for (item, own) in &family.members {
+        if !items.contains(item) {
+            continue;
+        }
         if let Some(variable) = own.env.keys().find(|variable| family.env.contains_key(*variable)) {
             return Err(Refused {
                 code: "env_refused",
@@ -1730,31 +1764,36 @@ pub fn members(
     let mut found = vec![];
     for item in items {
         let member = format!("{name}.{item}");
-        let why = if Name::new(&item).is_err() {
-            Some("an item's name is ASCII letters, digits, '.', '_' and '-', not starting with '.'")
-        } else if declared.iter().any(|s| s.name == member) {
-            Some("a check of that name is declared")
-        } else {
-            None
+        let item_refused = |why: &str| Refused {
+            code: "item_refused",
+            summary: format!(
+                "{name}: the item {item:?} of the outputs of {source} cannot be the step {member:?}; {why}"
+            ),
+            details: json!({ "item": item, "outputs": produced.path }),
         };
-        if let Some(why) = why {
-            return Err(Refused {
-                code: "item_refused",
-                summary: format!(
-                    "{name}: the item {item:?} of the outputs of {producer} cannot be the step {member:?}; {why}"
-                ),
-                details: json!({ "item": item, "outputs": produced.path }),
-            });
+        if Name::new(&item).is_err() {
+            return Err(item_refused(
+                "an item's name is ASCII letters, digits, '.', '_' and '-', not starting with '.'",
+            ));
         }
-        let own = manifest.under(&item).expect("an entry at the top");
+        if declared.iter().any(|s| s.name == member) {
+            return Err(item_refused("a check of that name is declared"));
+        }
+        let target_path = match under {
+            Some(dir) => manifest
+                .resolve_internal(&format!("{dir}/{item}"))
+                .map_err(|why| item_refused(&why))?,
+            None => item.clone(),
+        };
+        let own = manifest.under(&target_path).expect("an entry in the manifest");
         found.push(Member {
             item: Item {
                 variable: variable.clone(),
-                check: producer.clone(),
+                check: producer.to_owned(),
                 manifest: record_manifest(store, &own).map_err(unreadable)?.to_string(),
                 name: item.clone(),
             },
-            from: format!("{}/{item}", produced.path),
+            from: format!("{}/{target_path}", produced.path),
             origin: None,
         });
     }
@@ -1824,6 +1863,7 @@ pub fn members_from_passes(
         .each
         .values()
         .next()
+        .map(|source| each_source(source).0)
         .ok_or(format!("{} is not a family", spec.name))?;
     let produced = produced_from_pass(store, nix_store, specs, system, &spec.name, producer)?;
     members(store, specs, spec, &produced).map_err(|refused| refused.summary)

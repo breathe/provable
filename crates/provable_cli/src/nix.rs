@@ -44,7 +44,8 @@ pub struct Spec {
     #[serde(default)]
     pub consumes: BTreeMap<String, String>,
     /// A family: the one variable provable sets to a copy of one item of the outputs of the
-    /// check it names. The check is then one step for each item at the top of those outputs.
+    /// check it names (`"compile"` or `"compile/folder"`). The check is then one step for
+    /// each item directly inside that folder (or at the top of those outputs).
     #[serde(default)]
     pub each: BTreeMap<String, String>,
     /// What one member of the family is given and the others are not, by its item's name.
