@@ -6,8 +6,7 @@
 //! hundreds of lines and no run leaves many. What it came to is in the step's record, for
 //! every command that ran.
 
-use provable_steps::output::Usage;
-use serde::{Deserialize, Serialize};
+use provable_steps::output::{Reading, Usage};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,16 +16,6 @@ use std::time::{Duration, Instant, SystemTime};
 const FROM: Duration = Duration::from_secs(1);
 /// After a while, the next line comes when the command has run this part longer.
 const PART: u32 = 60;
-
-/// One line of a step's history.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Reading {
-    pub at: String,
-    /// How long the command had run.
-    pub seconds: f64,
-    #[serde(flatten)]
-    pub used: Usage,
-}
 
 pub use provable_steps::runs::usage as file;
 
@@ -79,12 +68,6 @@ impl History {
     }
 }
 
-/// The newest whole line of a step's history.
-pub fn newest(run_dir: &Path, step: &str) -> Option<Reading> {
-    let text = fs::read_to_string(file(run_dir, step)).ok()?;
-    text.lines().rev().find_map(|line| serde_json::from_str(line).ok())
-}
-
 /// What a step's record says of it: the counts, or why there are none.
 pub fn recorded(used: Option<&Usage>) -> serde_json::Value {
     match used {
@@ -93,39 +76,10 @@ pub fn recorded(used: Option<&Usage>) -> serde_json::Value {
     }
 }
 
-/// `bytes` in the unit a person would say it in.
-pub fn size(bytes: u64) -> String {
-    match bytes as f64 {
-        b if b >= 1e9 => format!("{:.1} GB", b / 1e9),
-        b if b >= 1e6 => format!("{:.0} MB", b / 1e6),
-        b => format!("{:.0} kB", b / 1e3),
-    }
-}
-
-/// What was used, in words: the disk and the energy only where there is some to speak of.
-pub fn said(used: &Usage) -> String {
-    let mut words = format!(
-        "{:.1} s of processor time, {} of memory at most",
-        used.user_seconds + used.system_seconds,
-        size(used.memory_peak_bytes),
-    );
-    for (bytes, how) in [
-        (used.disk_read_bytes, "read from disk"),
-        (used.disk_written_bytes, "written to disk"),
-    ] {
-        if bytes >= 1_000_000 {
-            words += &format!(", {} {how}", size(bytes));
-        }
-    }
-    if let Some(joules) = used.energy_joules.filter(|joules| *joules >= 1.0) {
-        words += &format!(", {joules:.0} J");
-    }
-    words
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provable_steps::output::newest;
 
     /// A history is as long as the logarithm of its run: a day's is under a thousand lines,
     /// and no two lines are more than a sixtieth of the run apart, or a second.

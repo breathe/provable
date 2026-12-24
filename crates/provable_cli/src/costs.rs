@@ -285,14 +285,14 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
             let network = match (check.received_bytes, check.sent_bytes) {
                 (Some(received), Some(sent)) if received + sent > 0 => format!(
                     ", {} received and {} sent",
-                    crate::usage::size(received),
-                    crate::usage::size(sent)
+                    provable_steps::output::size(received),
+                    provable_steps::output::size(sent)
                 ),
                 _ => String::new(),
             };
             lines.push(format!(
                 "            {processor:.1}s of processor time{energy}{network} a run, {} of memory at most",
-                crate::usage::size(memory)
+                provable_steps::output::size(memory)
             ));
         }
         // Said of a check worth looking into: one whose command takes a second or more.
@@ -423,7 +423,7 @@ impl RunCost {
     fn said(&self) -> String {
         let mut said = vec![format!("{:.1}s", self.seconds)];
         let used = |value: &str| self.read("used", value);
-        let size = |bytes: f64| crate::usage::size(bytes as u64);
+        let size = |bytes: f64| provable_steps::output::size(bytes as u64);
         said.extend(used("processor_seconds").map(|seconds| format!("{seconds:.1}s of processor time")));
         said.extend(used("memory_peak_bytes").map(|bytes| format!("{} of memory at most", size(bytes))));
         said.extend(used("energy_joules").map(|joules| format!("{joules:.0} J")));

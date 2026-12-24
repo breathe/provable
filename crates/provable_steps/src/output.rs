@@ -9,6 +9,8 @@ use crate::StepRecord;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 
 /// What a step's record says of one thing. That it was looked for and not seen is an answer
 /// of its own, with the reason: it is never none, or zero.
@@ -134,6 +136,52 @@ pub struct Usage {
     /// by a process ending between two readings.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub covered: Option<f64>,
+}
+
+/// One line of a step's usage history (`runs/<run>/usage/<step>.jsonl`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    pub at: String,
+    /// How long the command had run.
+    pub seconds: f64,
+    #[serde(flatten)]
+    pub used: Usage,
+}
+
+/// The newest whole line of a step's usage history.
+pub fn newest(run_dir: &Path, step: &str) -> Option<Reading> {
+    let text = fs::read_to_string(crate::runs::usage(run_dir, step)).ok()?;
+    text.lines().rev().find_map(|line| serde_json::from_str(line).ok())
+}
+
+/// `bytes` in the unit a person would say it in.
+pub fn size(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b >= 1e9 => format!("{:.1} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.0} MB", b / 1e6),
+        b => format!("{:.0} kB", b / 1e3),
+    }
+}
+
+/// What was used, in words: the disk and the energy only where there is some to speak of.
+pub fn said(used: &Usage) -> String {
+    let mut words = format!(
+        "{:.1} s of processor time, {} of memory at most",
+        used.user_seconds + used.system_seconds,
+        size(used.memory_peak_bytes),
+    );
+    for (bytes, how) in [
+        (used.disk_read_bytes, "read from disk"),
+        (used.disk_written_bytes, "written to disk"),
+    ] {
+        if bytes >= 1_000_000 {
+            words += &format!(", {} {how}", size(bytes));
+        }
+    }
+    if let Some(joules) = used.energy_joules.filter(|joules| *joules >= 1.0) {
+        words += &format!(", {joules:.0} J");
+    }
+    words
 }
 
 /// What a step's processes used, as an observer that covers `usage` counted it.

@@ -865,7 +865,7 @@ pub fn first_line(found: &Value) -> String {
                 (_, true) => "used",
                 (_, false) => "used at least",
             };
-            format!("; {how_much} {}", crate::usage::said(&used))
+            format!("; {how_much} {}", provable_steps::output::said(&used))
         }
         Err(_) => String::new(),
     };
@@ -1034,7 +1034,8 @@ fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord
         Some(_) => step
             .map(|mut record| record["output"]["usage"].take())
             .filter(|usage| !usage.is_null()),
-        None => crate::usage::newest(&run.folder, &asked.check).and_then(|reading| serde_json::to_value(reading).ok()),
+        None => provable_steps::output::newest(&run.folder, &asked.check)
+            .and_then(|reading| serde_json::to_value(reading).ok()),
     };
     let lines: Vec<&str> = found.log.lines().collect();
     let chosen = selected(&found.events, &asked.selector);
@@ -1058,7 +1059,7 @@ fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord
         "run_stopped": run.stopped().ok().flatten().map(|stopped| stopped.why),
         "ended_at": ended_at,
         // What the run printed, when it was old and went.
-        "removed": run.removed().ok().flatten().as_ref().map(crate::old_runs::said),
+        "removed": run.removed().ok().flatten().as_ref().map(provable_steps::runs::Removed::said),
         "usage": usage,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,

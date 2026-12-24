@@ -225,6 +225,11 @@ pub enum Rule {
     Budget,
 }
 
+/// How long what a run printed is kept before removal by age: 30 days.
+pub const REMOVED_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+/// How much of what runs printed one state folder keeps: 1 GiB.
+pub const REMOVED_BUDGET: u64 = 1 << 30;
+
 /// That what a run's commands printed is gone, and why (`runs/<run>/removed.json`): written
 /// before it goes, so that what is missing is always explained.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +239,17 @@ pub struct Removed {
     pub bytes: u64,
     pub rule: Rule,
     pub at: String,
+}
+
+impl Removed {
+    /// What was removed, by which rule and when, for a person.
+    pub fn said(&self) -> String {
+        let rule = match self.rule {
+            Rule::Age => format!("kept for {} days", REMOVED_TTL.as_secs() / (24 * 60 * 60)),
+            Rule::Budget => format!("the oldest go when all runs' are over {} MiB", REMOVED_BUDGET >> 20),
+        };
+        format!("{} removed at {}: {rule}", self.parts.join(", "), self.at)
+    }
 }
 
 impl Schema for Removed {

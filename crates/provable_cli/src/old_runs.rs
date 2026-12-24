@@ -5,7 +5,7 @@
 //! (docs/design.md, Resources and cleanup). Each run it goes from says so.
 
 use provable_records::{DirectoryStore, Name};
-use provable_steps::runs::{self, Removed, Rule, Run};
+use provable_steps::runs::{self, REMOVED_BUDGET, REMOVED_TTL, Removed, Rule, Run};
 use provable_steps::stamp;
 use std::fs;
 use std::io;
@@ -13,24 +13,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long it is kept: 30 days.
-pub const TTL: Duration = Duration::from_secs(30 * DAY.as_secs());
-/// How much of it one state folder keeps: 1 GiB.
-pub const BUDGET: u64 = 1 << 30;
 /// Nothing younger goes, whatever the budget: a day.
-pub const KEPT: Duration = DAY;
+const KEPT: Duration = DAY;
 
 /// What goes, of `runs/<run>/`.
 const PARTS: [&str; 4] = ["logs", "events", "usage", "observed.jsonl"];
-
-/// What was removed, by which rule and when, for a person.
-pub fn said(removed: &Removed) -> String {
-    let rule = match removed.rule {
-        Rule::Age => format!("kept for {} days", TTL.as_secs() / DAY.as_secs()),
-        Rule::Budget => format!("the oldest go when all runs' are over {} MiB", BUDGET >> 20),
-    };
-    format!("{} removed at {}: {rule}", removed.parts.join(", "), removed.at)
-}
 
 /// Let go of what is old in `state`, at most once a day: the runs it went from. The day is
 /// kept as the modification time of `<state>/old_runs`.
@@ -45,13 +32,13 @@ pub fn bound(state: &Path, now: SystemTime) -> Result<Vec<String>, String> {
     fs::File::create(&looked)
         .and_then(|file| file.set_modified(now))
         .map_err(|error| format!("{}: {error}", looked.display()))?;
-    bound_to(state, now, BUDGET)
+    bound_to(state, now, REMOVED_BUDGET)
 }
 
 /// [`bound`], whenever it was last done, to `budget` bytes.
-pub fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String>, String> {
+fn bound_to(state: &Path, now: SystemTime, budget: u64) -> Result<Vec<String>, String> {
     let runs = runs::newest(state).map_err(|error| error.to_string())?;
-    let (old, kept) = (stamp(now - TTL), stamp(now - KEPT));
+    let (old, kept) = (stamp(now - REMOVED_TTL), stamp(now - KEPT));
     // The oldest first.
     let sized: Vec<(Run, Vec<String>, u64)> = runs
         .into_iter()
