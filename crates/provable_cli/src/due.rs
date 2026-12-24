@@ -224,10 +224,7 @@ pub enum Due {
 pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis() as i64;
+    let now = provable_observe::now_ms();
     let scheduled = schedule(&options.state, &specs, now);
     let due: Vec<String> = scheduled
         .iter()

@@ -1248,10 +1248,7 @@ fn main() -> ExitCode {
         Request::Status { folders, cache, json } => {
             use provable_cli::status::Level;
             let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_millis() as i64)
-                .unwrap_or(0);
+            let now = provable_observe::now_ms();
             let deploy = provable_cli::deploy::default_root();
             let status = provable_cli::status::status_with(&folders, cache.as_deref(), deploy.as_deref(), now);
             match json {
@@ -1714,9 +1711,7 @@ fn main() -> ExitCode {
             },
             |seconds| {
                 std::thread::sleep(std::time::Duration::from_secs(seconds));
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs())
+                provable_observe::now_ms() as u64 / 1000
             },
         ) {
             Err(why) => fail("machine turn", why),

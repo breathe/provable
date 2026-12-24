@@ -8,10 +8,9 @@
 //! library. An object is written once: one that is there is left as it is.
 
 use provable_trust::Acquired;
+use provable_trust::curl::quoted;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// Where objects are kept: what a binary cache's URL names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,11 +68,6 @@ impl Drop for Private {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-/// A value inside a `curl` configuration's double quotes.
-fn quoted(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 impl Objects {
@@ -149,21 +143,16 @@ impl Objects {
         }
     }
 
-    /// One request to an object store: the status it answered with, and the body, which is
-    /// read from `folder`. The credentials are told to `curl` on its standard input, never
-    /// as an argument.
+    /// One request to an object store: the status it answered with, and the body. The
+    /// credentials are told to `curl` on its standard input, never as an argument.
     fn request(&self, name: &str, with: Option<&Acquired>, sends: Option<Sends>) -> Result<(String, Vec<u8>), String> {
         let Objects::Store { region, .. } = self else {
             unreachable!("a folder is read as files");
         };
         let what = self.named(name);
-        let private = Private::new()?;
-        let answer = private.0.join("answer");
-        let mut config = format!(
-            "url = \"{}\"\noutput = \"{}\"\n",
-            quoted(&what),
-            quoted(&answer.display().to_string())
-        );
+        let mut config = format!("url = \"{}\"\n", quoted(&what));
+        // Holds the bytes to send until they are sent.
+        let private;
         if let Some(credentials) = self.credentials(with)? {
             config.push_str(&format!(
                 "user = \"{}:{}\"\naws-sigv4 = \"aws:amz:{}:s3\"\n",
@@ -177,6 +166,7 @@ impl Objects {
         }
         match sends {
             Some(Sends::Bytes(bytes)) => {
+                private = Private::new()?;
                 let body = private.0.join("body");
                 fs::write(&body, bytes).map_err(|e| format!("{}: {e}", body.display()))?;
                 let digest = provable_records::hash(bytes);
@@ -188,30 +178,7 @@ impl Objects {
             Some(Sends::Delete) => config.push_str("request = \"DELETE\"\n"),
             None => {}
         }
-        let mut child = Command::new("curl")
-            .args(["--silent", "--show-error", "--max-time", "30", "--config", "-"])
-            .args(["--write-out", "%{http_code}"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Nothing of the caller's reaches it: no proxy's credentials, no netrc.
-            .env_remove("CURL_HOME")
-            .spawn()
-            .map_err(|e| format!("{what}: curl: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(config.as_bytes())
-                .map_err(|e| format!("{what}: curl: {e}"))?;
-        }
-        let output = child.wait_with_output().map_err(|e| format!("{what}: curl: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "{what}: the request could not be made: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        let status = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Ok((status, fs::read(&answer).unwrap_or_default()))
+        provable_trust::curl::request(&what, &config)
     }
 
     /// What a store said when it refused, cut short: it names the reason and holds no secret.

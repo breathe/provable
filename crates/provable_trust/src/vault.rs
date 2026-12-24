@@ -14,11 +14,10 @@
 //! one request each, never retried; a token goes to it on standard input, not as an
 //! argument.
 
+use crate::curl::quoted;
 use crate::hardware::Helper;
 use serde::Deserialize;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How long the token the hardware key signs is good for: long enough for one exchange.
@@ -174,37 +173,12 @@ pub fn token(helper: &Helper, handle: &Path, kept: &Kept, now: u64) -> Result<St
     Ok(format!("{signed}.{}", base64url(&signature)))
 }
 
-/// One request with `curl`, told what to do on its standard input (`config`), so that no
-/// token is an argument. The answer's body, or what failed with the status and the body.
+/// The body of what `config` asks for, or what failed with the status and the body.
 fn request(what: &str, config: &str) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("curl")
-        .args(["--silent", "--show-error", "--max-time", "30", "--config", "-"])
-        .args(["--write-out", "\n%{http_code}"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Nothing of the caller's reaches it: no proxy's credentials, no netrc.
-        .env_remove("CURL_HOME")
-        .spawn()
-        .map_err(|e| format!("{what}: curl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(config.as_bytes())
-            .map_err(|e| format!("{what}: curl: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("{what}: curl: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{what}: the request could not be made: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let at = output.stdout.iter().rposition(|b| *b == b'\n').unwrap_or(0);
-    let (body, status) = output.stdout.split_at(at);
-    let status = String::from_utf8_lossy(status).trim().to_owned();
+    let (status, body) = crate::curl::request(what, config)?;
     if status != "200" {
         // What the service said, cut short: it names the reason, and holds no secret.
-        let said: String = String::from_utf8_lossy(body).chars().take(600).collect();
+        let said: String = String::from_utf8_lossy(&body).chars().take(600).collect();
         // A provider that was given its keys, asked about a token whose key is not among
         // them, says it could not reach the issuer: which reads as a fault of the network.
         let hint = if said.contains("Error connecting to the given credential's issuer") {
@@ -214,12 +188,7 @@ fn request(what: &str, config: &str) -> Result<Vec<u8>, String> {
         };
         return Err(format!("{what}: answered {status}: {}{hint}", said.trim()));
     }
-    Ok(body.to_vec())
-}
-
-/// A value inside a `curl` configuration's double quotes.
-fn quoted(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    Ok(body)
 }
 
 /// A value as a form's field carries it.

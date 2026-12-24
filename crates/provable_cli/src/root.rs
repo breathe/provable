@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// How long a request lasts at most: ten minutes.
 pub const REQUEST_LIMIT: u64 = 600;
@@ -348,10 +348,7 @@ fn create<T: Serialize + Schema>(state: &Path, name: &str, record: &T) -> Result
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    provable_observe::now_ms() as u64 / 1000
 }
 
 fn is_id(id: &str) -> bool {

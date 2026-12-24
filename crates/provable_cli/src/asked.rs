@@ -1150,9 +1150,7 @@ fn machine(command: &str, mut given: Given) -> Result<Request, String> {
 
 /// Seconds since 1970, by this machine's clock.
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
+    provable_observe::now_ms() as u64 / 1000
 }
 
 /// The turn a job of this machine's takes, but whose it is.

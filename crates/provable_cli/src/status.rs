@@ -659,10 +659,7 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
         }
     }
     folders.sort();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_millis() as i64)
-        .unwrap_or(0);
+    let now = provable_observe::now_ms();
     // The machine's deployments are the machine's: read only into its own cache's status.
     let deploy = (crate::cache::CacheConfig::default_root().as_deref() == Some(cache))
         .then(crate::deploy::default_root)

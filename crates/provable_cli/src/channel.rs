@@ -1326,9 +1326,7 @@ const REQUEST_STANDS_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// `admitted` is: those for it and for each commit before it, and any a week old. One that
 /// could not be withdrawn is, at the next admission. How many were.
 pub fn withdraw(flake: &Path, target: &str, admitted: &str, remote: &str) -> Result<usize, String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64);
+    let now = provable_observe::now_ms() / 1000;
     let listed = git(
         flake,
         &[
