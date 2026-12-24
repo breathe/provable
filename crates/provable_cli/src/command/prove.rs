@@ -99,24 +99,24 @@ pub fn print(report: &Report, command: &str, what: &str) {
     }
     // A key that moved only by files its last pass never read: the steps predicted to end
     // as that pass did, and how they ended. Said when this run had one.
-    let predicted: Vec<provable_cli::reads::Tally> = report
+    let predicted: Vec<provable_observation::reads::Tally> = report
         .outcomes
         .iter()
-        .filter_map(|outcome| provable_cli::reads::of_step(&outcome.record))
+        .filter_map(|outcome| provable_observation::reads::of_step(&outcome.record))
         .collect();
     if !predicted.is_empty() {
         let ever = report
             .run_dir
             .parent()
             .and_then(std::path::Path::parent)
-            .map(provable_cli::reads::tally)
+            .map(provable_observation::reads::tally)
             .unwrap_or_default();
         println!(
             "keys: {} of this run's checks ran for files their last pass never read ({:.1}s), {} ended otherwise; in this state folder's newest {} runs, {} such ({:.0}s), {} ended otherwise",
             predicted.len(),
             predicted.iter().map(|one| one.seconds).sum::<f64>(),
             predicted.iter().map(|one| one.ended_otherwise).sum::<usize>(),
-            provable_cli::reads::TALLY_RUNS,
+            provable_observation::reads::TALLY_RUNS,
             ever.predicted,
             ever.seconds,
             ever.ended_otherwise

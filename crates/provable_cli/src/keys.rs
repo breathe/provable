@@ -131,7 +131,7 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
                 seen.system_opens += observed.system.map_or(0, |system| system.opens);
                 seen.refused += observed.refused;
             }
-            if let Some(one) = crate::reads::of_step(&record) {
+            if let Some(one) = provable_observation::reads::of_step(&record) {
                 seen.predicted += one.predicted;
                 seen.predicted_otherwise += one.ended_otherwise;
                 seen.predicted_seconds += one.seconds;

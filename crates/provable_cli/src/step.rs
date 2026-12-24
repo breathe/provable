@@ -240,7 +240,7 @@ impl Step<'_> {
         observe_reuse(record, &reuse);
         // A key moved only by files the pass it is compared with never read: the step is
         // predicted to end as that pass did, said before it runs (`reads`).
-        if let Some(predicted) = crate::reads::predicted(self.store.root(), &spec.name, &reuse) {
+        if let Some(predicted) = provable_observation::reads::predicted(self.store.root(), &spec.name, &reuse) {
             record.observe("predicted", json!(predicted));
         }
         self.all_there(&consumed)?;
@@ -795,8 +795,8 @@ impl Step<'_> {
         // there (a build that is up to date) reads less than it depends on, so what it read
         // says nothing of what it needs.
         let watching = phases.time("watch", || match spec.cache.is_empty() {
-            true => crate::reads::Watch::begin(&prepared.directory, &keyed.manifest),
-            false => Err(crate::reads::KEEPS_A_CACHE.to_owned()),
+            true => provable_observation::reads::Watch::begin(&prepared.directory, &keyed.manifest),
+            false => Err(provable_observation::reads::KEEPS_A_CACHE.to_owned()),
         });
         let (process, ran) = phases.time("command", || {
             launch(spec, prepared, &log_path, limits, self.interrupted)
@@ -805,7 +805,7 @@ impl Step<'_> {
             Ok(seen) => (seen.supervised, Some(seen.quiet), seen.wrote),
             Err(error) => (Err(error), None, None),
         };
-        match watching.map(crate::reads::Watch::end) {
+        match watching.map(provable_observation::reads::Watch::end) {
             Ok(seen) => {
                 let read = json!({ "files": seen.files, "read": seen.read.len() });
                 record.observe("inputs_read", read);
@@ -813,8 +813,10 @@ impl Step<'_> {
                 // well: only a pass is compared with.
                 if process.exit_code == Some(0) {
                     let pass = pass_name(&keyed.key).to_string();
-                    let (root, basis) = (self.store.root(), crate::reads::BASIS);
-                    if let Err(error) = crate::reads::keep(root, &spec.name, &pass, self.run, &seen, basis) {
+                    let (root, basis) = (self.store.root(), provable_observation::reads::BASIS);
+                    if let Err(error) =
+                        provable_observation::reads::keep(root, &spec.name, &pass, self.run, &seen, basis)
+                    {
                         record.observe("inputs_read_error", error);
                     }
                 }

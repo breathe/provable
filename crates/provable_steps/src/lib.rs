@@ -148,7 +148,7 @@ pub struct StepRecord {
     /// - `turn`: the wait for another run of the same check of the same inputs
     ///   (`waited_seconds`, `waited_for`), or why the turn could not be had (`untaken`).
     /// - `predicted`: that it is expected to end as its last pass did, said before its
-    ///   command runs (`provable_cli::reads::Predicted`).
+    ///   command runs (`provable_observation::reads::Predicted`).
     /// - `scheduled`: `waited_seconds` from when every check it follows had ended to its
     ///   start, each reason it waited (`waited_for`), the steps that ran `beside` it when it
     ///   started, and the run's `capacity`.

@@ -331,14 +331,21 @@ fn observed_reads(
     if !spec.cache.is_empty() && !looks {
         return;
     }
-    let seen = crate::reads::Seen {
+    let seen = provable_observation::reads::Seen {
         files: files.len(),
         read: within.into_iter().filter(|path| files.contains(path)).collect(),
     };
     let read = json!({ "files": seen.files, "read": seen.read.len(), "by": "observer", "looks": looks });
     record.observe("inputs_read", read);
     if passed
-        && let Err(error) = crate::reads::keep(store.root(), &spec.name, &pass, run, &seen, crate::reads::OBSERVED)
+        && let Err(error) = provable_observation::reads::keep(
+            store.root(),
+            &spec.name,
+            &pass,
+            run,
+            &seen,
+            provable_observation::reads::OBSERVED,
+        )
     {
         record.observe("inputs_read_error", error);
     }

@@ -2532,7 +2532,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt audit authorities brought build change channel check claims collect
         converge costs crates deploy due earlier evidence gate git given help hint hold holds hook inline_tests inputs
-        keys landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach reads recheck red root roots run
+        keys landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red root roots run
         sample schedule shared shell signal status step subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -2618,6 +2618,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_observation/src/observer.rs",
             include_str!("../../provable_observation/src/observer.rs"),
+        ),
+        (
+            "crates/provable_observation/src/reads.rs",
+            include_str!("../../provable_observation/src/reads.rs"),
         ),
         (
             "crates/provable_steps/src/attempt.rs",
@@ -20391,13 +20395,13 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         unit.record.output["inputs_read"],
         serde_json::json!({ "files": 1, "read": 1, "by": "observer", "looks": true })
     );
-    let kept = crate::reads::kept(state.path(), "unit").unwrap();
+    let kept = provable_observation::reads::kept(state.path(), "unit").unwrap();
     assert_eq!(
         (kept.basis.as_str(), kept.read.as_slice()),
         ("observed", &["a.txt".to_owned()][..])
     );
     // The step that was not observed keeps what access times showed.
-    let later = crate::reads::kept(state.path(), "later");
+    let later = provable_observation::reads::kept(state.path(), "later");
     assert!(later.is_none_or(|reads| reads.basis == "reads_without_a_cache"));
     // The path it was proven to report whole is longer than any the step opened.
     assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
@@ -26468,8 +26472,8 @@ fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
 /// were not observed and nothing is predicted.
 #[test]
 fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
-    use crate::reads::{Predicted, Seen, keep, kept, of_step, predicted, tally};
     use provable_judgement::{FileChanges, Reuse};
+    use provable_observation::reads::{Predicted, Seen, keep, kept, of_step, predicted, tally};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
 
@@ -29021,27 +29025,4 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         "{}",
         red.said
     );
-}
-
-/// A file that is replaced as what it says changes is whole whenever it is read, and each
-/// writer's words take, however many write at once: two runs of one check keep what each
-/// read in one file.
-#[test]
-fn a_file_replaced_by_many_at_once_is_always_whole() {
-    use crate::reads::{BASIS, Seen, keep, kept};
-    let state = tempfile::tempdir().unwrap();
-    let write = |files: usize| {
-        let read = (0..files).map(|n| format!("source/{n}.rs")).collect();
-        keep(state.path(), "unit", "pass", "run", &Seen { files, read }, BASIS)
-    };
-    write(1).unwrap();
-    let whole = || kept(state.path(), "unit").is_some_and(|reads| reads.read.len() == reads.files);
-    std::thread::scope(|scope| {
-        for writer in 0..4 {
-            scope.spawn(move || (0..200).for_each(|n| write(1 + (writer * 977 + n * 131) % 3000).unwrap()));
-        }
-        (0..400).for_each(|_| assert!(whole()));
-    });
-    // Nothing is left beside it.
-    assert_eq!(fs::read_dir(state.path().join("reads")).unwrap().count(), 1);
 }
