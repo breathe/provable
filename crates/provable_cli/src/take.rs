@@ -774,6 +774,228 @@ fn came(options: &TakeOptions, begins: &TakeRecord, made: Made, attempt: &attemp
     }
 }
 
+/// What a take read before it judged or changed anything.
+struct Reading {
+    /// The branch's commit at its remote, which what is taken is committed on top of.
+    branch_at: String,
+    /// Where the input is fetched from, and the commit of it the branch's lock names.
+    url: String,
+    from: String,
+    /// The channel's ref there, and the commit the ref names.
+    reference: String,
+    channel_commit: String,
+    /// The commit the channel says is admitted.
+    commit: String,
+    /// A repository of this command's that has the channel's commits, and the publisher's.
+    holding: PathBuf,
+}
+
+/// Read the branch as its remote has it, whatever the checkout holds, and what the
+/// publisher's channel names, refusing one that is not signed as `options` asks or is
+/// another project's. `folder` is where this command keeps its repositories. The other
+/// answer is that the input publishes no such channel.
+fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, String> {
+    let flake = &options.flake;
+    git(flake, &["fetch", "--quiet", &options.remote, &options.branch])?;
+    let branch_at = git(flake, &["rev-parse", "FETCH_HEAD"])?;
+    let lock = git(flake, &["show", &format!("{branch_at}:flake.lock")])?;
+    let (url, from) = locked(&lock, &options.input)?;
+
+    let reference = crate::channel::reference(&options.channel);
+    let named = git(flake, &["ls-remote", &url, &reference])?;
+    let Some(channel_commit) = named.split_whitespace().next().map(str::to_owned) else {
+        return Ok(Err(Took::NoChannel { url, reference }));
+    };
+    let holding = folder.join(format!("{}.git", options.input));
+    if !holding.is_dir() {
+        git(folder, &["init", "--quiet", "--bare", &holding.display().to_string()])?;
+    }
+    git(
+        &holding,
+        &["fetch", "--quiet", &url, &format!("+{reference}:{reference}")],
+    )?;
+    if git(&holding, &["rev-parse", &reference])? != channel_commit {
+        return Err(format!("{reference} of {url} moved while it was being read"));
+    }
+    let refused = |why: String, option: &str| {
+        Err(format!(
+            "{reference} of {url} names {channel_commit}, which {why} ({option}); not taking it"
+        ))
+    };
+    // As a deployment that asks a channel requires it: the SSH signature on the channel's
+    // commit by a key named for it, and, where a co-signing key is named, its post-quantum
+    // co-signature too. Whoever breaks the classical key alone moves nothing taken here.
+    if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
+        return refused(why, "--signed-by");
+    }
+    let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;
+    let record: serde_json::Value =
+        serde_json::from_str(&record).map_err(|e| format!("channel.json of {channel_commit}: {e}"))?;
+    if let Some(why) = crate::project::refused(&options.project, record["project"].as_str()) {
+        return refused(why, "--project");
+    }
+    let commit = record["commit"]
+        .as_str()
+        .ok_or(format!("channel.json of {channel_commit} names no commit"))?
+        .to_owned();
+    Ok(Ok(Reading {
+        branch_at,
+        url,
+        from,
+        reference,
+        channel_commit,
+        commit,
+        holding,
+    }))
+}
+
+/// Why no commit was made to take the input with.
+enum NotMade {
+    /// What the input fetches is not yet what its channel admitted: a look made too early,
+    /// from which nothing was learnt about the two commits.
+    NotYet,
+    /// The take ended here, and why.
+    Ended(TakeEnded, String),
+    Failed(String),
+}
+
+impl From<String> for NotMade {
+    fn from(why: String) -> Self {
+        NotMade::Failed(why)
+    }
+}
+
+impl Reading {
+    /// Commit in `checkout`, which is at the branch, the lock moved to what the channel
+    /// admitted, with whatever else the repository says moves with this input: one commit
+    /// takes the input whole.
+    fn commits(
+        &self,
+        nix: &dyn Nix,
+        options: &TakeOptions,
+        offer: &Offer,
+        checkout: &Path,
+        span: Option<&crate::claims::Span>,
+        also: &mut Also,
+    ) -> Result<Made, NotMade> {
+        let (input, url, reference) = (&options.input, &self.url, &self.reference);
+        // What moves with the input (`provable.takes`) is read from the branch as it is,
+        // before anything is changed.
+        let with = nix.takes_with(checkout, input)?;
+        nix.update_input(checkout, input)?;
+        let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
+        let (_, got) = locked(&now, input)?;
+        // The input may still fetch what the lock has: the channel named the commit, and what
+        // the input fetches (the publisher's branch, which lands after its channel moves) does
+        // not yet. Or it fetches a commit before the admitted one, in the publisher's history
+        // or its channel's (a cache of what a ref names, a remote that has not caught up). Both
+        // are the same look made too early, and holding the repository for it would hold it
+        // until the publisher's channel next moved.
+        let before = |later: &str| got != later && is_after(&self.holding, &got, later);
+        match offer.judge_fetched(&got, before(&self.commit) || before(&self.channel_commit)) {
+            Fetched::Admitted => {}
+            Fetched::NotYet => return Err(NotMade::NotYet),
+            Fetched::Another => {
+                return Err(NotMade::Ended(
+                    TakeEnded::LockNotMoved,
+                    format!(
+                        "{reference} of {url} says {} is admitted, and the input {input} fetches {got}: what the \
+                         input names is not what the channel admitted",
+                        self.commit
+                    ),
+                ));
+            }
+        }
+        let companion = |why: String| NotMade::Ended(TakeEnded::CompanionFailed, why);
+        // The crates that come from the input's repository move only when they changed.
+        let stay = match with.crates {
+            true => crates_moved(checkout, &self.holding, url, &self.commit).map_err(|why| {
+                companion(format!(
+                    "the crates the repository says move with {input} could not be moved: {why}"
+                ))
+            })?,
+            false => None,
+        };
+        // A repository may name the input's commit in more than its lock file (another lock
+        // that pins the same source). Its own command moves those, in the same checkout.
+        if !with.also.is_empty() {
+            also(checkout, &with.also, &self.commit).map_err(|why| {
+                companion(format!(
+                    "the command the repository says moves with {input} ({}) did not succeed: {why}",
+                    with.also.join(" ")
+                ))
+            })?;
+        }
+        let mut message = format!(
+            "Take {input}'s provable channel to {}\n\nThe commit its gate admitted, which {reference} of {url} names.",
+            short(&self.commit)
+        );
+        if let Some(said) = stay {
+            message.push_str(&format!(" {said}"));
+        }
+        if let Some(span) = span {
+            message.push_str(&format!("\n\nIt brings {}:", span.summary()));
+            for line in span.said() {
+                message.push_str(&format!("\n- {line}"));
+            }
+        }
+        message.push_str("\n\nChange: dependency");
+        git(checkout, &["add", "--all"])?;
+        git(checkout, &["commit", "--quiet", "-m", &message])?;
+        let made = git(checkout, &["rev-parse", "HEAD"])?;
+        let moved = git(checkout, &["show", "--name-only", "--format=", &made])?;
+        Ok(Made {
+            made,
+            moved: moved.lines().map(str::to_owned).collect(),
+            run: None,
+        })
+    }
+}
+
+/// Admit the commit `made` in `checkout`. That the take began is on the disk before the
+/// branch can move, so that one cut short from here on is settled by the next.
+fn admitted(
+    options: &TakeOptions,
+    begins: &TakeRecord,
+    checkout: &Path,
+    made: Made,
+    admit: &mut dyn FnMut(&Path, &str) -> Result<attempt::Ended, String>,
+) -> Result<(TakeEnded, String), String> {
+    let beginning = TakeRecord {
+        said: format!(
+            "it was cut short before it said how it ended, and {} does not have its commit",
+            options.branch
+        ),
+        ended: TakeEnded::Interrupted { commit: made.clone() },
+        ..begins.clone()
+    };
+    let name = begun(&options.input)?;
+    provable_records::create(&DirectoryStore::new(&options.state), &name, &beginning)
+        .map_err(|e| format!("{name}: {e}"))?;
+    // What cannot begin moves nothing.
+    let ended = admit(checkout, &attempt_of(begins))?;
+    Ok(came(options, begins, made, &ended))
+}
+
+/// Record how a take ended, and that it has.
+fn recorded(options: &TakeOptions, record: TakeRecord) -> Result<Took, String> {
+    // An error is tried again, and one that comes back word for word is not written
+    // again: the record of the first says it, and none accrues for each look.
+    let last = tried(&options.state, &options.input, &record.commit).pop();
+    let again = last.is_some_and(|before| {
+        [&before.ended, &record.ended] == [&TakeEnded::Error; 2]
+            && before.said == record.said
+            && before.branch_at == record.branch_at
+    });
+    if !again {
+        let name = recorded_as(&record)?;
+        provable_records::create(&DirectoryStore::new(&options.state), &name, &record)
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
+    end(&options.state, &options.input)?;
+    Ok(Took::Tried(record))
+}
+
 /// Take what the channel of `options.input` admitted, when the branch's lock names
 /// something else: see the module. `update` moves the input in the lock file of the
 /// checkout it is given (Nix's part), and `admit` admits that checkout's commit to the target
@@ -784,7 +1006,6 @@ pub fn take(
     admit: &mut dyn FnMut(&Path, &str) -> Result<attempt::Ended, String>,
     also: &mut Also,
 ) -> Result<Took, String> {
-    let flake = &options.flake;
     let folder = options.state.join("take");
     // By its whole path: Git is run in other folders and told of what is in this one, and a
     // path from here (`.provable`, as `--flake .` makes it) would name something else there.
@@ -792,9 +1013,9 @@ pub fn take(
         .and_then(|()| folder.canonicalize())
         .map_err(|e| format!("{}: {e}", folder.display()))?;
     // One take of an input at a time in a state folder.
-    let held =
+    let turn =
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
-    held.lock().map_err(|e| format!("take lock: {e}"))?;
+    turn.lock().map_err(|e| format!("take lock: {e}"))?;
     if let Some(settled) = settle(options)? {
         // One that was taken after all is this take's answer, and so is one that was refused:
         // whoever is told how takes ended has not been told of it. Any other is tried again
@@ -805,240 +1026,67 @@ pub fn take(
         eprintln!("provable take: the one begun {}: {}", settled.at, settled.said);
     }
 
-    // The branch as its remote has it: what is taken is committed on top of that, whatever
-    // the checkout holds.
-    git(flake, &["fetch", "--quiet", &options.remote, &options.branch])?;
-    let branch_at = git(flake, &["rev-parse", "FETCH_HEAD"])?;
-    let lock = git(flake, &["show", &format!("{branch_at}:flake.lock")])?;
-    let (url, from) = locked(&lock, &options.input)?;
-
-    // What the publisher's channel names, read into a repository of this command's.
-    let reference = crate::channel::reference(&options.channel);
-    let named = git(flake, &["ls-remote", &url, &reference])?;
-    let Some(channel_commit) = named.split_whitespace().next().map(str::to_owned) else {
-        return Ok(Took::NoChannel { url, reference });
+    let reading = match read(options, &folder)? {
+        Ok(reading) => reading,
+        Err(none) => return Ok(none),
     };
-    let holding = folder.join(format!("{}.git", options.input));
-    if !holding.is_dir() {
-        git(&folder, &["init", "--quiet", "--bare", &holding.display().to_string()])?;
-    }
-    git(
-        &holding,
-        &["fetch", "--quiet", &url, &format!("+{reference}:{reference}")],
-    )?;
-    if git(&holding, &["rev-parse", &reference])? != channel_commit {
-        return Err(format!("{reference} of {url} moved while it was being read"));
-    }
-    // As a deployment that asks a channel requires it: the SSH signature on the channel's
-    // commit by a key named for it, and, where a co-signing key is named, its post-quantum
-    // co-signature too. Whoever breaks the classical key alone moves nothing taken here.
-    if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
-        return Err(format!(
-            "{reference} of {url} names {channel_commit}, which {why} (--signed-by); not taking it"
-        ));
-    }
-    let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;
-    let record: serde_json::Value =
-        serde_json::from_str(&record).map_err(|e| format!("channel.json of {channel_commit}: {e}"))?;
-    if let Some(why) = crate::project::refused(&options.project, record["project"].as_str()) {
-        return Err(format!(
-            "{reference} of {url} names {channel_commit}, which {why} (--project); not taking it"
-        ));
-    }
-    let commit = record["commit"]
-        .as_str()
-        .ok_or(format!("channel.json of {channel_commit} names no commit"))?
-        .to_owned();
-    let store = DirectoryStore::new(&options.state);
-    let refused = tried(&options.state, &options.input, &commit)
+    let commit = &reading.commit;
+    let refused = tried(&options.state, &options.input, commit)
         .into_iter()
         .rfind(|before| before.branch == options.branch)
         .filter(|before| before.ended.holds());
     let offer = Offer {
-        commit: &commit,
-        channel_commit: &channel_commit,
-        locked: &from,
-        branch_at: &branch_at,
+        commit,
+        channel_commit: &reading.channel_commit,
+        locked: &reading.from,
+        branch_at: &reading.branch_at,
         refused_at: refused.as_ref().map(|before| before.branch_at.as_str()),
     };
     match (offer.judge(), &refused) {
         (Ok(()), _) => {}
         (Err(NotTaken::Held), Some(before)) => return Ok(Took::Held(before.clone())),
-        (Err(NotTaken::Current | NotTaken::Held), _) => return Ok(Took::Current { commit }),
+        (Err(NotTaken::Current | NotTaken::Held), _) => return Ok(Took::Current { commit: commit.clone() }),
     }
 
     // What the take brings, with what each commit of it claims: read before anything is
     // committed, so the commit that moves the lock can say it.
-    let (span, span_unread) = match span_of(&holding, &url, &from, &commit) {
+    let (span, span_unread) = match span_of(&reading.holding, &reading.url, &reading.from, commit) {
         Ok(span) => (Some(span), None),
         Err(why) => (None, Some(why)),
     };
-    let brings = span.as_ref().map(|span| {
-        let mut said = format!("\n\nIt brings {}:\n", span.summary());
-        for line in span.said() {
-            said.push_str(&format!("- {line}\n"));
-        }
-        said
-    });
-
     // A checkout of this command's, at the branch as the remote has it.
-    let held = Checkout::new(flake, folder.join(format!("{}.checkout", options.input)), &branch_at)?;
-    let checkout = held.folder.clone();
-    let at = provable_steps::timestamp(SystemTime::now());
-    let not_yet = std::cell::Cell::new(false);
+    let place = folder.join(format!("{}.checkout", options.input));
+    let checkout = Checkout::new(&options.flake, place, &reading.branch_at)?;
     // What is known of the take before anything is done.
     let begins = TakeRecord {
         input: options.input.clone(),
         commit: commit.clone(),
-        channel_commit: channel_commit.clone(),
-        from: from.clone(),
+        channel_commit: reading.channel_commit.clone(),
+        from: reading.from.clone(),
         branch: options.branch.clone(),
-        branch_at: branch_at.clone(),
-        at,
+        branch_at: reading.branch_at.clone(),
+        at: provable_steps::timestamp(SystemTime::now()),
         said: String::new(),
-        span: span.clone(),
+        span,
         span_unread,
         differed: vec![],
         ended: TakeEnded::Error,
     };
-    let worked = (|| -> Result<(TakeEnded, String), String> {
-        // What else the repository says moves with this input (`provable.takes`), read
-        // from the branch as it is, before anything is changed.
-        let with = nix.takes_with(&checkout, &options.input)?;
-        nix.update_input(&checkout, &options.input)?;
-        let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
-        let (_, got) = locked(&now, &options.input)?;
-        // What the input names is still what the lock has: the channel named the commit
-        // and what the input fetches (the publisher's branch, which lands after its
-        // channel moves) does not yet. Nothing was learnt about the two commits.
-        // And so it is when what the input fetches is a commit before the admitted one, in
-        // the publisher's history or its channel's: the input's source lags the channel
-        // (a cache of what a ref names, a remote that has not caught up). That is the same
-        // look made too early, whatever the lock had, and holding the repository for it
-        // would hold it until the publisher's channel next moved.
-        let before = |earlier: &str, later: &str| earlier != later && is_after(&holding, earlier, later);
-        match offer.judge_fetched(&got, before(&got, &commit) || before(&got, &channel_commit)) {
-            Fetched::Admitted => {}
-            Fetched::NotYet => {
-                not_yet.set(true);
-                return Err(String::new());
-            }
-            Fetched::Another => {
-                return Ok((
-                    TakeEnded::LockNotMoved,
-                    format!(
-                        "{reference} of {url} says {commit} is admitted, and the input {} fetches {got}: what the \
-                         input names is not what the channel admitted",
-                        options.input
-                    ),
-                ));
-            }
+    let made = reading.commits(nix, options, &offer, &checkout.folder, begins.span.as_ref(), also);
+    let ended = match made {
+        Ok(made) => admitted(options, &begins, &checkout.folder, made, admit),
+        Err(NotMade::Ended(ended, said)) => Ok((ended, said)),
+        Err(NotMade::Failed(why)) => Err(why),
+        Err(NotMade::NotYet) => {
+            return Ok(Took::NotYet {
+                commit: commit.clone(),
+                fetches: reading.from.clone(),
+            });
         }
-        // The crates that come from the input's repository move only when they changed.
-        let mut stay = None;
-        if with.crates {
-            match crates_moved(&checkout, &holding, &url, &commit) {
-                Ok(said) => stay = said,
-                Err(why) => {
-                    return Ok((
-                        TakeEnded::CompanionFailed,
-                        format!(
-                            "the crates the repository says move with {} could not be moved: {why}",
-                            options.input
-                        ),
-                    ));
-                }
-            }
-        }
-        // A repository may name the input's commit in more than its lock file (another
-        // lock that pins the same source). Its own command moves those, in the same
-        // checkout, and they go in the same commit: one commit takes the input whole.
-        if !with.also.is_empty()
-            && let Err(why) = also(&checkout, &with.also, &commit)
-        {
-            return Ok((
-                TakeEnded::CompanionFailed,
-                format!(
-                    "the command the repository says moves with {} ({}) did not succeed: {why}",
-                    options.input,
-                    with.also.join(" ")
-                ),
-            ));
-        }
-        git(&checkout, &["add", "--all"])?;
-        git(
-            &checkout,
-            &[
-                "commit",
-                "--quiet",
-                "-m",
-                &format!(
-                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.{}{}\n\n\
-                     Change: dependency",
-                    options.input,
-                    short(&commit),
-                    reference,
-                    stay.map(|said| format!(" {said}")).unwrap_or_default(),
-                    brings.as_deref().unwrap_or_default().trim_end()
-                ),
-            ],
-        )?;
-        let moved = git(&checkout, &["rev-parse", "HEAD"])?;
-        let changed: Vec<String> = git(&checkout, &["show", "--name-only", "--format=", &moved])?
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        // On the disk before the branch can move.
-        let beginning = TakeRecord {
-            said: format!(
-                "it was cut short before it said how it ended, and {} does not have its commit",
-                options.branch
-            ),
-            ended: TakeEnded::Interrupted {
-                commit: Made {
-                    made: moved.clone(),
-                    moved: changed.clone(),
-                    run: None,
-                },
-            },
-            ..begins.clone()
-        };
-        let name = begun(&options.input)?;
-        provable_records::create(&store, &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
-        // What cannot begin moves nothing.
-        let ended = admit(&checkout, &attempt_of(&begins))?;
-        let made = Made {
-            made: moved,
-            moved: changed,
-            run: None,
-        };
-        Ok(came(options, &begins, made, &ended))
-    })();
-    drop(held);
-    if not_yet.get() {
-        return Ok(Took::NotYet { commit, fetches: from });
-    }
-    let (ended, said) = match worked {
-        Ok((ended, said)) => (ended, said),
-        Err(why) => (TakeEnded::Error, why),
     };
-    let record = begins.ends(&options.state, ended, said);
-    // An error is tried again, and one that comes back word for word is not written
-    // again: the record of the first says it, and none accrues for each look.
-    if record.ended == TakeEnded::Error
-        && tried(&options.state, &options.input, &commit)
-            .last()
-            .is_some_and(|before| {
-                before.ended == TakeEnded::Error && before.said == record.said && before.branch_at == record.branch_at
-            })
-    {
-        end(&options.state, &options.input)?;
-        return Ok(Took::Tried(record));
-    }
-    let name = recorded_as(&record)?;
-    provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
-    end(&options.state, &options.input)?;
-    Ok(Took::Tried(record))
+    drop(checkout);
+    let (ended, said) = ended.unwrap_or_else(|why| (TakeEnded::Error, why));
+    recorded(options, begins.ends(&options.state, ended, said))
 }
 
 impl TakeRecord {
