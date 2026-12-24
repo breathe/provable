@@ -2779,6 +2779,14 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     assert_eq!(git, ["crates/provable_cli/src/git.rs"], "who starts Git");
     sources.extend([
         (
+            "crates/provable_cli/src/deploy/attempt.rs",
+            include_str!("deploy/attempt.rs"),
+        ),
+        (
+            "crates/provable_cli/src/deploy/verify.rs",
+            include_str!("deploy/verify.rs"),
+        ),
+        (
             "crates/provable_computation/src/cache.rs",
             include_str!("../../provable_computation/src/cache.rs"),
         ),

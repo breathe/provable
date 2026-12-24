@@ -440,16 +440,16 @@ A channel's ref is a flake that others take as an input
 | `attempts.json` | The newest attempts that ended alike; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `deployed.json` | The path last deployed; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `records/<run id>.json` | Each time the outcome changed | `provable.deploy` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `verification.json` | What the verify command last said; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `verifications/<run id>.json` | Each time that changed | `provable.verify` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `verification.json` | What the verify command last said; replaced | | [verify.rs](../crates/provable_cli/src/deploy/verify.rs) |
+| `verifications/<run id>.json` | Each time that changed | `provable.verify` | [verify.rs](../crates/provable_cli/src/deploy/verify.rs) |
 | `verified`, `verified_before` | The last two paths that verified, held in the Nix store | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `undone.json` | The undo in force; removed when another path is wanted | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `undos/<run id>.json` | Each undo | `provable.deploy_undo` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `held.json` | What the command holds until it is approved; replaced | | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `approvals/`, `confirmations/`, `revocations/` | What was approved or blessed, confirmed, and revoked | `provable.deploy_approval`, `provable.deploy_confirmation`, `provable.deploy_revocation` | [hold.rs](../crates/provable_cli/src/hold.rs) |
-| `runs/<run>/`, `samples/<run>/` | Each attempt, laid out as a check's run; the newest 20 that succeeded and 10 that did not are kept | `provable.deploy_step` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `report.json` | The command's report, while it runs | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `lock` | Held while a command runs | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `runs/<run>/`, `samples/<run>/` | Each attempt, laid out as a check's run; the newest 20 that succeeded and 10 that did not are kept | `provable.deploy_step` | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
+| `report.json` | The command's report, while it runs | | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
+| `lock` | Held while a command runs | | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
 
 ### The routes file
 
