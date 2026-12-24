@@ -2749,7 +2749,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit answer ask attempt audit authorities brought build change channel check claims collect
         costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
-        keys landed machine marks measured nix objects offered old_runs order outstanding passes project reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs order outstanding passes project publish reach reads recheck red root roots run
         sample schedule shared shell signal status subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -19594,7 +19594,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
 #[test]
 fn a_check_asked_for_is_told_apart_from_one_put_off() {
     use crate::ask::{ask, withdraw};
-    use crate::gate::{GateOptions, gate_request, taking, waiting};
+    use crate::gate::{GateOptions, judge, taking, waiting};
     use crate::nix::{CacheOverride, Target};
     use crate::outstanding::{State, outstanding, said};
     let store = tempfile::tempdir().unwrap();
@@ -19713,7 +19713,7 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
                 of: Default::default(),
             };
             check(&nix, &run).unwrap();
-            let judged = gate_request(&nix, &its, at).unwrap();
+            let judged = judge(&nix, &its, Some(at), Default::default()).unwrap();
             assert_eq!(judged.answered, Some(Ok(true)), "{:#?}", judged.admission);
         });
     };

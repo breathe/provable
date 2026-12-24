@@ -4374,9 +4374,10 @@ fn main() -> ExitCode {
                 ),
             }
         }
+        // A machine that was asked judges its part, and publishes nothing.
         Request::Judge(options, request) => match match &request {
             None => gate(&NixCli, &options),
-            Some(request) => provable_cli::gate::gate_request(&NixCli, &options, request),
+            Some(request) => provable_cli::gate::judge(&NixCli, &options, Some(request), Default::default()),
         } {
             Ok(report) => say_gated(&report, &options.state),
             Err(message) => fail("admit", message),

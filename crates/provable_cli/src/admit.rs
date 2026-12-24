@@ -12,13 +12,13 @@
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build};
 use crate::cache::CacheConfig;
 use crate::check::{Options, Report, check_required};
-use crate::gate::{Caller, GateOptions, GateReport, gate_for};
+use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
 use crate::schedule::Task;
 use crate::subject::Of;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 pub struct AdmitOptions {
     pub flake: PathBuf,
@@ -109,45 +109,51 @@ pub fn required_checks(nix: &dyn Nix, reference: &str, target: &str) -> Result<R
     Ok(Required::of(declared, &nix.system()?))
 }
 
-/// Run red for `commit` (`crate::red`), then judge its claims again and record that
-/// judgement beside the gate's (`claims/<commit>/<run>.json`).
+/// Run red for `commit` (`crate::red`): what it found is recorded, for whoever judges next.
+fn red(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Result<(), String> {
+    let of = crate::red::RedOptions {
+        flake: options.flake.clone(),
+        state: options.state.clone(),
+        target: options.target.clone(),
+        cache: options.cache.clone(),
+        interrupted: options.interrupted.clone(),
+        jobs: options.jobs,
+    };
+    crate::red::red(nix, &of, commit).map(drop)
+}
+
+/// Run red for `commit`, then judge its claims again and record that judgement beside the
+/// gate's (`claims/<commit>/<run>.json`).
 fn red_then_judged(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Result<crate::claims::Judgement, String> {
-    crate::red::red(
-        nix,
-        &crate::red::RedOptions {
-            flake: options.flake.clone(),
-            state: options.state.clone(),
-            target: options.target.clone(),
-            cache: options.cache.clone(),
-            interrupted: options.interrupted.clone(),
-            jobs: options.jobs,
-        },
-        commit,
-    )?;
+    red(nix, options, commit)?;
     let judgement = crate::claims::judge(&options.state, &options.flake, &options.target, commit)?;
     crate::claims::record(&options.state, &judgement)?;
     Ok(judgement)
 }
 
-/// Run red for `commit` before the gate that decides on its claims (`red_first`): what it
-/// found is recorded, and that gate reads it. One that cannot run is said, and the gate
-/// decides without it.
-fn red_first_run(nix: &dyn Nix, options: &AdmitOptions, commit: &str) {
-    let ran = crate::red::red(
-        nix,
-        &crate::red::RedOptions {
-            flake: options.flake.clone(),
-            state: options.state.clone(),
-            target: options.target.clone(),
-            cache: options.cache.clone(),
-            interrupted: options.interrupted.clone(),
-            jobs: options.jobs,
-        },
-        commit,
-    );
-    if let Err(why) = ran {
-        eprintln!("provable admit: red did not run: {why}");
-    }
+/// Whether red has something to say of what `report` admits: a fix whose test passes at the
+/// commit and was not seen to fail without it.
+fn red_wanted(report: &GateReport) -> bool {
+    let unseen = |claim: &crate::claims::JudgedClaim| {
+        claim.kind == "fix"
+            && claim.bearing == crate::claims::Bearing::Unobserved
+            && claim.tests.iter().all(|t| t.at_commit.as_deref() == Some("passed"))
+    };
+    report.admission.admitted && matches!(&report.claims, Some(Ok(judgement)) if judgement.judged.iter().any(unseen))
+}
+
+/// Whether the gate that only looked leaves red something to do. That gate may not have
+/// admitted: it does not wait, and another system's part is often not there until a machine of
+/// that system has been asked. Its claims are then not judged, and red would never run. What
+/// red needs is this system's part: the checks here passed, so the commit's tests ran here.
+fn red_first_wanted(report: &GateReport, system: &str) -> bool {
+    let mut here = report
+        .admission
+        .requirements
+        .iter()
+        .filter(|r| r.kind == "check" && r.system == system)
+        .peekable();
+    red_wanted(report) || !report.admission.admitted && here.peek().is_some() && here.all(|r| r.met)
 }
 
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
@@ -219,10 +225,11 @@ pub fn admit_for(
         }
     }
 
-    // Three steps, as the scheduler runs them: the checks and the builds need nothing of each
-    // other, and the gate follows both. With more than one job they run at once; a build
-    // begun beside checks that fail runs to its end, and what it made stays in the binary
-    // cache, which holds a path by its content and so names nothing it should not.
+    // The steps, as the scheduler runs them: the checks and the builds need nothing of each
+    // other, the gate follows both, and what an admitted commit moves follows the gate. With
+    // more than one job the first two run at once; a build begun beside checks that fail runs
+    // to its end, and what it made stays in the binary cache, which holds a path by its content
+    // and so names nothing it should not.
     let required = Required::of(target, &system);
     // Every declared entry, not only the required ones: the lock names them all.
     let builds = target.builds.get(&system).is_some_and(|builds| !builds.is_empty());
@@ -239,17 +246,35 @@ pub fn admit_for(
     if builds {
         tasks.push(task("builds", vec![]));
     }
+    let then = |tasks: &mut Vec<Task>, name: &str, follows: Vec<String>| {
+        tasks.push(task(name, follows));
+        vec![name.to_owned()]
+    };
     let before: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
-    tasks.push(task("gate", before));
-    // A target that requires something of the claims, and a commit that claims a fix and
-    // names its test: red is part of what the gate decides on, so the gate first judges
-    // without publishing (red reads that admission), red runs, and the gate then judges
-    // again, with red, and publishes.
-    let red_first = target.claims.is_some() && {
+    // A commit that claims a fix and names its test has that test run without the fix (red).
+    // Where the target requires something of the claims, what red finds is part of what the
+    // gate decides on: the gate first looks, and publishes nothing, since red reads that
+    // admission; red runs, and then the gate decides. Elsewhere it is said and waits behind
+    // what is published.
+    let fix = {
         let message = crate::git::git(&options.flake, &["log", "-1", "--format=%B", &head]).unwrap_or_default();
         let claims = crate::claims::claims(&message);
         claims.changes.iter().any(|kind| kind == "fix") && !claims.tests.is_empty()
     };
+    let red_first = fix && target.claims.is_some();
+    let before = match red_first {
+        true => {
+            let looked = then(&mut tasks, "look", before);
+            then(&mut tasks, "red", looked)
+        }
+        false => before,
+    };
+    let gate = then(&mut tasks, "gate", before);
+    let published = then(&mut tasks, "publish", gate);
+    if fix && !red_first {
+        then(&mut tasks, "red", published);
+    }
+
     let gate_options = |publish: bool| GateOptions {
         flake: options.flake.clone(),
         state: options.state.clone(),
@@ -261,6 +286,21 @@ pub fn admit_for(
         hints: options.hints.clone(),
         wait_poll: std::time::Duration::from_secs(5),
         publish,
+    };
+    // What the gate last said, for the steps after it.
+    let judged: Mutex<Option<Box<GateReport>>> = Mutex::new(None);
+    let judge = |publish: bool| -> Result<(), String> {
+        let report = crate::gate::judge(nix, &gate_options(publish), None, caller)?;
+        *judged.lock().expect("no step panicked") = Some(Box::new(report));
+        Ok(())
+    };
+    let of_judged = |act: &dyn Fn(&mut GateReport)| -> Result<(), String> {
+        act(judged
+            .lock()
+            .expect("no step panicked")
+            .as_mut()
+            .expect("it follows the gate"));
+        Ok(())
     };
     let act = |index: usize| -> Done {
         match tasks[index].name.as_str() {
@@ -291,11 +331,27 @@ pub fn admit_for(
                     of: Of::Rev(head.clone()),
                 },
             )),
-            _ => Done::Gated(gate_for(nix, &gate_options(!red_first), caller).map(Box::new)),
+            "look" => Done::Then(judge(false)),
+            "gate" => Done::Then(judge(true)),
+            "publish" => Done::Then(of_judged(&|report| {
+                crate::publish::publish(nix, &gate_options(true), caller, report)
+            })),
+            "red" if red_first => Done::Then(of_judged(&|report| {
+                // One that cannot run is said, and the gate decides without it.
+                if red_first_wanted(report, &system)
+                    && let Err(why) = red(nix, options, &head)
+                {
+                    eprintln!("provable admit: red did not run: {why}");
+                }
+            })),
+            _ => Done::Then(of_judged(&|report| {
+                if red_wanted(report) {
+                    report.claims = Some(red_then_judged(nix, options, &head));
+                }
+            })),
         }
     };
     let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
-    let mut gated: Option<Ended> = None;
     crate::schedule::run(&tasks, options.jobs, &act, &mut |_, done| {
         match done {
             Done::Checked(Ok(report)) => {
@@ -312,52 +368,8 @@ pub fn admit_for(
                     built = Some(Ended::Builds);
                 }
             }
-            Done::Gated(Ok(mut report)) => {
-                // A fix the gate could see green and not red: its test, as the commit has it,
-                // is run against the parent's code, and the claim judged again with that.
-                let red_wanted = report.admission.admitted
-                    && matches!(&report.claims, Some(Ok(judgement)) if judgement.judged.iter().any(|v| {
-                        v.kind == "fix" && v.bearing == crate::claims::Bearing::Unobserved
-                            && v.tests.iter().all(|t| t.at_commit.as_deref() == Some("passed"))
-                    }));
-                match (red_wanted, red_first) {
-                    (true, false) => report.claims = Some(red_then_judged(nix, options, &head)),
-                    (wanted, true) => {
-                        // The gate that only looked may not have admitted: it does not
-                        // wait, and another system's part is often not there until a
-                        // machine of that system has been asked. Its claims are then not
-                        // judged, and red would never run. What red needs is this system's
-                        // part: the checks here passed, so the commit's tests ran here.
-                        let here: Vec<_> = report
-                            .admission
-                            .requirements
-                            .iter()
-                            .filter(|r| r.kind == "check" && r.system == system)
-                            .collect();
-                        let passed_here = !report.admission.admitted && !here.is_empty() && here.iter().all(|r| r.met);
-                        if wanted || passed_here {
-                            red_first_run(nix, options, &head);
-                        }
-                        // The gate that decides on the claims, red's among them, and publishes.
-                        match gate_for(nix, &gate_options(true), caller) {
-                            Ok(decided) => *report = decided,
-                            Err(why) => {
-                                error.get_or_insert(why);
-                                return false;
-                            }
-                        }
-                    }
-                    (false, false) => {}
-                }
-                said(Step::Gated(&report));
-                let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
-                gated = Some(match (report.admission.admitted, published) {
-                    (true, true) => Ended::Admitted,
-                    (true, false) => Ended::NotPublished,
-                    (false, _) => Ended::Refused,
-                });
-            }
-            Done::Checked(Err(why)) | Done::Built(Err(why)) | Done::Gated(Err(why)) => {
+            Done::Then(Ok(())) => {}
+            Done::Checked(Err(why)) | Done::Built(Err(why)) | Done::Then(Err(why)) => {
                 error.get_or_insert(why);
             }
         }
@@ -372,15 +384,24 @@ pub fn admit_for(
         }
         return Err(why);
     }
-    Ok(checked
-        .or(built)
-        .or(gated)
-        .expect("the gate judged when nothing before it failed"))
+    if let Some(ended) = checked.or(built) {
+        return Ok(ended);
+    }
+    let judged = judged.into_inner().expect("no step panicked");
+    let report = judged.expect("the gate judged when nothing before it failed");
+    said(Step::Gated(&report));
+    let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
+    Ok(match (report.admission.admitted, published) {
+        (true, true) => Ended::Admitted,
+        (true, false) => Ended::NotPublished,
+        (false, _) => Ended::Refused,
+    })
 }
 
 /// What one of `admit`'s steps came to.
 enum Done {
     Checked(Result<Report, String>),
     Built(Result<BuildReport, String>),
-    Gated(Result<Box<GateReport>, String>),
+    /// One after those: what it found is in what the gate said.
+    Then(Result<(), String>),
 }

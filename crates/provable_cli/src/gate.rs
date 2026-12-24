@@ -10,16 +10,17 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Publication, Published, Source, publish, source_reference, source_url, want};
+use crate::channel::{Channel, Offer, Publication, Published, want};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::order::order;
+use crate::publish::{ToPublish, publish};
 use crate::shared::{Place, Runs, Shared, Sharing, Signer, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
-    judge_claims, judge_landing, judge_lock, judge_missing, judge_pass, pass_name,
+    judge_claims, judge_lock, judge_missing, judge_pass, pass_name,
 };
 use provable_records::Name;
 use provable_steps::{State, runs, timestamp};
@@ -89,6 +90,9 @@ pub struct GateReport {
     /// Why nothing was published, for an admitted commit of a target that declares
     /// something of a channel (its keys, who signs it, where it goes) and has none.
     pub no_channel: Option<String>,
+    /// What publishing the commit needs, when it is admitted and is to be published, until
+    /// that is done (`publish`). The five fields that say what came of it are empty till then.
+    pub to_publish: Option<ToPublish>,
     /// The next step of each list of pinned keys on its way to post-quantum keys (see
     /// `provable_trust::algorithms`): said at every gate until there is none.
     pub trust: Vec<String>,
@@ -351,19 +355,16 @@ pub struct Caller<'a> {
     pub stop: Option<&'a AtomicBool>,
 }
 
+/// Judge the commit, and publish it where that admits it.
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
-    gate_of(nix, options, None, Caller::default())
+    gate_for(nix, options, Caller::default())
 }
 
 /// `gate`, with what `caller` adds.
 pub fn gate_for(nix: &dyn Nix, options: &GateOptions, caller: Caller) -> Result<GateReport, String> {
-    gate_of(nix, options, None, caller)
-}
-
-/// `gate`, for a machine that proves for a gate elsewhere, of what the request at `request`
-/// asks for: a request that names checks is answered for those, and by itself.
-pub fn gate_request(nix: &dyn Nix, options: &GateOptions, request: &str) -> Result<GateReport, String> {
-    gate_of(nix, options, Some(request), Caller::default())
+    let mut report = judge(nix, options, None, caller)?;
+    publish(nix, options, caller, &mut report);
+    Ok(report)
 }
 
 /// Wait `long` before the next look for what `system` makes, unless told to stop.
@@ -562,11 +563,14 @@ impl Judging<'_> {
     }
 }
 
-fn gate_of(
+/// Judge the commit and record the answer: what `publish` then acts on. With `request`, for a
+/// machine that proves for a gate elsewhere, of what the request there asks for: one that
+/// names checks is answered for those, and by itself.
+pub fn judge(
     nix: &dyn Nix,
     options: &GateOptions,
     request: Option<&str>,
-    Caller { onto, turn, stop }: Caller,
+    Caller { stop, .. }: Caller,
 ) -> Result<GateReport, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
@@ -1318,7 +1322,7 @@ fn gate_of(
     // target requires something of its claims, the gate that publishes judges them before
     // it decides, from the admission as it would be written, and they are one of its
     // requirements; a gate that only answers for its system leaves them to that gate.
-    let judge = |requirements: &[Requirement]| {
+    let claims_of = |requirements: &[Requirement]| {
         let given = serde_json::to_value(admission_of(requirements.to_vec())).map_err(|e| e.to_string())?;
         crate::claims::judge_with(
             &state,
@@ -1330,7 +1334,7 @@ fn gate_of(
     };
     let mut judged = None;
     if let (Some(required), true, true) = (target.claims, admits(&requirements), options.publish) {
-        let judgement = judge(&requirements);
+        let judgement = claims_of(&requirements);
         let claims = judgement.as_ref().map(|judgement| {
             judgement
                 .judged
@@ -1351,7 +1355,7 @@ fn gate_of(
     // that it is admitted.
     let claims = match judged {
         Some(judged) => Some(judged),
-        None if admitted => Some(judge(&admission.requirements)),
+        None if admitted => Some(claims_of(&admission.requirements)),
         None => None,
     }
     .and_then(|judged| {
@@ -1366,94 +1370,12 @@ fn gate_of(
             })
             .transpose()
     });
-    // An admitted commit moves the target's channel, forward only.
-    // A target that declares something of a channel and has none publishes nothing, and
-    // that is said: silence there reads as a channel that moved.
-    let declared = target.of_no_channel();
-    let no_channel = (admitted && options.publish && !declared.is_empty()).then(|| {
-        format!(
-            "provable.targets.{} names {} and has no channel: it offers nothing (channel.<system>) and does not give its source (channelSource)",
-            options.target,
-            declared.join(", ")
-        )
+    let to_publish = (admitted && options.publish).then(|| ToPublish {
+        target: target.clone(),
+        at: at.clone(),
+        channel,
+        builds: evaluated.borrow().get(&local_system).cloned(),
     });
-    let may_land = || judge_landing(&commit, &admission.requirements).filter(|_| admitted && options.publish);
-    let channel = may_land().filter(|_| target.has_channel()).map(|may| {
-        let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
-        let signers = signers(options, target)?;
-        let to = crate::channel::Publication {
-            onto: onto.or(target.land.as_ref()),
-            turn,
-            ..signers.publication(target)
-        };
-        // The commit's own outputs, when the channel gives them: named and fingerprinted
-        // from one more evaluation of the commit, nothing built.
-        let source = match &target.channel_source {
-            None => Ok(None),
-            Some(declared) => source_url(&options.flake, to.remote).and_then(|url| {
-                let given = nix.outputs_at(&at_commit(&resolved.reference, &commit))?;
-                Ok(Some(Source {
-                    url,
-                    reference: source_reference(&options.target),
-                    code: declared.code.clone().unwrap_or_else(|| given.nar_hash.clone()),
-                    nar_hash: given.nar_hash,
-                    outputs: given.names,
-                    packages: given.packages,
-                }))
-            }),
-        };
-        let source =
-            source.map_err(|why| format!("the commit's own outputs (channelSource) could not be named: {why}"))?;
-        let channel = Channel {
-            source,
-            ..channel.clone()
-        };
-        publish(nix, &options.flake, &options.cache_root, may, &channel, &message, &to)
-    });
-    // What the channel holds in the binary cache is said there each time it is published,
-    // so the cache's collection keeps it (docs/design.md, What the binary cache keeps). A
-    // channel that offers no build has nothing there, and needs no cache.
-    let nothing_there = || {
-        crate::channel::held(&options.flake, &options.target)
-            .is_ok_and(|held| held.is_some_and(|(_, paths)| paths.is_empty()))
-    };
-    let holds = match &channel {
-        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) if !nothing_there() => {
-            let wrote = (|| {
-                let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
-                let applied = options.cache.apply(declared, nix)?;
-                let objects = crate::objects::Objects::of(&applied.cache.url)?;
-                let writes = applied.cache.writes?;
-                let repository = source_url(&options.flake, target.channel_remote.as_deref())?;
-                crate::holds::write(&options.flake, &repository, &options.target, &objects, writes.as_ref())?
-                    .map(|(name, holds)| (objects.named(&name), holds))
-                    .ok_or_else(|| "the target's channel names nothing yet".to_owned())
-            })();
-            Some(crate::holds::HoldsSaid::of(&options.target, &commit, wrote))
-        }
-        _ => None,
-    };
-    // The channel is published by now: a record that cannot be written is said and undoes
-    // nothing.
-    let holds_unrecorded = holds.as_ref().and_then(|said| {
-        Name::new(format!("holds/{}/{commit}/{run}.json", options.target))
-            .map_err(|e| e.to_string())
-            .and_then(|name| provable_records::create(&store, &name, said).map_err(|e| format!("{name}: {e}")))
-            .err()
-    });
-    // Nobody waits any more for what this admission answers. A request left standing asks
-    // for what is already answered, so not withdrawing one is said and undoes nothing.
-    if admitted
-        && options.publish
-        && let Some(remote) = target.channel_remote.as_deref()
-        && let Err(why) = crate::channel::withdraw(&options.flake, &options.target, &commit, remote)
-    {
-        eprintln!("provable admit: {why}");
-    }
-    // A channel that moved has machines to tell.
-    if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
-        hinted.extend(crate::hint::send(&options.hints));
-    }
     let algorithms =
         |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
     let mut trust = vec![];
@@ -1524,17 +1446,6 @@ fn gate_of(
         }
         _ => None,
     };
-    // An admitted commit lands where whoever asked says, or its target. Where the channel moved,
-    // the branch moved with it and this finds it there; a target with no channel lands here.
-    let landed = match (onto.or(target.land.as_ref()), may_land(), &channel) {
-        // Where the channel cannot follow, the branch does not go.
-        (Some(land), Some(_), Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
-            "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",
-            land.branch, land.remote
-        ))),
-        (Some(land), Some(may), None | Some(Ok(_))) => Some(crate::channel::land(&options.flake, may, land, turn)),
-        _ => None,
-    };
     // Looked for once the commit is judged, so it can have had no say in that.
     let earlier = subject.as_ref().and_then(|subject| {
         crate::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
@@ -1545,16 +1456,17 @@ fn gate_of(
         unread_claim: crate::claims::unread_of(&options.flake, &commit),
         answered,
         recheck_after: target.recheck_after,
-        landed,
+        landed: None,
         taken: records.takes(),
         shared,
         admission,
         record,
         locks,
-        channel,
-        holds,
-        holds_unrecorded,
-        no_channel,
+        channel: None,
+        holds: None,
+        holds_unrecorded: None,
+        no_channel: None,
+        to_publish,
         trust,
         waited: waits,
         hinted,
