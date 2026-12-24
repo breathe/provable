@@ -515,7 +515,7 @@ pub fn undo(root: &Path, name: &str, by: &str) -> Result<Undone, String> {
         at: timestamp(now),
         by: by.to_owned(),
     };
-    let file = Name::new(format!("{}.json", crate::check::run_id(now))).map_err(|e| e.to_string())?;
+    let file = Name::new(format!("{}.json", provable_steps::runs::run_id(now))).map_err(|e| e.to_string())?;
     provable_records::create(&DirectoryStore::new(dir.join("undos")), &file, &undone).map_err(|e| e.to_string())?;
     // Pending first, as in `want`.
     mark_pending(&dir)?;

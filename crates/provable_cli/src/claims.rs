@@ -403,7 +403,7 @@ pub fn newest(state: &Path, commit: &str) -> Option<Judgement> {
 
 /// Write `judgement` beside the commit's others (`claims/<commit>/<run>.json`).
 pub fn record(state: &Path, judgement: &Judgement) -> Result<(), String> {
-    let run = crate::check::run_id(std::time::SystemTime::now());
+    let run = provable_steps::runs::run_id(std::time::SystemTime::now());
     let name =
         provable_records::Name::new(format!("claims/{}/{run}.json", judgement.commit)).map_err(|e| e.to_string())?;
     provable_records::create(&provable_records::DirectoryStore::new(state), &name, judgement)

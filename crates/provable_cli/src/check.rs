@@ -372,24 +372,6 @@ fn returned(record: &mut StepRecord) {
     });
 }
 
-/// A run's id: its start to the millisecond and the process id, `20261123T101500123Z-4242`.
-/// Two runs in one process within one millisecond would share it, so the second waits for
-/// the next millisecond.
-pub(crate) fn run_id(now: SystemTime) -> String {
-    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut now = now;
-    loop {
-        let id = format!("{}-{}", provable_steps::stamp(now), std::process::id());
-        if id > *last {
-            last.clone_from(&id);
-            return id;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-        now = SystemTime::now();
-    }
-}
-
 pub(crate) fn cause(
     code: &str,
     summary: impl Into<String>,

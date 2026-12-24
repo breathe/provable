@@ -243,7 +243,7 @@ fn records<T: for<'de> Deserialize<'de> + Schema>(dir: &Path, kind: &str) -> Vec
 }
 
 fn create<T: Serialize + Schema>(dir: &Path, kind: &str, record: &T) -> Result<String, String> {
-    let file = format!("{}.json", crate::check::run_id(SystemTime::now()));
+    let file = format!("{}.json", provable_steps::runs::run_id(SystemTime::now()));
     let store = DirectoryStore::new(dir.join(kind));
     provable_records::create(&store, &Name::new(file.clone()).map_err(|e| e.to_string())?, record)
         .map_err(|e| e.to_string())?;

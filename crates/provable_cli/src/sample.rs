@@ -382,7 +382,7 @@ pub fn state_folder(state: &Path) -> Result<PathBuf, String> {
 /// of an `admit` are a `build` run. And of the `attempt` it is a part of, when it is of one.
 pub fn begin_as(state: &Path, command: &str, attempt: Option<&OfAttempt>) -> Result<(PathBuf, String), String> {
     let state = state_folder(state)?;
-    let run = crate::check::run_id(SystemTime::now());
+    let run = provable_steps::runs::run_id(SystemTime::now());
     let beginning = RunBeginning {
         run: run.clone(),
         pid: std::process::id(),

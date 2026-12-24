@@ -6359,7 +6359,7 @@ fn the_newest_locks_outputs_are_held() {
 #[test]
 fn run_ids_are_unique_within_a_process() {
     let now = std::time::SystemTime::now();
-    let ids: Vec<String> = (0..20).map(|_| crate::check::run_id(now)).collect();
+    let ids: Vec<String> = (0..20).map(|_| provable_steps::runs::run_id(now)).collect();
     let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");

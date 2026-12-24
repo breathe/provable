@@ -99,7 +99,7 @@ pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<R
     let Ok(parent) = given(repository, &[], &["rev-parse", "--verify", "--quiet", &named]) else {
         return Ok(None);
     };
-    let run = crate::check::run_id(std::time::SystemTime::now());
+    let run = provable_steps::runs::run_id(std::time::SystemTime::now());
     let red = Red {
         nix,
         options,

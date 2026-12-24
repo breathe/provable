@@ -11,7 +11,6 @@
 
 use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Publication, Published, want};
-use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, Spec, at_commit};
 use crate::order::order;
@@ -23,6 +22,7 @@ use provable_judgement::{
     judge_check_offer, judge_claims, judge_lock, judge_missing, judge_pass, pass_name,
 };
 use provable_records::{Name, files};
+use provable_steps::runs::run_id;
 use provable_steps::{State, runs, timestamp};
 use provable_trust::algorithms::{Surface, migration};
 use provable_trust::hardware::Key;

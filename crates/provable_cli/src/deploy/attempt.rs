@@ -176,7 +176,7 @@ impl Attempt {
     /// says what it is before anything is done, so a reader finds it while it runs.
     pub(super) fn begin(dir: &Path, deployment: &str, step: &'static str) -> Attempt {
         let started = SystemTime::now();
-        let run = crate::check::run_id(started);
+        let run = provable_steps::runs::run_id(started);
         let begun = RunRecord {
             run: run.clone(),
             pid: std::process::id(),
@@ -278,7 +278,7 @@ pub(super) fn kept<R: Schema + Serialize>(
     if let Some(recorded) = &count.recorded {
         return Ok((None, recorded.clone()));
     }
-    let file = format!("{}.json", crate::check::run_id(started));
+    let file = format!("{}.json", provable_steps::runs::run_id(started));
     let name = Name::new(file.clone()).map_err(|e| e.to_string())?;
     provable_records::create(&DirectoryStore::new(dir.join(folder)), &name, &record()).map_err(|e| e.to_string())?;
     Ok((Some(file.clone()), file))

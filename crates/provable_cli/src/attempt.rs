@@ -73,7 +73,7 @@ fn begin(
     let name = match name {
         Some(name) if name.contains('/') => return Err(format!("an attempt's name holds no '/': {name:?}")),
         Some(name) => name.to_owned(),
-        None => crate::check::run_id(now),
+        None => provable_steps::runs::run_id(now),
     };
     let record = attempt::record(target, &name, "began.json").map_err(|e| e.to_string())?;
     match attempt::read(state, target, &name) {
