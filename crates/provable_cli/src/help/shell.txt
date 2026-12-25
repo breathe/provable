@@ -5,6 +5,9 @@ environment: the project's tools without `nix develop`. It records nothing.
   -- COMMAND     The command to start. Default: $SHELL, or /bin/sh
   --flake DIR    The flake. Default: .
   --cache DIR    As for `provable prove`; what holds the shell in the Nix store is there
+  --last         Use the shell that last loaded for this flake and SHELL, whatever its
+                 files say now, to repair a flake whose shell no longer loads. Nothing is
+                 evaluated, and the shell used is named on standard error
 
 A shell with a `shellHook` is refused, since checks could not have the same environment.
 

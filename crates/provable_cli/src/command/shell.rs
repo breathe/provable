@@ -4,7 +4,7 @@ use crate::{Done, ended, status_of, this_program, warn_if_stale};
 use provable_cli::asked::ShellAsked;
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{Nix, NixCli};
-use provable_cli::run::{prepare_run, session, shell_env, start, start_session, update};
+use provable_cli::run::{Session, last_session, prepare_run, session, start, start_session, update};
 use provable_cli::{eprintln, print, println};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,18 +24,20 @@ pub fn command(asked: ShellAsked) -> ExitCode {
             cache,
             format,
             deferred,
+            last,
             ..
         } => ended(
             "shell-env",
-            lines(&flake, attribute.as_deref(), &cache, format, deferred),
+            lines(&flake, attribute.as_deref(), &cache, format, deferred, last),
         ),
         ShellAsked::Hook { shell, within, cache } => ended("shell-hook", hook_lines(shell, &within, &cache)),
         ShellAsked::Start {
             flake,
             attribute,
             cache,
+            last,
             command,
-        } => ended("shell", shell(&flake, attribute.as_deref(), &cache, command)),
+        } => ended("shell", shell(&flake, attribute.as_deref(), &cache, last, command)),
     }
 }
 
@@ -83,21 +85,40 @@ fn prompt(within: &[PathBuf], attribute: Option<&str>, cache: &Path, format: Opt
     Ok(ExitCode::SUCCESS)
 }
 
-fn lines(flake: &Path, attribute: Option<&str>, cache: &Path, format: Option<Format>, deferred: bool) -> Done {
+fn lines(
+    flake: &Path,
+    attribute: Option<&str>,
+    cache: &Path,
+    format: Option<Format>,
+    deferred: bool,
+    last: bool,
+) -> Done {
     let lines = if deferred {
         hook::deferred(&NixCli, &this_program()?, flake, attribute, cache)?
     } else {
         say_command_used(cache);
+        let session = asked_session(flake, attribute, cache, last)?;
         match format {
-            None => shell_env(&NixCli, flake, attribute, cache)?,
-            Some(format) => {
-                let session = session(&NixCli, flake, attribute, cache)?;
-                hook::exports(&session, format, |name| std::env::var(name).ok())
-            }
+            None => session.exports(),
+            Some(format) => hook::exports(&session, format, |name| std::env::var(name).ok()),
         }
     };
     print!("{lines}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// The shell the flake has now or, when `last` asks for it, the one that last loaded, which
+/// is said each time: nobody works in it without being told.
+fn asked_session(flake: &Path, attribute: Option<&str>, cache: &Path, last: bool) -> Result<Session, String> {
+    if !last {
+        return session(&NixCli, flake, attribute, cache);
+    }
+    let session = last_session(&NixCli, flake, attribute, cache)?;
+    eprintln!(
+        "provable: this is the shell that last loaded, which may not be the one the files declare now: {}",
+        session.loaded()
+    );
+    Ok(session)
 }
 
 fn hook_lines(shell: hook::Shell, within: &[PathBuf], cache: &Path) -> Done {
@@ -112,8 +133,8 @@ fn hook_lines(shell: hook::Shell, within: &[PathBuf], cache: &Path) -> Done {
     Ok(ExitCode::SUCCESS)
 }
 
-fn shell(flake: &Path, attribute: Option<&str>, cache: &Path, mut command: Vec<String>) -> Done {
-    let session = session(&NixCli, flake, attribute, cache)?;
+fn shell(flake: &Path, attribute: Option<&str>, cache: &Path, last: bool, mut command: Vec<String>) -> Done {
+    let session = asked_session(flake, attribute, cache, last)?;
     if command.is_empty() {
         // The caller's own interactive shell, as the system names it.
         let own = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty());

@@ -44,9 +44,9 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
-       provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
+       provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ... | --last] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
-       provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
+       provable shell [--flake DIR] [--cache DIR] [--last] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--request COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
@@ -302,6 +302,8 @@ pub enum ShellAsked {
         within: Vec<PathBuf>,
         /// Print one line that loads the shell each time it is evaluated.
         deferred: bool,
+        /// The shell that last loaded, not the one the flake has now.
+        last: bool,
     },
     Hook {
         shell: crate::hook::Shell,
@@ -312,6 +314,8 @@ pub enum ShellAsked {
         flake: PathBuf,
         attribute: Option<String>,
         cache: PathBuf,
+        /// As for `Env`.
+        last: bool,
         /// The command to start; the caller's own shell when empty.
         command: Vec<String>,
     },
@@ -504,6 +508,7 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
         "shell" => Ok(Request::Shell(ShellAsked::Start {
             flake: flake(&mut given)?,
             cache: cache_root(given.path("--cache")?)?,
+            last: given.flag("--last"),
             command: given.after()?.unwrap_or_default(),
             attribute: given.at_most_one("shell")?,
         })),
@@ -1091,12 +1096,19 @@ fn shell_env(mut given: Given) -> Result<ShellAsked, String> {
     if deferred && (format.is_some() || !within.is_empty()) {
         return Err(given.wrong("--deferred prints one line for a POSIX shell; it takes neither --format nor --within"));
     }
+    let last = given.flag("--last");
+    if last && (deferred || !within.is_empty()) {
+        return Err(given.wrong(
+            "--last is asked for each time it is wanted; it takes neither --deferred nor --within, which load a shell by themselves",
+        ));
+    }
     Ok(ShellAsked::Env {
         flake: flake(&mut given)?,
         cache: cache_root(given.path("--cache")?)?,
         format,
         within,
         deferred,
+        last,
         attribute: given.at_most_one("shell")?,
     })
 }

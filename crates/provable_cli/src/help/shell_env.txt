@@ -13,8 +13,13 @@ a person uses `provable shell`, or `provable shell-hook` in a startup file.
   --deferred        For a program that evaluates a file before each command: print one
                     line that loads the shell as it is each time the line is evaluated.
                     Not with --format or --within
+  --last            The shell that last loaded for this flake and SHELL, whatever its files
+                    say now, to repair a flake whose shell no longer loads. Nothing is
+                    evaluated. Not with --deferred or --within
 
-The flake is evaluated again only when one of its tracked files changed.
+The flake is evaluated again only when one of its tracked files changed or the last
+evaluation failed. On a failure nothing is printed but the reason, on standard error: a
+caller that goes on without checking the exit status runs in its own environment.
 
 Exit status: 0; 2 when the shell cannot be evaluated, has a `shellHook`, or cannot be held
-in the Nix store.
+in the Nix store, or when --last finds no shell remembered.

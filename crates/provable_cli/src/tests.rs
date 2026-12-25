@@ -2,7 +2,7 @@ use crate::asked::USAGE;
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
 use crate::nix::{Nix, NixCli, ShellRef, Spec};
-use crate::run::{RunOptions, prepare_run, shell_env, stale_shell, start};
+use crate::run::{RunOptions, last_session, prepare_run, session, stale_shell, start};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
 use provable_steps::attempt::Came;
@@ -16565,6 +16565,71 @@ fn project_with_shell(store: &Path, flake: &Path, variables: &[(&str, &str)]) ->
         .borrow_mut()
         .insert("devShells.test-system.default".into(), shell.clone());
     (nix, shell)
+}
+
+/// What `provable shell-env` prints for a POSIX shell.
+fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<String, String> {
+    session(nix, flake, attribute, cache).map(|session| session.exports())
+}
+
+/// An edit that breaks a project's shell fails every load until it is repaired, each time by
+/// evaluating again, and never gives the shell from before unasked. Asked for, that shell is
+/// the one used last in this checkout for this attribute, and is held from collection.
+#[test]
+fn a_broken_shell_is_repaired_in_the_one_that_last_loaded() {
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (nix, shell) = project_with_shell(store.path(), flake.path(), &[("PATH", "/shell/bin"), ("A", "1")]);
+    let default = "devShells.test-system.default";
+    let now = || shell_env(&nix, flake.path(), None, cache.path());
+    let last = || last_session(&nix, flake.path(), None, cache.path()).map(|session| session.exports());
+    let edit = |text: &str| fs::write(flake.path().join("flake.nix"), text).unwrap();
+
+    // Broken before any shell loaded: there is none to ask for, and none is offered.
+    nix.shells.borrow_mut().remove(default);
+    assert_eq!(now().unwrap_err(), format!("no shell {default}"));
+    assert!(last().unwrap_err().starts_with("no shell that loaded from "));
+    nix.shells.borrow_mut().insert(default.into(), shell.clone());
+    let first = now().unwrap();
+    assert_eq!(last().unwrap(), first);
+
+    // Broken by an edit: the load fails and says how to ask for the shell from before, which
+    // asking for does not make the project's shell.
+    edit("{ broken");
+    nix.shells.borrow_mut().remove(default);
+    for _ in 0..2 {
+        let error = now().unwrap_err();
+        assert!(
+            error.starts_with(&format!("no shell {default}\n")) && error.contains("--last"),
+            "{error}"
+        );
+        assert_eq!(last().unwrap(), first);
+    }
+    assert!(!collect(store.path(), cache.path()).contains(&"env-shell.drv".to_owned()));
+    // Another attribute, and another checkout, have no such shell.
+    assert!(last_session(&nix, flake.path(), Some("devShells.test-system.other"), cache.path()).is_err());
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert!(last_session(&nix, elsewhere.path(), None, cache.path()).is_err());
+
+    // What was wrong was outside the files: with the same files, the next load has the shell.
+    let repaired = ShellRef {
+        path: store.path().join("repaired").to_str().unwrap().into(),
+        drv: "repaired.drv".into(),
+    };
+    nix.dev_envs.borrow_mut().insert(
+        "repaired.drv".into(),
+        dev_env(&[("PATH", "/shell/bin"), ("A", "2")], ""),
+    );
+    nix.shells.borrow_mut().insert(default.into(), repaired);
+    let second = now().unwrap();
+    assert!(second.contains("export A='2'\n"), "{second}");
+    assert_eq!(last().unwrap(), second);
+
+    // The last shell is the one used last, not the one evaluated last.
+    edit("{ }");
+    assert_eq!(now().unwrap(), first);
+    assert_eq!(last().unwrap(), first);
 }
 
 /// A session is evaluated once for each state of its project's tracked files: while they are

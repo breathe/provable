@@ -361,11 +361,44 @@ fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
 /// A flake in a Git repository is evaluated once for each state of its tracked files: the
 /// root remembers the session and the files' key, for the [`SESSIONS_KEPT`] states used
 /// last, and in one of those the session is read from there, with Nix asked only its system.
+///
+/// The error says when [`last_session`] has a shell to repair the flake with.
 pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<Session, String> {
     let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
     // Read before evaluating: a file changed meanwhile then gives another key next time.
     let key = crate::tree::key(&flake);
-    session_keyed(nix, &flake, attribute, cache, key)
+    session_keyed(nix, &flake, attribute, cache, key).map_err(|error| {
+        match last_session(nix, &flake, attribute, cache) {
+            Ok(_) => format!(
+                "{}\nprovable: to repair it in the shell that last loaded, ask for the same shell with --last, \
+                 as in `provable shell --last -- COMMAND`",
+                error.trim_end()
+            ),
+            Err(_) => error,
+        }
+    })
+}
+
+/// The session [`session`] gave last for this flake and attribute, whatever the flake's
+/// files say now: for repairing a flake whose shell no longer loads. Nothing is evaluated.
+/// It is given only to a caller that asks for it, never in place of a shell that failed.
+pub fn last_session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<Session, String> {
+    let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+    let attribute = match attribute {
+        Some(attribute) => attribute.to_owned(),
+        None => default_shell(&nix.system()?),
+    };
+    let root = crate::roots::shell_root(cache, &flake, &attribute);
+    sessions(&root)
+        .iter()
+        .find_map(|kept| remembered(&root, &kept.key))
+        .ok_or_else(|| {
+            format!(
+                "no shell that loaded from {}#{attribute} is remembered under {}",
+                flake.display(),
+                cache.display()
+            )
+        })
 }
 
 /// [`session`] of `flake`, a resolved path, whose files have `key`.
@@ -447,11 +480,6 @@ pub(crate) fn session_keyed(
         remember(&root, key, &session)?;
     }
     Ok(session)
-}
-
-/// What `provable shell-env` prints: [`Session::exports`].
-pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<String, String> {
-    session(nix, flake, attribute, cache).map(|session| session.exports())
 }
 
 /// Start `command` (a program and its arguments) in the current directory with `session`'s

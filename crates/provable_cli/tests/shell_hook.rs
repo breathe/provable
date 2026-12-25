@@ -180,4 +180,32 @@ fn real_shells_follow_a_projects_shell() {
     );
     let (out, said) = run("bash", &["--norc", "--noprofile", "-c"], &script, cache.path());
     assert_eq!(out, "first:42\nsecond:43\n", "{said}");
+
+    // A flake that no longer parses: its shell is refused with Nix's reason, and the command
+    // is not started. The shell that last loaded is given when asked for, and says so; the
+    // repaired flake then has its own again.
+    let asked = |options: &[&str]| {
+        let output = Command::new(provable)
+            .args(["shell", "--cache", cache_dir.to_str().unwrap()])
+            .args(options)
+            .args(["--", "sh", "-c", "echo \"answer:$ANSWER\""])
+            .current_dir(&project)
+            .env_remove("ANSWER")
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    fs::write(project.join("flake.nix"), "{ broken").unwrap();
+    let (code, out, said) = asked(&[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{said}");
+    assert!(said.contains("syntax error") && said.contains("--last"), "{said}");
+    let (code, out, said) = asked(&["--last"]);
+    assert_eq!((code, out.as_str()), (Some(0), "answer:43\n"), "{said}");
+    assert!(said.contains("the shell that last loaded"), "{said}");
+    run_in(&project, "git", &["checkout", "-q", "flake.nix"]);
+    assert_eq!(asked(&[]), (Some(0), "answer:42\n".into(), String::new()));
 }

@@ -213,6 +213,9 @@ exit. Inside a Git repo, the flake is evaluated once per tracked-file state, so 
 only pays for a `git status`. Coding-agent harnesses can use the single line emitted by
 `provable shell-env --deferred`, which loads the current shell before each command.
 
+If an edit breaks the shell you need to repair it, `provable shell --last -- COMMAND` runs a
+command in the shell that last loaded.
+
 ## provable prove --builds
 
 Flakes declare build outputs and their target binary cache as follows:

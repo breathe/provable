@@ -464,6 +464,11 @@ timeout and no stale fallback. If a shell cannot be loaded, that command says so
 `provable` itself, as referenced by a session, is held for that session so a newer session
 never takes anything away from an older one.
 
+An edit can break the shell that its author needs to repair it. The shell that last loaded
+for that checkout can then be asked for by name, for one command at a time. It is never
+used unasked, and the command says which shell it is. Once the repaired files load, the
+next command has their shell.
+
 ## Evidence
 
 ### One evidence model
