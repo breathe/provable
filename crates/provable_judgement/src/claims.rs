@@ -134,7 +134,9 @@ pub struct Observed<'a> {
 ///   was broken.
 /// - `feature`: its named tests passed at the commit and are new since the parent.
 /// - `refactor`: every check the parent met the commit met, and every test the parent's
-///   passes saw ran at the commit and passed: none removed, none that ends differently.
+///   passes saw ran at the commit and ended the same: none removed, none that ends
+///   differently. A test may have moved to another module or crate ([`moved`]), and each
+///   that did is named, so a person can see it is the same test.
 /// - `dependency`: what changed from the parent is lock files and pinned commits only.
 /// - `performance`, and a `fix` that names a metric and no test: a metric it names moved
 ///   beyond the parent's readings, the way it says.
@@ -293,16 +295,52 @@ fn feature(kind: &str, observed: &Observed) -> JudgedClaim {
     JudgedClaim::new(kind, bearing, said, tests)
 }
 
+/// The name of a test's function: what its full name ends with, after the crate, the binary
+/// and the modules it is in.
+fn function(name: &str) -> &str {
+    let name = name.rsplit_once("::").map_or(name, |(_, last)| last);
+    name.rsplit_once('$').map_or(name, |(_, last)| last)
+}
+
+/// Where the parent's test `name`, which did not run here under that name, went: the test of
+/// the same function name here, when it is the only one of that name and the parent's was
+/// too. With two on either side, nothing in the records says which went where. The records
+/// do not hold what a test says either, so another test given the name of a removed one is
+/// taken for it.
+fn moved<'a>(name: &str, before: &TestsSeen, here: &'a TestsSeen) -> Option<&'a String> {
+    let named = |test: &&String| function(test) == function(name);
+    let mut found = here.tests.keys().filter(named);
+    let to = found.next()?;
+    let one = found.next().is_none() && before.tests.keys().filter(named).count() == 1;
+    one.then_some(to)
+}
+
 fn refactor(kind: &str, observed: &Observed) -> JudgedClaim {
     let Some(before) = observed.at_parent else {
         return JudgedClaim::new(kind, Bearing::Unobserved, "the parent was not admitted here", vec![]);
     };
     let here = observed.at_commit;
-    let mut changed = before
-        .tests
-        .iter()
-        .filter(|(name, outcome)| here.tests.get(*name) != Some(*outcome))
-        .map(|(name, _)| name);
+    let mut changed: Vec<&String> = vec![];
+    let mut moves: Vec<String> = vec![];
+    for (name, outcome) in &before.tests {
+        let to = match here.tests.contains_key(name) {
+            true => Some(name),
+            false => moved(name, before, here),
+        };
+        match to {
+            Some(to) if here.tests.get(to) == Some(outcome) => {
+                if to != name {
+                    moves.push(format!("{name} to {to}"));
+                }
+            }
+            _ => changed.push(name),
+        }
+    }
+    let moves = match moves.len() {
+        0 => String::new(),
+        1 => format!("; 1 test moved: {}", moves[0]),
+        many => format!("; {many} tests moved: {}", moves.join(", ")),
+    };
     let (bearing, said) = if let Some(check) = before.checks.difference(&here.checks).next() {
         (
             Bearing::NotBorneOut,
@@ -313,19 +351,19 @@ fn refactor(kind: &str, observed: &Observed) -> JudgedClaim {
             Bearing::Unobserved,
             "some passes were made before a pass said its tests, by runs that are not here".into(),
         )
-    } else if let Some(first) = changed.next() {
+    } else if let Some(first) = changed.first() {
         (
             Bearing::NotBorneOut,
             format!(
-                "{} of the parent's tests did not end the same here, the first {first}",
-                1 + changed.count()
+                "{} of the parent's tests did not end the same here, the first {first}{moves}",
+                changed.len()
             ),
         )
     } else {
         (
             Bearing::BorneOut,
             format!(
-                "the {} checks and {} tests of the parent ended the same here",
+                "the {} checks and {} tests of the parent ended the same here{moves}",
                 before.checks.len(),
                 before.tests.len()
             ),
@@ -552,6 +590,90 @@ mod tests {
             }
         }
         assert!(borne_out > 0);
+    }
+
+    /// What a refactor's tests came to at the parent and at the commit, and the judgement: a
+    /// test that moved is the same test when nothing else could be it, and each move is
+    /// named. One that is gone, that ends otherwise, or that two could be, is not.
+    #[test]
+    fn a_refactor_may_move_a_test_and_names_each_move() {
+        let seen = |tests: &[(&str, &str)]| TestsSeen {
+            tests: tests.iter().map(|(n, o)| ((*n).to_owned(), (*o).to_owned())).collect(),
+            complete: true,
+            ..TestsSeen::default()
+        };
+        let judged = |parent: &[(&str, &str)], commit: &[(&str, &str)]| {
+            let claim = judge_claim(
+                "refactor",
+                &Observed {
+                    tests: &[],
+                    metrics: &[],
+                    at_commit: &seen(commit),
+                    at_parent: Some(&seen(parent)),
+                    against_parent: None,
+                    measured: None,
+                    changed: None,
+                },
+            );
+            (claim.bearing, claim.said)
+        };
+        let (kept, passed) = (("app$kept", "passed"), "passed");
+
+        // To another module, to another crate, and out of the only module: each is named.
+        let parent = [
+            kept,
+            ("app$a::one", passed),
+            ("app$a::two", passed),
+            ("app$a::six", passed),
+        ];
+        let commit = [
+            kept,
+            ("app$b::one", passed),
+            ("lib$a::two", passed),
+            ("app$six", passed),
+        ];
+        let (bearing, said) = judged(&parent, &commit);
+        assert_eq!(bearing, Bearing::BorneOut, "{said}");
+        assert!(said.contains("3 tests moved: "), "{said}");
+        for moved in [
+            "app$a::one to app$b::one",
+            "app$a::two to lib$a::two",
+            "app$a::six to app$six",
+        ] {
+            assert!(said.contains(moved), "{said}");
+        }
+        // Nothing moved, though a test is new: no move is said.
+        let (bearing, said) = judged(&[kept], &[kept, ("app$b::one", passed)]);
+        assert_eq!(bearing, Bearing::BorneOut);
+        assert!(!said.contains("moved"), "{said}");
+
+        let one = ("app$a::one", passed);
+        type Tests<'a> = &'a [(&'a str, &'a str)];
+        let refused: [(&str, Tests, Tests); 6] = [
+            ("gone", &[kept, one], &[kept]),
+            ("renamed", &[kept, one], &[kept, ("app$a::first", passed)]),
+            ("part of a name", &[kept, one], &[kept, ("app$a::not_one", passed)]),
+            ("fails where it went", &[kept, one], &[kept, ("app$b::one", "failed")]),
+            (
+                "two it could be",
+                &[kept, one],
+                &[kept, ("app$b::one", passed), ("app$c::one", passed)],
+            ),
+            // The other was there already, so it is not where this one went.
+            (
+                "one of two gone",
+                &[kept, one, ("app$b::one", passed)],
+                &[kept, ("app$b::one", passed)],
+            ),
+        ];
+        for (what, parent, commit) in refused {
+            let (bearing, said) = judged(parent, commit);
+            assert_eq!(bearing, Bearing::NotBorneOut, "{what}: {said}");
+            assert!(
+                said.starts_with("1 of the parent's tests") && said.contains("app$a::one") && !said.contains("moved"),
+                "{what}: {said}"
+            );
+        }
     }
 
     /// What six runs of `bench`, three on either side, read of `metric`, which `projection`

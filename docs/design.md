@@ -696,6 +696,11 @@ result. A claim is a prediction, tested by steps that run anyway.
   out.
 - **A claim that is not read is reported.** Writing a claim where trailers are not read
   must not look like a commit that claims nothing.
+- **A refactor may move a test.** A test that is gone from one place counts as moved when
+  exactly one test on each commit has its name, apart from the module and crate it is in,
+  and both ended the same way. The verdict lists every move, because the records do not hold
+  what a test says: a removed test replaced by an unrelated one of the same name looks like
+  a move, and only a reader can tell.
 - **Seeing a fix fail first** means running its test against the parent's code, so provable
   must be able to tell the test from the code and run one test alone. A repository that
   does not declare how is not refused: its fixes are judged with the first half unobserved,
