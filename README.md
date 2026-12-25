@@ -263,7 +263,7 @@ to the commit. It reports whether the chain is complete or where a link is missi
 
 Provable tests and gates itself. Its flake defines `fmt` (`cargo fmt --check`), `clippy`
 (with warnings denied), `compile` (building all workspace test binaries via `cargo nextest
-run --no-run`), and `tests` (a check family with one step per test binary—such as
+run --no-run`), and `tests` (a check family with one step per test binary that holds tests—such as
 `tests.provable-cli` and `tests.provable-records`—each timed and recorded independently). All
 of them run offline in the development shell using vendored `Cargo.lock` dependencies fetched
 by Nix, with `clippy` and `compile` sharing a persistent target directory. A test binary only

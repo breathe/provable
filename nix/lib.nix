@@ -434,10 +434,27 @@ rec {
               | .dependencies |= map(select($ours[.]))
               | .deps |= map(select($ours[.pkg])) end)
       '';
+      # Each family set apart, as its filter and what its tests read.
+      families = builtins.mapAttrs (
+        _: family: if builtins.isString family then { filter = family; } else family
+      ) apart;
+      hasApart = apart != { };
+      defaultFilter = lib.optionalString hasApart "not (${
+        lib.concatMapStringsSep " | " (family: "(${family.filter})") (lib.attrValues families)
+      })";
+      familyFilters = {
+        tests = defaultFilter;
+      }
+      // lib.mapAttrs' (name: family: lib.nameValuePair "tests-${name}" family.filter) families;
       # Builds the test binaries, then lays each out in a folder of its own under OUT, as
       # nextest runs a binary built elsewhere: the binary and what its package built beside
       # it at their places in the target folder, nextest's list cut down to that binary, and
-      # Cargo's description of what it is built from.
+      # Cargo's description of what it is built from. A binary with no test to run (none, or
+      # every one ignored) is left out. With `apart`, each binary is laid out once, in
+      # `items/<name>`, and linked from the folder of each family it holds tests for
+      # (`tests/<name>`, `tests-<apart>/<name>`), so a family has no step for the others.
+      # Where `tests` would have none it has every binary, so that a project with no tests
+      # yet, or with all of them set apart, still has a `tests` that passes.
       compile = pkgs.writeShellScript "provable-cargo-compile" ''
         set -euo pipefail
         # The sources at the kept folder's stable path, which `kept`, run first, wrote.
@@ -463,9 +480,48 @@ rec {
             > "$TMPDIR/$said.placed.json"
         done
         ${jq} -f ${described} "$TMPDIR/cargo.placed.json" > "$TMPDIR/cargo.described.json"
-        ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
+
+        list_matching() {
+          local filter="$1"
+          local expr=()
+          if [ -n "$filter" ]; then
+            expr=(-E "$filter")
+          fi
+          cargo nextest list --binaries-metadata "$TMPDIR/binaries.json" \
+            --cargo-metadata "$TMPDIR/cargo.json" --message-format json "''${expr[@]}" \
+            | ${jq} -r '."rust-suites" | to_entries[]
+                | select(.value.testcases | to_entries | any(
+                    (.value.ignored | not)
+                    and ((.value."filter-match".status // "matches") == "matches")))
+                | .key'
+        }
+
+        ${core}/mkdir -p "$TMPDIR/families"
+        ${lib.concatStringsSep "\n" (
+          lib.mapAttrsToList (fam: filter: ''
+            list_matching ${lib.escapeShellArg filter} > "$TMPDIR/families/${fam}"
+          '') familyFilters
+        )}
+        if [ ! -s "$TMPDIR/families/tests" ]; then
+          ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" > "$TMPDIR/families/tests"
+        fi
+        ${core}/sort -u "$TMPDIR/families/"* > "$TMPDIR/matched.ids"
+
+        ${
+          if hasApart then
+            ''
+              item_root="$OUT/items"
+            ''
+          else
+            ''
+              item_root="$OUT"
+            ''
+        }
+        while IFS= read -r id; do
+          [ -n "$id" ] || continue
           name=''${id//::/.}
-          item="$OUT/''${name//\//-}"
+          name=''${name//\//-}
+          item="$item_root/$name"
           package=$(${jq} -r --arg id "$id" '."rust-binaries"[$id]."package-id"' "$TMPDIR/binaries.json")
           binary=$(${jq} -r --arg id "$id" '."rust-binaries"[$id]."binary-path"' "$TMPDIR/binaries.json")
           {
@@ -498,7 +554,21 @@ rec {
               break
             fi
           done
-        done
+        done < "$TMPDIR/matched.ids"
+
+        ${lib.optionalString hasApart (
+          lib.concatStringsSep "\n" (
+            lib.mapAttrsToList (fam: _: ''
+              ${core}/mkdir -p "$OUT/${fam}"
+              while IFS= read -r id; do
+                [ -n "$id" ] || continue
+                name=''${id//::/.}
+                name=''${name//\//-}
+                ${core}/ln -s "../items/$name" "$OUT/${fam}/$name"
+              done < "$TMPDIR/families/${fam}"
+            '') familyFilters
+          )
+        )}
       '';
       # Runs the one binary in TEST from the working directory, a copy of `data`: nextest
       # points the binary's paths at TEST and the workspace's at the copy, and wants the
@@ -539,18 +609,18 @@ rec {
             --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
             ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
         '';
-      # Each family set apart, as its filter and what its tests read.
-      families = builtins.mapAttrs (
-        _: family: if builtins.isString family then { filter = family; } else family
-      ) apart;
       testsOnly =
-        only: inputs: more:
+        famName: only: inputs: more:
         check (
           {
-            inherit shell inputs members;
+            inherit shell inputs;
+            # An entry that gives nothing is no declaration: a binary's variables may all be
+            # one system's, where it has no test on the other and so is no member there. One
+            # that gives something to no member is refused, as a misspelt name is.
+            members = lib.filterAttrs (_: own: own != { } && own != { env = { }; }) members;
             env = env // more;
             command = [ (runOnly only) ];
-            each.TEST = "compile";
+            each.TEST = if hasApart then "compile/${famName}" else "compile";
           }
           # Told which tests to run by their names as the events give them
           # (`<binary>$<test>`): the test's part, as a nextest filter. Only where the events
@@ -593,15 +663,13 @@ rec {
         outputs = "OUT";
       };
       # Every test but those set apart.
-      tests = testsOnly (lib.optionalString (apart != { })
-        "not (${lib.concatMapStringsSep " | " (family: "(${family.filter})") (lib.attrValues families)})"
-      ) data { };
+      tests = testsOnly "tests" defaultFilter data { };
     }
     # And each set apart, a family of its own: `tests-<name>.<binary>`.
     // lib.mapAttrs' (
       name: family:
       lib.nameValuePair "tests-${name}" (
-        testsOnly family.filter (family.data or data) (family.env or { })
+        testsOnly "tests-${name}" family.filter (family.data or data) (family.env or { })
         // lib.optionalAttrs (family.gpu or false) { gpu = true; }
       )
     ) families;

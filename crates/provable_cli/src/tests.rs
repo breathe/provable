@@ -5430,6 +5430,120 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
     );
 }
 
+/// Real Nix, tests set apart (`apart`): each family has a step for each binary that holds
+/// tests of it, and for no other, and `members` reaches a binary in whichever families it is;
+/// an entry that gives nothing may name a binary that is in none.
+/// A family whose filter matches nothing fails and says so. Where every test is set apart,
+/// `tests` still has its binaries and passes.
+#[test]
+fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let krate = project.path().join("crate");
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::create_dir_all(krate.join("tests")).unwrap();
+    let write = |file: &str, text: &str| fs::write(krate.join(file), text).unwrap();
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body}\n}}\n");
+    let has = |name: &str| format!("assert_eq!(std::env::var(\"{name}\").unwrap(), \"set\");");
+    // Tests of both families, of `tests` alone and of `slow` alone; and two binaries with no
+    // test to run: one that has none, and one whose only test is ignored.
+    write(
+        "src/lib.rs",
+        &(test("quick", &has("BOTH")) + "\n" + &test("slow_one", &has("BOTH"))),
+    );
+    write("src/main.rs", "fn main() {}\n");
+    write("tests/only_quick.rs", &test("quick", ""));
+    write("tests/only_slow.rs", &test("slow_one", &has("SLOW_ONLY")));
+    write(
+        "tests/only_ignored.rs",
+        "#[test]\n#[ignore]\nfn ignored() {\n    panic!();\n}\n",
+    );
+    let system = NixCli.system().unwrap();
+    fs::write(
+        project.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "{nixpkgs}";
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; }};
+    in {{
+      provable.checks.{system:?} = plib.cargo {{
+        inherit pkgs;
+        shell = pkgs.mkShell {{
+          packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
+        }};
+        src = ./crate;
+        members.sample.env.BOTH = "set";
+        members."sample.only_slow".env.SLOW_ONLY = "set";
+        members."sample.only_ignored".env = {{ }};
+        apart.slow = "test(/slow_/)";
+        apart.none = "test(/no_test_is_named_this/)";
+      }};
+    }};
+}}
+"#,
+            nixpkgs = nixpkgs_input(project.path()),
+            helpers = helpers.display(),
+        ),
+    )
+    .unwrap();
+    run_in(project.path(), "nix", &["flake", "lock"]);
+    let run = |only: &[&str]| {
+        let options = Options {
+            flake: project.path().into(),
+            only: only.iter().map(|name| (*name).to_owned()).collect(),
+            cache: cache_in(cache.path()),
+            ..plain_options(state.path())
+        };
+        let report = check(&NixCli, &options).unwrap();
+        let mut ended = states(&report);
+        ended.retain(|(name, _)| name.starts_with("tests"));
+        ended.sort_by(|a, b| a.0.cmp(&b.0));
+        (ended, report)
+    };
+    let passed = |name: &str| (name.to_owned(), State::Succeeded);
+
+    let (ended, report) = run(&["tests", "tests-slow"]);
+    let expected = [
+        passed("tests-slow.sample"),
+        passed("tests-slow.sample.only_slow"),
+        passed("tests.sample"),
+        passed("tests.sample.only_quick"),
+    ];
+    assert_eq!(ended, expected, "{report:#?}");
+
+    let (ended, report) = run(&["tests-none"]);
+    assert_eq!(ended, [("tests-none".to_owned(), State::Failed)]);
+    let failed = report.outcomes.iter().find(|ran| ran.name == "tests-none").unwrap();
+    assert_eq!(failed.record.cause.as_ref().unwrap().code, "no_items");
+
+    write("src/lib.rs", &test("slow_one", &has("BOTH")));
+    fs::remove_file(krate.join("tests/only_quick.rs")).unwrap();
+    let (ended, report) = run(&["tests", "tests-slow"]);
+    assert!(ended.iter().all(|(_, state)| *state == State::Succeeded), "{report:#?}");
+    assert!(ended.contains(&passed("tests.sample")), "{ended:?}");
+    assert_eq!(
+        ended.iter().filter(|(name, _)| name.starts_with("tests-slow.")).count(),
+        2
+    );
+}
+
 /// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's
 /// Nix helpers as an input and declares its checks with `lib.cargo`; provable compiles and
 /// tests it, the tests finding what the compile built. `lib.check` refuses a misspelt

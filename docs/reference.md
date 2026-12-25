@@ -540,7 +540,7 @@ Each helper and its arguments are described in [nix/lib.nix](../nix/lib.nix).
 | Helper | Gives |
 |---|---|
 | `check` | The same check, refused at evaluation when it has an attribute provable does not know, or no `command` or `inputs` |
-| `cargo` | A Cargo workspace's checks: `fmt`, `clippy`, `compile`, and `tests`, a family with a member for each test binary |
+| `cargo` | A Cargo workspace's checks: `fmt`, `clippy`, `compile`, and `tests`, a family with a member for each test binary that holds tests |
 | `cargoPin` | A check that a source taken both as a flake input and as a Cargo dependency is one source: a crate may be at another commit only when it is the same there |
 | `eventTools` | `provable-event` and `provable-nextest-events`, as a package |
 | `pin` | An authority's public key, read from `authorities.lock` |
