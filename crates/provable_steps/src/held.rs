@@ -1,0 +1,92 @@
+//! A lock that a command holds together with the provable that runs it.
+//!
+//! A process that is killed leaves what it started running. So whatever a command must have
+//! to itself (the machine, a named lock, a service's turn) is locked through a file the
+//! command has open too: the system frees such a lock only once every process that has the
+//! file open has ended, however each of them ends. A second command then never starts
+//! beside the first, whoever was killed.
+//!
+//! That is for when provable cannot say that the command has ended. When it can, dropping a
+//! [`Held`] frees the lock at once, whatever else still has the file open: a server the
+//! command started and meant to leave running does not keep the machine.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+
+/// The lowest number a file lent to a command has. A shell script uses the low ones for its
+/// own files (`exec 3> log`), which would close the lock.
+const LOWEST: i32 = 64;
+
+/// A lock on an open file, freed when this is dropped.
+#[derive(Debug)]
+pub struct Held(Option<File>);
+
+impl Held {
+    /// `file`, which this process has locked.
+    pub fn new(file: File) -> Held {
+        Held(Some(file))
+    }
+
+    /// The same open file, to give to a process that shares the lock.
+    pub fn lent(&self) -> io::Result<OwnedFd> {
+        lent(self.0.as_ref().expect("held until it is dropped"))
+    }
+
+    /// Leave the lock to the processes it was lent to: it is free once they have ended.
+    pub fn leave(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// Another descriptor of the open file `file`, to give to a process.
+pub fn lent(file: &impl AsFd) -> io::Result<OwnedFd> {
+    Ok(rustix::io::fcntl_dupfd_cloexec(file, LOWEST)?)
+}
+
+/// What to add to the name of a holder whose provable was process `pid`: nothing while that
+/// runs, and otherwise why the lock is held all the same.
+pub fn since_left(pid: u32) -> &'static str {
+    match crate::runs::alive(pid) {
+        true => "",
+        false => " (its provable has ended, and something it started still runs)",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::TryLockError;
+
+    /// A lock lent to another process is free as soon as its holder says so, though that
+    /// process still has the file; left to it, only once it has closed the file.
+    #[test]
+    fn a_lent_lock_is_freed_by_its_holder_or_by_the_last_to_have_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("lock");
+        let take = || {
+            let file = File::create(&path).unwrap();
+            file.try_lock().map(|()| Held::new(file))
+        };
+        let held = take().unwrap();
+        let borrower = held.lent().unwrap();
+        assert!(matches!(take(), Err(TryLockError::WouldBlock)));
+        drop(held);
+        let held = take().unwrap();
+        drop(borrower);
+
+        let borrower = held.lent().unwrap();
+        held.leave();
+        assert!(matches!(take(), Err(TryLockError::WouldBlock)));
+        drop(borrower);
+        take().unwrap();
+    }
+}

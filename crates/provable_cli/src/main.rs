@@ -140,6 +140,7 @@ fn main() -> ExitCode {
         Request::HintSend(to) => machine::hint_send(&to),
         Request::HintDrain => machine::hint_drain(),
         Request::ServiceReturn { name, holding } => machine::service_return(&name, holding),
+        Request::CommandStop { run, check, job } => machine::command_stop(&run, &check, job.as_deref()),
         Request::Service(request) => ended("machine service", machine::service(request)),
         Request::Mark {
             what,

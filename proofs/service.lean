@@ -163,35 +163,42 @@ theorem a_borrowed_service_is_stopped_and_held (service : Service Version) (owne
     rcases owned with none | one <;> simp [Service.borrowed, Service.taken, Service.returned, Service.released, Service.started, Service.stopped, *]
 
 /-! Who returns it. The borrower may be killed at any moment, so a second process, the
-keeper, shares the lease and starts the service when the borrower is gone. What is taken
-and not proved: that the keeper itself is not killed, that it learns of the borrower's end
-(its input ends), and that a start that is asked for happens. -/
+keeper, shares the lease and starts the service when the borrower is gone. The check's
+command outlives a borrower that is killed, and shares the lease too, so the keeper waits
+for both. What is taken and not proved: that the keeper itself is not killed, that it
+learns when both have ended (its input ends), and that a start that is asked for happens. -/
 
-/-- A borrow as it goes: whether the service runs, and which of the two are there. Each that
-is there holds the lease. -/
+/-- A borrow as it goes: whether the service runs, and which of the three are there. Each
+that is there holds the lease. -/
 structure Borrowing where
   runs : Bool
   borrower : Bool
   keeper : Bool
+  command : Bool
 
 /-- What may happen next. -/
 inductive Borrowing.Next : Borrowing → Borrowing → Prop where
   /-- The borrower starts the keeper. -/
-  | keep (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨runs, true, true⟩
+  | keep (runs keeper command : Bool) : Next ⟨runs, true, keeper, command⟩ ⟨runs, true, true, command⟩
   /-- The borrower stops the service, which it does only once there is a keeper. -/
-  | stop (runs : Bool) : Next ⟨runs, true, true⟩ ⟨false, true, true⟩
-  /-- The borrower starts it again. -/
-  | start (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨true, true, keeper⟩
+  | stop (runs command : Bool) : Next ⟨runs, true, true, command⟩ ⟨false, true, true, command⟩
+  /-- The borrower starts the check's command, with the service stopped. -/
+  | launch : Next ⟨false, true, true, false⟩ ⟨false, true, true, true⟩
+  /-- The command ends, by itself or stopped, at any moment whatever. -/
+  | command_ends (runs borrower keeper : Bool) :
+      Next ⟨runs, borrower, keeper, true⟩ ⟨runs, borrower, keeper, false⟩
+  /-- The borrower starts the service again, having seen the command end. -/
+  | start (runs keeper : Bool) : Next ⟨runs, true, keeper, false⟩ ⟨true, true, keeper, false⟩
   /-- The borrower, having started it, tells the keeper to go. -/
-  | dismiss (keeper : Bool) : Next ⟨true, true, keeper⟩ ⟨true, true, false⟩
+  | dismiss (keeper : Bool) : Next ⟨true, true, keeper, false⟩ ⟨true, true, false, false⟩
   /-- The borrower ends, by itself or killed, at any moment whatever. -/
-  | ends (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨runs, false, keeper⟩
+  | ends (runs keeper command : Bool) : Next ⟨runs, true, keeper, command⟩ ⟨runs, false, keeper, command⟩
   /-- The keeper, left alone, starts the service and goes. -/
-  | keeper_returns (runs : Bool) : Next ⟨runs, false, true⟩ ⟨true, false, false⟩
+  | keeper_returns (runs : Bool) : Next ⟨runs, false, true, false⟩ ⟨true, false, false, false⟩
 
 /-- What a borrow comes to from a service that runs and a borrower that has its lease. -/
 inductive Borrowing.Reached : Borrowing → Prop where
-  | taken : Reached ⟨true, true, false⟩
+  | taken : Reached ⟨true, true, false, false⟩
   | next {before after : Borrowing} : Reached before → Next before after → Reached after
 
 /-- At every moment of a borrow the service runs or its keeper is there. -/
@@ -200,6 +207,14 @@ theorem it_runs_or_is_kept {borrowing : Borrowing} (reached : borrowing.Reached)
   induction reached with
   | taken => exact .inl rfl
   | next _ step kept => cases step <;> simp_all
+
+/-- While the command is there the service is stopped, whoever was killed: it is not started
+beside a command that needs it stopped. -/
+theorem it_is_stopped_while_the_command_runs {borrowing : Borrowing} (reached : borrowing.Reached)
+    (there : borrowing.command = true) : borrowing.runs = false := by
+  induction reached with
+  | taken => simp at there
+  | next _ step stopped => cases step <;> simp_all
 
 /-- So when neither holds the lease any more the service runs, wherever in the borrow the
 borrower was killed: nobody else has the lease while it is stopped. -/

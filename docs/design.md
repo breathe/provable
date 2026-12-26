@@ -126,8 +126,10 @@ due to be **settled**:
   cannot be determined stays uncertain and is held for a person.
 - **Only once the old work can no longer act.** Work that was already started may keep
   running after the process that started it dies, so the turn stays held until that work
-  finishes. While an already-sent request can still take effect, observing the resource
-  only shows its state right now, not how the transaction ended.
+  finishes. The work itself shares in holding the turn, so this does not depend on any
+  process of provable's surviving. That the resource looks free, or is gone, says nothing
+  about the work. While an already-sent request can still take effect, observing the
+  resource only shows its state right now, not how the transaction ended.
 - **Again, if needed.** Settling can be cut short too. If it is, the transaction remains
   open, so settling twice must do no more than settling once.
 
@@ -389,7 +391,9 @@ for as long as the check's other kept files do.
   does. provable handles the waiting rather than the check's script, so the wait is
   reported and does not count against the check's timeout. A check waiting for the whole
   machine is sure of its turn: what gives way is a build's download, which happens before
-  the build holds the machine.
+  the build holds the machine. If provable is killed, a process left behind stops the
+  check's command. The next check starts only once that command has ended, even if the
+  process left behind was killed too.
 - **Not now.** A measurement may find the machine temporarily unfit for it, with no commit
   at fault. Calling that a failure would be false, and so would calling it a pass. A check
   declares the exit code that means this; nothing is recorded as observed, and it is tried
@@ -402,9 +406,9 @@ for as long as the check's other kept files do.
   so. provable stops it, returns it regardless of how the check ended, and confirms that it
   is healthy again. The check cannot do this from inside its confinement, and a check that
   tried would leave the service down if killed. Recovery does not depend on provable's own
-  run either: if provable is killed, a process left behind starts the service again before
-  anyone else gets its turn. What comes back is whichever version the machine has installed
-  then.
+  run either: if provable is killed, a process left behind waits for the check's command to
+  end and starts the service again before anyone else gets its turn. What comes back is
+  whichever version the machine has installed then.
 - **On a device.** Installing onto a phone is an effect and testing on it is an
   observation, leaving a measurement of which build ran, on which device, with which
   system. Whether that measurement stands in for running again is declared explicitly,

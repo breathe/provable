@@ -54,6 +54,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable root` | Runs a command as root when the machine's owner approves it | [root.txt](../crates/provable_cli/src/help/root.txt) |
 | `provable mark` | Plants markers and looks for them | [mark.txt](../crates/provable_cli/src/help/mark.txt) |
 | `provable machine answer` | Proves here what a gate elsewhere asked for, and answers it | [machine_answer.txt](../crates/provable_cli/src/help/machine_answer.txt) |
+| `provable machine command` | Stops a check's command when the provable that ran it was killed | [machine_command.txt](../crates/provable_cli/src/help/machine_command.txt) |
 | `provable machine gc` | Collects the Nix store, and a binary cache | [machine_gc.txt](../crates/provable_cli/src/help/machine_gc.txt) |
 | `provable machine hint` | Tells another machine to look now | [machine_hint.txt](../crates/provable_cli/src/help/machine_hint.txt) |
 | `provable machine service` | Restarts, stops or removes a launchd agent, each stage confirmed | [machine_service.txt](../crates/provable_cli/src/help/machine_service.txt) |
@@ -190,6 +191,7 @@ with `--verify-detached` has only these variables and what the service manager g
 | `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
 | `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.machine` in it. Nothing else reads it. |
 | `PROVABLE_TEST_BORROWS` | Set by one of provable's tests for a copy of the test program it starts, which then borrows that service and is killed. Nothing else sets or reads it. |
+| `PROVABLE_TEST_RUNS` | Set by one of provable's tests for a copy of the test program it starts, which then runs the check whose program this is, and may be killed. Nothing else sets or reads it. |
 | `PROVABLE_TEST_RECHECK_LOCK` | Set by one of provable's tests for a copy of the test program it starts, which then holds that lock file as a recheck does. Nothing else sets or reads it. |
 | `PROVABLE_BWRAP` | Read when provable is compiled, not when it runs: the place of bubblewrap (`bwrap`), with which a provable for Linux confines a check in namespaces. provable's package and its development shell set it on Linux. Built without it, a provable for Linux confines nothing and says so (`output.confined`: `none`). |
 | `PROVABLE_BPF_CLANG` | Read when the collector is compiled for Linux: the clang that compiles its programs for the kernel, one not wrapped for the machine's own target. The collector's package and provable's development shell set it on Linux; `clang` without it. |

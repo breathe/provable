@@ -30,9 +30,9 @@ Built today, on macOS and Linux:
 - **Builds** (`provable prove --builds`): build artifacts, push them to a binary
   cache, verify them on read-back, and record a build lock.
 - **Machine maintenance subcommands** (`provable machine`): background and maintenance
-  commands that humans rarely run directly (`answer`, `gc`, `hint`, `service`, `turn`) live
-  under `provable machine` (for example, `provable machine gc`); run `provable --help` for
-  the rest.
+  commands that humans rarely run directly (`answer`, `command`, `gc`, `hint`, `service`,
+  `turn`) live under `provable machine` (for example, `provable machine gc`); run
+  `provable --help` for the rest.
 - **Channels and deployments** (`provable deploy`, `take`, `gate`, `hint`, `service`):
   admitted commits are published to signed channels for downstream repositories to take and
   machines to deploy; deployments retry until verified, and downstream repositories gate

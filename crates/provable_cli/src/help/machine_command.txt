@@ -1,0 +1,15 @@
+Stops a check's command when the provable that ran it was killed. provable starts one of
+these beside each check's command. Nobody types it.
+
+  stop             Waits for its standard input to end. That happens when provable ends. If
+                   the command had not ended by then, stops its process group, and records
+                   that among the check's events
+  --run DIR        The folder of the check's run
+  --check NAME     The check
+  --job LABEL      The launchd job that a detached check's command was started as
+
+It is given the locks the command needs (the machine, the check's named locks, the turns of
+the services it borrowed) and so is the command. They stay held until both have ended.
+
+Exit status: 0 nothing of the command is left; 1 some of it could not be stopped; 2 the
+options are wrong.

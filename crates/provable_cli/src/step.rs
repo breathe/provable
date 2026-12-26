@@ -799,11 +799,12 @@ impl Step<'_> {
             false => Err(provable_observation::reads::KEEPS_A_CACHE.to_owned()),
         });
         let (process, ran) = phases.time("command", || {
-            launch(spec, prepared, &log_path, limits, self.interrupted)
+            launch(spec, prepared, &borrowed, &log_path, limits, self.interrupted)
         });
-        let (supervised, quiet, wrote) = match ran {
-            Ok(seen) => (seen.supervised, Some(seen.quiet), seen.wrote),
-            Err(error) => (Err(error), None, None),
+        let (supervised, gone, quiet, wrote) = match ran {
+            Ok(seen) => (seen.supervised, seen.gone, Some(seen.quiet), seen.wrote),
+            // It never started.
+            Err(error) => (Err(error), true, None, None),
         };
         match watching.map(provable_observation::reads::Watch::end) {
             Ok(seen) => {
@@ -850,13 +851,21 @@ impl Step<'_> {
         // Given back whatever became of the command, in the reverse of the order taken: started
         // again when it was stopped, and asked its health. A service that is not as it was is
         // said in the step, which the run then fails by (see `check::returned`).
+        // Only a command that has ended: what could not be stopped may still use what it was
+        // given, so that is left to it, and is free once it has ended.
         if !held.is_empty() {
             let not_returned: Vec<String> = phases.time("return", || {
-                let latest_first = borrowed.into_iter().rev();
-                latest_first.filter_map(|service| service.give_back().err()).collect()
+                let given_back = |service: Borrowed| match gone {
+                    true => service.give_back().err(),
+                    false => Some(service.leave()),
+                };
+                borrowed.into_iter().rev().filter_map(given_back).collect()
             });
             let borrows = json!({ "held": held, "not_returned": not_returned });
             record.observe("borrows", borrows);
+        }
+        if !gone {
+            prepared.leave();
         }
         if let Some(kept) = prepared.kept.take() {
             record.observe("cache", self.slot_used(&kept, phases));
@@ -1389,6 +1398,7 @@ fn differs(store: &Records, pass: &str, earlier: &Outputs, now: &Outputs) -> ser
 fn launch(
     spec: &Spec,
     prepared: &Prepared,
+    borrowed: &[Borrowed],
     log_path: &Path,
     limits: Limits,
     interrupted: &AtomicBool,
@@ -1444,6 +1454,12 @@ fn launch(
             scratch: &scratch,
         });
         let channel = crate::events::channel(&prepared.scratch);
+        // What it has to itself, given to it so that nobody else has it while any of it runs,
+        // though this process be killed.
+        let mut lent = prepared.lent()?;
+        for service in borrowed {
+            lent.extend(service.lent()?);
+        }
         let watched = Watched {
             run_dir,
             step: &spec.name,
@@ -1452,6 +1468,7 @@ fn launch(
             silent: spec.silent,
             following: Some(crate::events::Follow::start(&channel, run_dir, &spec.name)?),
             detached,
+            lent: Some(lent),
             limits,
             interrupted,
         };

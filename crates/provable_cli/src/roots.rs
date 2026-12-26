@@ -12,9 +12,11 @@
 
 use crate::nix::{Nix, ShellRef};
 use provable_records::digest;
+use provable_steps::held::{Held, since_left};
 use serde::Serialize;
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -558,7 +560,9 @@ pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, 
 }
 
 /// The machine held while a step's command runs: shared by every step, so that an exclusive one
-/// can hold it alone (`exclusive = true`). Held until dropped; its note goes with it.
+/// can hold it alone (`exclusive = true`). Held until dropped; its note goes with it. The
+/// command is given what holds it ([`Machine::lent`]), so were this process killed, the
+/// machine is held until the command has ended.
 #[derive(Debug)]
 pub struct Machine {
     pub exclusive: bool,
@@ -567,19 +571,39 @@ pub struct Machine {
     /// The steps it waited for, as each wrote itself: its run, check and checkout.
     pub waited_for: Vec<String>,
     /// Dropped first: the note goes before what it says is held.
-    _note: Note,
-    _lock: fs::File,
+    note: Note,
+    lock: Held,
     /// An exclusive step holds the gate too, so that no step starts while it waits or runs.
-    _gate: Option<fs::File>,
+    gate: Option<Held>,
+}
+
+impl Machine {
+    /// What the step's command is given, so that the machine is held while any of it runs.
+    pub fn lent(&self) -> io::Result<Vec<OwnedFd>> {
+        let held = [Some(&self.lock), self.gate.as_ref(), self.note.alive.as_ref()];
+        held.into_iter().flatten().map(Held::lent).collect()
+    }
+
+    /// Leave the machine to the step's command, some of which still runs.
+    pub fn leave(mut self) {
+        if let Some(alive) = self.note.alive.take() {
+            alive.leave();
+        }
+        self.lock.leave();
+        if let Some(gate) = self.gate {
+            gate.leave();
+        }
+    }
 }
 
 /// A note a holder writes of itself, for whoever waits to say, removed when it is dropped.
 /// The holder keeps the note's file locked for as long as it lives, so a note one that was
-/// killed left behind is known for what it is: nobody's ([`notes_in`]).
+/// killed left behind is known for what it is: nobody's ([`notes_in`]). One left to a step's
+/// command stays, and is the command's.
 #[derive(Debug)]
 struct Note {
     path: PathBuf,
-    _alive: fs::File,
+    alive: Option<Held>,
 }
 
 impl Note {
@@ -599,18 +623,24 @@ impl Note {
         alive.lock()?;
         writeln!(alive, "{holder}")?;
         fs::rename(&made, &path)?;
-        Ok(Note { path, _alive: alive })
+        Ok(Note {
+            path,
+            alive: Some(Held::new(alive)),
+        })
     }
 }
 
 impl Drop for Note {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self.alive.is_some() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
 /// The notes in `folder` of the holders that live, each as its holder wrote itself, sorted.
-/// One whose holder is gone says nothing of now: it is removed, and not given.
+/// One whose holder is gone says nothing of now: it is removed, and not given. One that a
+/// killed provable left to what it started says so.
 pub fn notes_in(folder: &Path) -> Vec<String> {
     let live = |path: PathBuf| -> Option<String> {
         if path.file_name()?.to_str()?.starts_with('.') {
@@ -622,7 +652,13 @@ pub fn notes_in(folder: &Path) -> Vec<String> {
                 let _ = fs::remove_file(&path);
                 None
             }
-            Err(_) => fs::read_to_string(&path).ok(),
+            Err(_) => {
+                let said = fs::read_to_string(&path).ok()?;
+                // `<process>-<count>`, as `Note::write` names it.
+                let process = path.file_name()?.to_str()?.split('-').next()?.parse();
+                let left = process.map_or("", since_left);
+                Some(format!("{}{left}", said.trim()))
+            }
         }
     };
     let mut notes: Vec<String> = fs::read_dir(folder)
@@ -760,12 +796,12 @@ pub fn machine(
         None
     };
     Ok(Machine {
-        _note: Note::write(&notes, holder).map_err(io)?,
+        note: Note::write(&notes, holder).map_err(io)?,
         exclusive,
         waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
         waited_for: waited_for.unwrap_or_default(),
-        _lock: lock,
-        _gate: gate,
+        lock: Held::new(lock),
+        gate: gate.map(Held::new),
     })
 }
 
@@ -955,7 +991,8 @@ pub struct Exclusive {
     pub waited: Option<f64>,
     /// Who held it then, as the holder wrote it: its run, check and checkout.
     pub holder: Option<String>,
-    _lock: fs::File,
+    /// Given to the check's command too, so that it is held while any of that runs.
+    pub lock: Held,
 }
 
 /// Why the locks of a check were not taken.
@@ -971,7 +1008,8 @@ pub enum ExclusiveError {
 /// Take the lock of each of `names` (`<cache>/locks/exclusive-<name>`), in sorted order so
 /// that two checks naming the same locks cannot each hold one the other waits for, and
 /// hold them until they are dropped. A lock another holds is waited for, saying who holds
-/// it; `interrupted` ends the wait. `holder` is written to each lock for those who wait.
+/// it; `interrupted` ends the wait. `holder` is written to each lock for those who wait, and
+/// this process on the line after it.
 pub fn exclusive(
     cache: &Path,
     names: &[String],
@@ -1013,7 +1051,11 @@ pub fn exclusive(
                 Err(fs::TryLockError::Error(error)) => return Err(io(error)),
                 Err(fs::TryLockError::WouldBlock) => {
                     if waited_for.is_none() {
-                        let other = fs::read_to_string(&path).unwrap_or_default().trim().to_owned();
+                        let said = fs::read_to_string(&path).unwrap_or_default();
+                        let mut lines = said.lines();
+                        let other = lines.next().unwrap_or_default();
+                        let left = lines.next().and_then(|pid| pid.parse().ok()).map_or("", since_left);
+                        let other = format!("{other}{left}");
                         eprintln!("provable: waiting for the lock {name:?}, held by {other}");
                         waited_for = Some(other);
                     }
@@ -1026,12 +1068,12 @@ pub fn exclusive(
         }
         lock.set_len(0).map_err(io)?;
         lock.rewind().map_err(io)?;
-        writeln!(lock, "{holder}").map_err(io)?;
+        writeln!(lock, "{holder}\n{}", std::process::id()).map_err(io)?;
         held.push(Exclusive {
             name: name.clone(),
             waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
             holder: waited_for,
-            _lock: lock,
+            lock: Held::new(lock),
         });
     }
     Ok(held)
