@@ -305,7 +305,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
         ],
     );
     let options = plain_options(state.path());
-    let names = |report: &crate::check::Report| -> Vec<String> {
+    let names = |report: &crate::report::Report| -> Vec<String> {
         report.outcomes.iter().map(|outcome| outcome.name.clone()).collect()
     };
 
@@ -909,7 +909,7 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
         jobs: 4,
         ..plain_options(state)
     };
-    let window = |report: &crate::check::Report| {
+    let window = |report: &crate::report::Report| {
         let process = &report.outcomes[0].record.processes[0];
         (
             provable_steps::millis(&process.started).unwrap(),

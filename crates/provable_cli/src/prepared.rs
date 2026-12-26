@@ -4,9 +4,10 @@
 //! check alike, so what one shows of it is what the other does.
 
 use crate::cache::{CacheConfig, Slot, sync_tree};
-use crate::check::{Member, Phases, Refused};
 use crate::confine::Confinement;
+use crate::keying::{Member, Refused};
 use crate::nix::{Nix, Spec};
+use crate::phases::Phases;
 use crate::roots::{self, check_root};
 use crate::shell::{ShellEnv, ShellError};
 use crate::step::{SELECTED_FILE, SUMMARY_FILE};

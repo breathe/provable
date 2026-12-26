@@ -265,7 +265,7 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
         },
         ..plain_options(state)
     };
-    let step = |report: &crate::check::Report, name: &str| {
+    let step = |report: &crate::report::Report, name: &str| {
         report
             .outcomes
             .iter()
@@ -822,12 +822,12 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
         }
         .unwrap()
     };
-    let ended = |report: &crate::check::Report| -> Vec<State> {
+    let ended = |report: &crate::report::Report| -> Vec<State> {
         let names: Vec<_> = report.outcomes.iter().map(|outcome| outcome.name.as_str()).collect();
         assert_eq!(names, ["render", "verify.a", "verify.b"]);
         report.outcomes.iter().map(|outcome| outcome.record.state).collect()
     };
-    let keys = |report: &crate::check::Report| -> Vec<Option<String>> {
+    let keys = |report: &crate::report::Report| -> Vec<Option<String>> {
         report
             .outcomes
             .iter()

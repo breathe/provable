@@ -12,9 +12,10 @@
 
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
-use crate::check::{Options, Report, check_required};
+use crate::check::{Options, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
+use crate::report::Report;
 use crate::schedule::Task;
 use crate::subject::Of;
 use provable_steps::admission::Came;

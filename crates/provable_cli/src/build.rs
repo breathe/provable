@@ -7,8 +7,9 @@
 //! reads the flake's revision or time (its derivation differs when the same source is given
 //! another) is refused, so a commit that changes nothing rebuilds nothing.
 
-use crate::check::{Outcome, Phases, Report};
 use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
+use crate::phases::Phases;
+use crate::report::{Outcome, Report};
 use crate::step::Ended;
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::runs::{OfAttempt, RunRecord};

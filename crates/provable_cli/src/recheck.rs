@@ -11,8 +11,9 @@
 //! never tried again, then on the ones tried least. What it finds is read by the next run
 //! and the next gate (`provable_judgement::since`): the newest run under a key decides.
 
-use crate::check::{Options, Report, Within, check_within};
+use crate::check::{Options, Within, check_within};
 use crate::nix::Nix;
+use crate::report::Report;
 use provable_judgement::Tally;
 use provable_observation::observer::Asked;
 use std::collections::BTreeMap;
@@ -161,7 +162,7 @@ pub fn run(
     options: &Options,
     budget: Duration,
     observer: Option<&Asked>,
-    said: &mut dyn FnMut(&crate::check::Report),
+    said: &mut dyn FnMut(&crate::report::Report),
 ) -> Result<Rechecked, String> {
     let until = Instant::now() + budget;
     run_while(
@@ -180,7 +181,7 @@ pub(crate) fn run_while(
     options: &Options,
     left: &(dyn Fn() -> f64 + Sync),
     observer: Option<&Asked>,
-    said: &mut dyn FnMut(&crate::check::Report),
+    said: &mut dyn FnMut(&crate::report::Report),
 ) -> Result<Rechecked, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let path = lock_file(&options.cache.root, &flake);

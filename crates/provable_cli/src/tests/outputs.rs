@@ -44,8 +44,9 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         cache: cache_in(cache.path()),
         ..plain_options(state.path())
     };
-    let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
-    let path = |report: &crate::check::Report, index: usize| {
+    let outputs =
+        |report: &crate::report::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
+    let path = |report: &crate::report::Report, index: usize| {
         PathBuf::from(
             outputs(report, index)["path"]
                 .as_str()
@@ -534,7 +535,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         cache: cache_in(cache.path()),
         ..plain_options(state.path())
     };
-    let log = |report: &crate::check::Report, name: &str| {
+    let log = |report: &crate::report::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
     };
 
@@ -1033,7 +1034,7 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
         ]
     );
     let outputs = PathBuf::from(first.outcomes[0].record.output["outputs"]["path"].as_str().unwrap());
-    let member = |report: &crate::check::Report| {
+    let member = |report: &crate::report::Report| {
         let outcome = report.outcomes.iter().find(|o| o.name == "a_tests.a").unwrap();
         assert_eq!(outcome.record.state, State::Failed);
         outcome.record.cause.clone().unwrap()
@@ -1465,12 +1466,12 @@ fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
             .collect();
         (report, fetched)
     };
-    let ended = |report: &crate::check::Report| states(report)[1..].iter().map(|(_, s)| *s).collect::<Vec<_>>();
+    let ended = |report: &crate::report::Report| states(report)[1..].iter().map(|(_, s)| *s).collect::<Vec<_>>();
     let wants = |fetched: &[String], dataset: &str| fetched.iter().any(|d| d == &format!("{dataset}.drv^out"));
 
     let (first, _) = run(declared(1, 1));
     assert_eq!(ended(&first), [State::Succeeded, State::Succeeded], "{first:#?}");
-    let said = |report: &crate::check::Report, member: &str| {
+    let said = |report: &crate::report::Report, member: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{member}.log"))).unwrap()
     };
     assert!(said(&first, "tests.a").contains("strict small-1 shared-1"));
@@ -1641,7 +1642,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         cache: cache_in(cache.path()),
         ..plain_options(state.path())
     };
-    let log = |report: &crate::check::Report, name: &str| {
+    let log = |report: &crate::report::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
     };
     let all = |compile: State, a: State, b: State| {
@@ -2138,8 +2139,8 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
         cache: cache_in(cache.path()),
         ..plain_options(state.path())
     };
-    let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
-    let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
+    let scratch = |report: &crate::report::Report| report.outcomes[0].record.output["scratch"].clone();
+    let kept = |report: &crate::report::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
 
     let first = check(&nix, &options).unwrap();
     assert_eq!(states(&first), [("unit".into(), State::Failed)]);

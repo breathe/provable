@@ -122,10 +122,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!("":
-        admit answer ask asked attempt authorities brought build change channel check claims collect
-        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging
-        landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red refs request root roots run
-        schedule shared shell signing stands status step subject take taken told tree turn verified
+        admit answer ask asked attempt authorities brought build change channel check chosen claims collect
+        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging keying
+        landed machine nix objects offered old_runs order outstanding passes phases prepared print project publish reach recheck red refs report request root roots run
+        schedule shared shell signing stands status step steps subject take taken told tree turn verified
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
         .lines()
@@ -332,7 +332,8 @@ fn a_steps_record_describes_every_output_it_holds() {
     let described = &steps[steps.find("/// What was observed of the step, by name.").unwrap()..];
     let described = &described[..described.find("pub output:").unwrap()];
     let code: String = [
-        include_str!("../check.rs"),
+        include_str!("../phases.rs"),
+        include_str!("../steps.rs"),
         include_str!("../build.rs"),
         include_str!("../step.rs"),
         include_str!("../collect.rs"),

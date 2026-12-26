@@ -32,7 +32,7 @@ pub struct RunOptions {
 pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, String> {
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let Some((declared, item)) = crate::check::named(&specs, &options.check) else {
+    let Some((declared, item)) = crate::keying::named(&specs, &options.check) else {
         let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
         return Err(format!(
             "no check named {:?}; the flake declares {known:?}",
@@ -48,7 +48,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         None
     } else {
         let members =
-            crate::check::members_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
+            crate::keying::members_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
         let found = members.iter().find(|member| Some(member.item.name.as_str()) == item);
         let Some(found) = found else {
             let names: Vec<String> = members
@@ -63,7 +63,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         Some(found.clone())
     };
     let spec = &match &member {
-        Some(member) => crate::check::member_spec(declared, member),
+        Some(member) => crate::keying::member_spec(declared, member),
         None => declared.clone(),
     };
     let command = if options.command.is_empty() {
@@ -91,7 +91,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .map_err(|error| format!("{}: {error}", kept.display()))?;
     let root = crate::roots::check_root(&options.cache.root, &flake, &declared.name);
     let consumed =
-        crate::check::consumed_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
+        crate::keying::consumed_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
     for (variable, outputs) in &consumed {
         if fs::symlink_metadata(&outputs.path).is_err() {
             return Err(format!(
@@ -108,7 +108,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
             member.item.variable, member.item.name, member.item.check, member.from, member.item.check
         ));
     }
-    let mut phases = crate::check::Phases::default();
+    let mut phases = crate::phases::Phases::default();
     crate::prepared::realise(nix, spec, &mut phases)
         .and_then(|()| {
             let preparing = Preparing {
@@ -528,7 +528,7 @@ pub fn update(nix: &dyn Nix, options: &RunOptions, only: &[String]) -> Result<Ve
     use provable_judgement::{Entry, Manifest};
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let generating = |name: &str| crate::check::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());
+    let generating = |name: &str| crate::keying::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());
     let names: Vec<String> = if only.is_empty() {
         specs
             .iter()

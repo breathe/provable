@@ -3,8 +3,9 @@
 use super::collect::say_collection;
 use crate::{Done, NOT_NOW, brief, interrupts, warn_if_stale, zero_if};
 use provable_cli::build::LockOutcome;
-use provable_cli::check::{Options, Report};
+use provable_cli::check::Options;
 use provable_cli::nix::{Nix, NixCli};
+use provable_cli::report::Report;
 use provable_cli::{eprintln, println};
 use provable_observation::observer::Asked as Observer;
 use std::process::ExitCode;

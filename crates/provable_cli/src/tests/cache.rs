@@ -145,7 +145,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
         ..plain_options(state.path())
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
-    let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
+    let held = |report: &crate::report::Report| report.outcomes[0].record.output["roots"].clone();
 
     let first = check(&nix, &options).unwrap();
     assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");

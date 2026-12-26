@@ -104,7 +104,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert_eq!(stored_pass["schema"], "provable.pass.v13");
     assert_eq!(
         stored_pass["key_inputs"]["runner"],
-        crate::check::runner("test-system", false)
+        crate::keying::runner("test-system", false)
     );
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -367,10 +367,10 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
         of,
         ..plain_options(state.path())
     };
-    let said = |report: &crate::check::Report, check: &str| {
+    let said = |report: &crate::report::Report, check: &str| {
         fs::read_to_string(report.run_dir.join("logs").join(format!("{check}.log"))).unwrap()
     };
-    let state_of = |report: &crate::check::Report, check: &str| {
+    let state_of = |report: &crate::report::Report, check: &str| {
         report.outcomes.iter().find(|o| o.name == check).unwrap().record.state
     };
 
@@ -896,7 +896,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         vec![timed("a_slow", &hang, Some(1)), timed("b_strays", &leave, None)],
     );
     let options = plain_options(state.path());
-    let gone = |report: &crate::check::Report, name: &str| {
+    let gone = |report: &crate::report::Report, name: &str| {
         // In a process namespace of its own (Linux), the job's id as the command says it
         // names a process only there: nothing here can be asked about it by that number.
         // What says it is gone is the step's own record, which the caller reads, and the

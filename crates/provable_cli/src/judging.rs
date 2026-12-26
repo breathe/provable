@@ -5,7 +5,7 @@
 //! judgement crate's to say. The gate decides from this, and `provable show due` says from
 //! it what is missing.
 
-use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
+use crate::keying::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{Nix, Spec};
 use crate::order::order;
 use crate::shared::{Place, Runs, Shared};
@@ -135,7 +135,7 @@ impl Judging<'_> {
     ) -> (Requirement, Option<PassedAs>) {
         let mut requirement = unmet(system, &spec.name);
         let shared_in = self.place.map(|place| place.url.as_str());
-        let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item);
+        let key_inputs = crate::keying::key_inputs(spec, system, consumed.clone(), item);
         let key = match key_inputs.key(self.nix.store()) {
             Ok(key) => key,
             Err(error) => {

@@ -1,8 +1,9 @@
 //! Checks given a folder in place of what another check would have made (`crate::inputs`).
 
 use super::*;
-use crate::check::{Report, check_given};
+use crate::check::check_given;
 use crate::inputs::Given;
+use crate::report::Report;
 use crate::status::status;
 use std::collections::BTreeMap;
 

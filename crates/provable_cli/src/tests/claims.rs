@@ -76,7 +76,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
                 .collect();
             let lines = lines.join("\n");
             let inputs = format!("/nix/store/{n}-src");
-            let key_inputs = crate::check::key_inputs(
+            let key_inputs = crate::keying::key_inputs(
                 &spec("tests", "/nix/store/x-run/bin/run", Path::new(&inputs)),
                 "s",
                 Default::default(),
@@ -320,7 +320,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     }
     *nix.specs.borrow_mut() = vec![measuring("after", "6.5")];
     *nix.head.borrow_mut() = Some(commit.clone());
-    let judged = |ran: crate::check::Report| ran.claims.expect("judged again").unwrap().judged[0].clone();
+    let judged = |ran: crate::report::Report| ran.claims.expect("judged again").unwrap().judged[0].clone();
     let first = judged(check(&nix, &options).unwrap());
     assert_eq!(first.bearing, Bearing::Unobserved);
     assert_eq!(

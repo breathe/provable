@@ -263,7 +263,7 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
         started: Some(provable_steps::timestamp(SystemTime::now())),
         ended: None,
     };
-    let mut watch = crate::check::StoreWatch::start(nix);
+    let mut watch = crate::phases::StoreWatch::start(nix);
     let looked = look(nix, cache, asked)?;
     let cause = |code: &str, summary: String| Cause {
         code: code.into(),

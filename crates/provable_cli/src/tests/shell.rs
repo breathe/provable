@@ -121,7 +121,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
     assert_eq!(second.outcomes[0].record.output["reuse_summary"], "ran: shell changed");
 
     // A shellHook, and a program the shell does not have, fail before anything runs.
-    let nothing_ran = |report: &crate::check::Report| {
+    let nothing_ran = |report: &crate::report::Report| {
         fs::read_dir(report.run_dir.join("logs"))
             .map(|logs| {
                 logs.flatten()

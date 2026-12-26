@@ -31,6 +31,11 @@ pub fn run_folder(run: &str) -> PathBuf {
     temporary().join(format!("{RUN_PREFIX}{run}"))
 }
 
+/// The scratch folder of the step `step` of `run`.
+pub fn step_folder(run: &str, step: &str) -> PathBuf {
+    run_folder(run).join(step)
+}
+
 /// A run's folder while the run lasts. A file of the run's own is in it, so it is never
 /// empty: whoever removes a scratch folder tries the run's folder after it (`forget`), and
 /// one removed between two steps, or as a step makes its folder there, is one the step

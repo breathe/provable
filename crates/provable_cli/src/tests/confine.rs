@@ -347,7 +347,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         assert_eq!(record.state, State::Succeeded, "{record:#?}");
     }
     let key = |network: bool| {
-        crate::check::key_inputs(&declared(network), "test-system", Default::default(), None)
+        crate::keying::key_inputs(&declared(network), "test-system", Default::default(), None)
             .key(nix.store())
             .unwrap()
     };

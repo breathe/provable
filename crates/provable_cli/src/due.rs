@@ -4,8 +4,9 @@
 //! records, made again the same from them, and a run that is due leaves records as any
 //! check does (docs/design.md, Every action a step).
 
-use crate::check::{Options, Report, check};
+use crate::check::{Options, check};
 use crate::nix::{Nix, Spec};
+use crate::report::Report;
 use provable_steps::{State, runs};
 use std::path::Path;
 

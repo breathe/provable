@@ -770,7 +770,7 @@ fn phase_names(record: &provable_steps::StepRecord) -> Vec<String> {
         .collect()
 }
 
-fn states(report: &crate::check::Report) -> Vec<(String, State)> {
+fn states(report: &crate::report::Report) -> Vec<(String, State)> {
     report
         .outcomes
         .iter()

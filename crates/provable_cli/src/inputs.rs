@@ -8,9 +8,11 @@
 //! (`given/`), where no reader takes it for a run of the commit. It still finds the passes
 //! made in this checkout, as every state folder finds those of the machine's.
 
-use crate::check::{Made, Origin, known, named, with_followed};
+use crate::chosen::{known, with_followed};
+use crate::keying::named;
 use crate::nix::{Nix, Spec};
 use crate::order::producers;
+use crate::steps::{Made, Origin};
 use provable_judgement::{Consumed, Manifest, record_manifest};
 use provable_records::Store;
 use std::collections::{BTreeMap, BTreeSet};

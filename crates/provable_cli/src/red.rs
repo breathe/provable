@@ -17,9 +17,10 @@
 //! being observed, so that a change to that shape is the way to an answer.
 
 use crate::cache::CacheConfig;
-use crate::check::{Options, Report, check};
+use crate::check::{Options, check};
 use crate::git::{Checkout, given};
 use crate::nix::Nix;
+use crate::report::Report;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

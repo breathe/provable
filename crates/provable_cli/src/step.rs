@@ -4,15 +4,18 @@
 //! is known, so a step that ends early says what it got to.
 
 use crate::cache::{CacheConfig, evict};
-use crate::check::{Given, Member, Phases, Refused, StoreWatch, Within, cause};
-use crate::check::{key_inputs, scratch_folder, system_updated};
+use crate::check::Within;
 use crate::command::{Seen, Watched};
 use crate::confine::Confinement;
+use crate::keying::{Member, Refused, key_inputs, system_updated};
 use crate::nix::{Nix, Spec};
 use crate::passes::Records;
+use crate::phases::{Phases, StoreWatch};
 use crate::prepared::{Kept, Prepared, Preparing, realise};
 use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, expire, hold_outputs, mark_used};
 use crate::said::{self, cut};
+use crate::scratch;
+use crate::steps::Given;
 use provable_effect::service::{self, Borrowed, Holder};
 use provable_judgement::{
     CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotCommitted, NotTried, Outputs, Pass, Remade, Reuse,
@@ -575,7 +578,7 @@ impl Step<'_> {
         let spec = self.spec;
         // Scratch space outside any source tree, so nothing the check runs finds the user's
         // repository by walking up from it. Kept when the check fails, removed when it passes.
-        let scratch = scratch_folder(self.run, &spec.name);
+        let scratch = scratch::step_folder(self.run, &spec.name);
         let preparing = Preparing {
             nix: self.nix,
             spec,
@@ -1505,4 +1508,18 @@ fn log_begun(log_path: &Path, spec: &Spec) -> std::io::Result<File> {
         writeln!(log, "# provable prove {}: {:?}", spec.name, spec.command)?;
     }
     Ok(log)
+}
+
+pub(crate) fn cause(
+    code: &str,
+    summary: impl Into<String>,
+    details: serde_json::Value,
+    see: Vec<String>,
+) -> Option<Cause> {
+    Some(Cause {
+        code: code.into(),
+        summary: summary.into(),
+        details,
+        see,
+    })
 }
