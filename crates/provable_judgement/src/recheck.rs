@@ -4,7 +4,7 @@
 //! Each is a measurement of what reuse predicts, that the check would pass again. What the
 //! runs since a pass come to is `standing`'s to say ([`since`]).
 
-use crate::{Since, since};
+use crate::{Reuse, Since, since};
 use provable_records::{Name, Schema, Store, files};
 use provable_steps::output::Said;
 use provable_steps::{State, StepRecord};
@@ -116,14 +116,13 @@ pub fn rechecks(store: &dyn Store, key: &str) -> Vec<(Name, Recheck)> {
 /// Record what a step that ran a pass again observed, and when its command failed, say so
 /// in its cause. A step that reused or had no pass is left.
 pub fn rechecked(store: &dyn Store, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
-    let reuse = record.output.get("reuse").cloned().unwrap_or_default();
-    if !matches!(
-        reuse["outcome"].as_str(),
-        Some("recheck" | "contradicted" | "system_updated")
-    ) {
-        return Ok(());
-    }
-    let (Some(key), Some(pass_run)) = (record.key.clone(), reuse["run"].as_str().map(str::to_owned)) else {
+    let (pass_run, updated) = match Reuse::of(record) {
+        Some(Reuse::Recheck { run, .. } | Reuse::Contradicted { run, .. }) => (run, None),
+        // The one thing known to differ, when the command fails: the first place to look.
+        Some(Reuse::SystemUpdated { run, was, now, .. }) => (run, Some((was, now))),
+        _ => return Ok(()),
+    };
+    let Some(key) = record.key.clone() else {
         return Ok(());
     };
     let failed = record.state == State::Failed && record.cause.as_ref().is_some_and(|c| c.code == "check_failed");
@@ -153,18 +152,13 @@ pub fn rechecked(store: &dyn Store, run: &str, record: &mut StepRecord, now: &mu
     provable_records::create(store, &name, &observed).map_err(|e| format!("{name}: {e}"))?;
     if failed {
         now.contradicted += 1;
-        // The one thing known to differ, when it does: the first place to look.
-        let updated = match (reuse["outcome"].as_str(), reuse["now"].as_str()) {
-            (Some("system_updated"), Some(version)) => format!(
-                " This was its first run on {version}; {}.",
-                reuse["was"]
-                    .as_str()
-                    .map_or("its pass does not say what it was made on".into(), |was| format!(
-                        "its pass was made on {was}"
-                    ))
-            ),
-            _ => String::new(),
-        };
+        let updated = updated.map_or(String::new(), |(was, version)| {
+            let was = match was {
+                Some(was) => format!("was made on {was}"),
+                None => "does not say what it was made on".to_owned(),
+            };
+            format!(" This was its first run on {version}; its pass {was}.")
+        });
         if let Some(cause) = &mut record.cause {
             cause.summary = format!(
                 "{} passed in run {pass_run} and failed now under the same key, so what it does is not fixed by what \

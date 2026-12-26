@@ -1,10 +1,12 @@
 use crate::manifest::{Entry, Manifest, read_manifest};
 use crate::{KeyInputs, Pass, Source, newest_pass};
 use provable_records::Store;
-use serde::Serialize;
+use provable_steps::StepRecord;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Whether a check's pass was reused, and if not, why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Reuse {
     /// A stored pass under the same key stood in for the check.
@@ -43,29 +45,29 @@ pub enum Reuse {
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `env`,
         /// `outputs`, `consumes`, `item`, `copies`, `generates`, `host`, `network`, `gpu`,
         /// `borrows`, `selected`, `runner`.
-        changed: Vec<&'static str>,
+        changed: Vec<String>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<FileChanges>,
         /// For `env`, each variable that differs, and its two values.
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env: Vec<EnvChange>,
         /// For `consumes`, each consumed outputs that differ, and their files.
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         consumed: Vec<ConsumedChange>,
         /// For `item`, a family member's item as it is now, and its files that differ.
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<Box<ItemChange>>,
         /// The commit the earlier pass was run from, when its flake is a Git repository: with
         /// the step record's own `source`, `git diff <earlier> -- <files>` shows the change.
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         earlier_source: Option<Source>,
     },
 }
 
 /// The files that differ between two input trees, by path relative to each tree.
 /// Directories are not listed; their files are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChanges {
     pub added: Vec<String>,
     pub removed: Vec<String>,
@@ -75,7 +77,7 @@ pub struct FileChanges {
 }
 
 /// A declared variable that differs between the earlier pass and now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvChange {
     pub variable: String,
     /// Its value in the earlier pass; `None` when it was not declared.
@@ -85,7 +87,7 @@ pub struct EnvChange {
 }
 
 /// Consumed outputs that differ between the earlier pass and now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumedChange {
     /// The variable the check reads them by.
     pub variable: String,
@@ -97,12 +99,12 @@ pub struct ConsumedChange {
     /// Their store path now; `None` when the check no longer consumes them.
     pub now: Option<String>,
     /// The files that differ, from the two manifests, when both are consumed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<FileChanges>,
 }
 
 /// A family member's item that differs between the earlier pass and now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemChange {
     /// The variable the member reads its item by.
     pub variable: String,
@@ -110,7 +112,7 @@ pub struct ItemChange {
     pub check: String,
     pub name: String,
     /// The files of the item that differ, from the two manifests, when its content does.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<FileChanges>,
 }
 
@@ -147,6 +149,52 @@ fn short(source: &Source) -> String {
 }
 
 impl Reuse {
+    /// What `record` says of its step's reuse; none when it says nothing, as of a step that
+    /// ended before its key was looked up.
+    pub fn of(record: &StepRecord) -> Option<Reuse> {
+        Reuse::deserialize(record.observed("reuse")).ok()
+    }
+
+    /// Why the step ran, each part by itself: a file that changed, wherever its key holds
+    /// it, and otherwise the part of the key.
+    pub fn reasons(&self) -> BTreeSet<String> {
+        let (changed, files, consumed, item) = match self {
+            Reuse::Miss {
+                changed,
+                files,
+                consumed,
+                item,
+                ..
+            } => (changed, files, consumed, item),
+            Reuse::Hit { .. } => return BTreeSet::from(["hit".to_owned()]),
+            Reuse::Recheck { .. } => return BTreeSet::from(["recheck".to_owned()]),
+            Reuse::Contradicted { .. } => return BTreeSet::from(["contradicted".to_owned()]),
+            Reuse::SystemUpdated { .. } => return BTreeSet::from(["system updated".to_owned()]),
+            Reuse::FirstRun => return BTreeSet::from(["no earlier pass".to_owned()]),
+            Reuse::Always => return BTreeSet::from(["always".to_owned()]),
+            Reuse::OutputsGone { .. } => return BTreeSet::from(["outputs gone".to_owned()]),
+        };
+        let mut found = BTreeSet::new();
+        for part in changed {
+            // The parts of a key that hold files, each with those that changed.
+            let held: Vec<&FileChanges> = match part.as_str() {
+                "inputs" => files.iter().collect(),
+                "item" => item.iter().filter_map(|item| item.files.as_ref()).collect(),
+                "consumes" => consumed.iter().filter_map(|one| one.files.as_ref()).collect(),
+                _ => vec![],
+            };
+            let files: Vec<&String> = held
+                .into_iter()
+                .flat_map(|files| files.added.iter().chain(&files.removed).chain(&files.changed))
+                // An input that is one file has no name of its own.
+                .filter(|file| *file != ".")
+                .collect();
+            let moved = if files.is_empty() { vec![part] } else { files };
+            found.extend(moved.into_iter().map(|what| format!("{what} changed")));
+        }
+        found
+    }
+
     /// One line for a person: what was reused, or what made the check run.
     pub fn summary(&self) -> String {
         match self {
@@ -328,7 +376,7 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     }
     Ok(Reuse::Miss {
         compared_with: crate::pass_name(&earlier.key).to_string(),
-        changed,
+        changed: changed.into_iter().map(str::to_owned).collect(),
         files,
         env,
         consumed,

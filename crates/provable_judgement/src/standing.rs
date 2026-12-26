@@ -122,7 +122,9 @@ pub fn judge_missing(unmet: Requirement, missing: &Missing) -> Requirement {
     // machine has is one of its own system, and what differs from it says nothing of why
     // none is shared.
     let explained = match &missing.explained {
-        Ok(Reuse::Miss { changed, .. }) if elsewhere && changed.contains(&"system") => Ok(Reuse::FirstRun),
+        Ok(Reuse::Miss { changed, .. }) if elsewhere && changed.iter().any(|part| part == "system") => {
+            Ok(Reuse::FirstRun)
+        }
         other => other.clone(),
     };
     requirement.why = Some(match explained {

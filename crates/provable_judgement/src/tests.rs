@@ -201,7 +201,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         reuse,
         Reuse::Miss {
             compared_with: pass_name(&newer.key).to_string(),
-            changed: vec!["inputs"],
+            changed: vec!["inputs".to_owned()],
             files: Some(FileChanges {
                 added: vec!["dir/d.rs".into()],
                 removed: vec!["dir/c.rs".into()],

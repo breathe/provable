@@ -1858,7 +1858,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     // The prediction, from what is kept and why the key moved.
     let moved = |compared_with: &str, changed: &[&str], added: &[&str]| Reuse::Miss {
         compared_with: compared_with.into(),
-        changed: vec!["inputs"],
+        changed: vec!["inputs".to_owned()],
         files: Some(FileChanges {
             added: added.iter().map(|f| (*f).to_owned()).collect(),
             removed: vec![],
