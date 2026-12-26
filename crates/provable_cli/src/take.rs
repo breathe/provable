@@ -25,7 +25,7 @@
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
-use crate::channel::FILE;
+use crate::channel::{FILE, names_at};
 use crate::git::{Checkout, git, is_after};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer, differed_said};
@@ -35,7 +35,6 @@ use provable_steps::attempt::{Began, Effect, Ended, Open};
 use provable_steps::claims::Span;
 use provable_steps::short;
 use provable_steps::take::{Came, Found, Made, TakeRecord, Taking, Unmade, admission_of, attempts, takes};
-use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -101,21 +100,6 @@ fn locked(lock: &str, input: &str) -> Result<(String, String), String> {
     }
 }
 
-/// What a take reads of a channel's record, and all it reads: not this provable's form of the
-/// record, since a take is how a project gets a newer provable, whose channel may be in a
-/// newer form.
-#[derive(Deserialize)]
-struct Named {
-    #[serde(default)]
-    project: Option<String>,
-    /// The commit that was admitted.
-    commit: String,
-}
-
-fn named(record: &str, channel_commit: &str) -> Result<Named, String> {
-    serde_json::from_str(record).map_err(|e| format!("{FILE} of {channel_commit}: {e}"))
-}
-
 /// The source commit `commit` stands for: itself, or, for a commit of a channel, the commit
 /// its record says was admitted. Fetched from `url` into `holding` when it is not there.
 fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, String> {
@@ -124,7 +108,7 @@ fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, Stri
     }
     match git(holding, &["show", &format!("{commit}:{FILE}")]) {
         Err(_) => Ok(commit.to_owned()),
-        Ok(record) => Ok(named(&record, commit)?.commit),
+        Ok(_) => Ok(names_at(holding, commit)?.commit),
     }
 }
 
@@ -251,10 +235,7 @@ fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, S
     if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
         return refused(why, "--signed-by");
     }
-    let named = named(
-        &git(&holding, &["show", &format!("{channel_commit}:{FILE}")])?,
-        &channel_commit,
-    )?;
+    let named = names_at(&holding, &channel_commit)?;
     if let Some(why) = crate::project::refused(&options.project, named.project.as_deref()) {
         return refused(why, "--project");
     }

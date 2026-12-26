@@ -16,7 +16,7 @@
 //! What was accepted is kept in a small repository in the deployment's folder
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
-use crate::channel::{Channel, FILE};
+use crate::channel::{Channel, FILE, names_at};
 use crate::git::{git, is_after, tip};
 use crate::refs::record_at;
 use std::path::Path;
@@ -64,7 +64,7 @@ pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
     if commit.len() < 7 || !holding.is_dir() {
         return Ok(false);
     }
-    let names = |at: &str| record_at::<Channel>(&holding, at, FILE).map(|channel| channel.commit);
+    let names = |at: &str| names_at(&holding, at).map(|names| names.commit);
     // A move is accepted a moment before what it offers is wanted: until then what is wanted
     // is an earlier commit, of which this channel's end says nothing.
     if tip(&holding, ACCEPTED).is_none() || names(ACCEPTED)? != wanted {

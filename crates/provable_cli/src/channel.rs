@@ -429,6 +429,23 @@ pub fn current(flake: &Path, target: &str) -> Result<Option<(String, Channel)>, 
     Ok(Some((at, channel)))
 }
 
+/// The project and the commit a channel's record names, which every form of the record has
+/// said by these two names. A channel's history holds the forms its moves were written in,
+/// and a take may meet a newer one than this provable writes.
+#[derive(Deserialize)]
+pub struct Names {
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The commit that was admitted.
+    pub commit: String,
+}
+
+/// What the channel's commit `at` names.
+pub fn names_at(repository: &Path, at: &str) -> Result<Names, String> {
+    let record = file_at(repository, at, FILE)?;
+    serde_json::from_slice(&record).map_err(|e| format!("{FILE} of {at}: {e}"))
+}
+
 /// What a target's channel says of one commit, read from the repository holding `flake`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
@@ -492,9 +509,13 @@ fn named_in(
     // A move's message names its commit; its record is what is believed.
     let said = format!("{target} at {commit}");
     let moves = git(flake, &["log", "--format=%H", "--fixed-strings", "--grep", &said, tip])?;
-    let moved = moves
-        .lines()
-        .find(|at| record_at::<Channel>(flake, at, FILE).is_ok_and(|channel| channel.commit == commit));
+    let mut moved = None;
+    for at in moves.lines() {
+        if names_at(flake, at)?.commit == commit {
+            moved = Some(at);
+            break;
+        }
+    }
     let Some(at) = moved else {
         return Ok(Named {
             names: now,

@@ -2395,3 +2395,54 @@ fn a_remote_that_wants_a_name_is_refused_and_nobody_is_asked() {
     let said = crate::git::given(folder.path(), &nobody, &["ls-remote", &remote]).unwrap_err();
     assert!(said.contains("terminal prompts disabled"), "{said}");
 }
+
+/// A channel's history is read in whatever form each of its moves was written: a move made
+/// before the record changed named its commit all the same. One whose record names no commit
+/// is an error, and not an answer that nothing named the commit asked for.
+#[test]
+fn a_move_of_a_channel_names_its_commit_in_whatever_form_it_was_written() {
+    use crate::channel::{FILE, named, reference};
+    let repo = tempfile::tempdir().unwrap();
+    let folder = repo.path();
+    run_in(folder, "git", &["init", "-q", "-b", "main"]);
+    let commit = |n: usize| n.to_string().repeat(40);
+    let moved = |to: &str, record: serde_json::Value| {
+        fs::write(folder.join(FILE), record.to_string()).unwrap();
+        git_in(folder, &["add", FILE]);
+        git_in(folder, &["commit", "-q", "-m", &format!("main at {to}")]);
+        git_in(folder, &["update-ref", &reference("main"), "HEAD"]);
+        git_in(folder, &["rev-parse", "HEAD"])
+    };
+    // Each form's own way to say what is offered, which this provable does not read.
+    let moves: Vec<String> = (1..=4)
+        .map(|n| {
+            let schema = format!("provable.channel.v{n}");
+            let systems = serde_json::json!({ "s": [n] });
+            moved(
+                &commit(n),
+                serde_json::json!({ "schema": schema, "target": "main", "commit": commit(n), "systems": systems }),
+            )
+        })
+        .collect();
+    let now = serde_json::json!({
+        "schema": "provable.channel.v6", "project": "app", "target": "main", "commit": commit(5), "systems": {},
+    });
+    let tip = moved(&commit(5), now);
+    for (n, at) in moves.iter().chain([&tip]).enumerate() {
+        let found = named(folder, "main", &commit(n + 1), &[]).unwrap().unwrap();
+        assert_eq!((&found.names, &found.at), (&commit(n + 1), at));
+    }
+    // A commit it never named: what it names now.
+    assert_eq!(
+        named(folder, "main", &commit(7), &[]).unwrap().unwrap().names,
+        commit(5)
+    );
+    moved(&commit(8), serde_json::json!({ "schema": "provable.channel.v6" }));
+    moved(
+        &commit(5),
+        serde_json::json!({
+            "schema": "provable.channel.v6", "project": "app", "target": "main", "commit": commit(5), "systems": {},
+        }),
+    );
+    assert!(named(folder, "main", &commit(8), &[]).unwrap_err().contains(FILE));
+}

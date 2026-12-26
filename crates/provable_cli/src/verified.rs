@@ -111,8 +111,8 @@ pub fn publish(repository: &Path, proved: &Proved, to: &Publication) -> Result<V
         .map_err(|error| format!("{channel} cannot be read in {}: {error}", repository.display()))?;
     let mut offered = None;
     for at in moves.lines() {
-        let named = record_at::<Channel>(repository, at, channel::FILE)?;
-        if named.commit == commit {
+        if channel::names_at(repository, at)?.commit == commit {
+            let named = record_at::<Channel>(repository, at, channel::FILE)?;
             let offers = named.systems.values().flat_map(|system| system.offers.values());
             if offers.into_iter().any(|offer| offer.path() == path) {
                 offered = Some((at.to_owned(), named.project.clone()));
@@ -128,7 +128,7 @@ pub fn publish(repository: &Path, proved: &Proved, to: &Publication) -> Result<V
 
     let before = tip(repository, &reference);
     if let Some(at) = &before {
-        let named = record_at::<Channel>(repository, at, channel::FILE)?;
+        let named = channel::names_at(repository, at)?;
         let proven = record_at::<Verified>(repository, at, FILE);
         let same = named.commit == commit && proven.is_ok_and(|proven| proven.path == path);
         if same && signed_by(repository, at, std::slice::from_ref(&public))? {
