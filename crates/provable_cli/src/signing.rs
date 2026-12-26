@@ -391,3 +391,51 @@ pub fn signer_of(repository: &Path, commit: &str) -> Option<String> {
     let kind = String::from_utf8(string(&key)?).ok()?;
     Some(format!("{kind} {}", base64(&key)))
 }
+
+/// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,
+/// unsealed until this value goes), and the co-signer the target names.
+pub(crate) struct Signers {
+    /// The channel's authority; a sealed key stays unsealed for as long as this is.
+    held: Option<Held>,
+    cosign: Option<Key>,
+}
+
+impl Signers {
+    pub(crate) fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
+        Publication {
+            project: target.project.as_deref(),
+            remote: target.channel_remote.as_deref(),
+            key: self.held.as_ref().and_then(|held| held.key.as_deref()),
+            hardware: self.held.as_ref().and_then(|held| held.hardware.as_ref()),
+            keys: &target.channel_keys,
+            cosign: self.cosign.as_ref(),
+            onto: None,
+            turn: None,
+        }
+    }
+}
+
+pub(crate) fn signers(routes: &provable_trust::Routes, target: &crate::nix::Target) -> Result<Signers, String> {
+    let held = match &target.channel_authority {
+        Some(authority) => Some(Held::of(routes, authority, "the channel's authority")?),
+        None => None,
+    };
+    // The co-signer the target names, as this machine has it: a key its hardware holds.
+    let cosigner = target.channel_cosigner.as_ref().map(|name| routes.key(name));
+    let cosign = cosigner
+        .transpose()
+        .map_err(|refusal| format!("the channel's co-signer: {refusal}"))?;
+    Ok(Signers { held, cosign })
+}
+
+/// The key this machine signs shared passes with: the authority the target names, as a key
+/// its hardware holds.
+pub(crate) fn pass_signer(routes: &provable_trust::Routes, authority: &str) -> Result<Key, String> {
+    routes.key(authority).map_err(|refusal| match refusal {
+        // Another machine may be the one meant to share: this one is then as it should be.
+        provable_trust::Refusal::NoRoute { .. } => {
+            format!("the authority that signs shared passes: {refusal}, unless only another machine is to share them")
+        }
+        _ => format!("the authority that signs shared passes: {refusal}"),
+    })
+}

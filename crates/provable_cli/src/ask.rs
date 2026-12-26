@@ -6,9 +6,11 @@
 //! worth asking and the others are not. The answer is each check's pass under its key, which
 //! serves every later commit whose key is the same.
 
-use crate::gate::{GateOptions, place_of, signers, target_at};
+use crate::gate::{GateOptions, target_at};
 use crate::nix::{Nix, Target};
 use crate::request;
+use crate::shared::place_of;
+use crate::signing::signers;
 use std::collections::BTreeMap;
 
 /// What was asked for.
@@ -64,7 +66,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
     let of = elsewhere(&target, &nix.system()?, checks)?;
     let mut after = vec![];
     if let Some(standing) = request::standing(&options.flake, &options.target, &commit, checks)
-        && let Ok((place, _)) = place_of(nix, options, &at, &target)
+        && let Ok((place, _)) = place_of(nix, &options.cache, &at, &target)
     {
         let about = if checks.is_empty() { &commit } else { &standing };
         for system in of.keys() {
@@ -77,7 +79,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
             );
         }
     }
-    let signers = signers(options, &target)?;
+    let signers = signers(&options.cache.routes, &target)?;
     let to = signers.publication(&target);
     let at = request::ask(&options.flake, &options.target, &commit, checks, &after, &to)?;
     Ok(Asked { commit, at, of })

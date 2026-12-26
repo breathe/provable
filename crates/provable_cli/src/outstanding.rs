@@ -2,15 +2,17 @@
 //! are asked for and what holds each, and which nobody has asked for (docs/design.md,
 //! Evidence gathered later).
 //!
-//! It judges as the gate does ([`crate::gate::Judging`]) and runs nothing: what is due is
+//! It judges as the gate does ([`crate::judging::Judging`]) and runs nothing: what is due is
 //! what a gate would now find unmet. For each of those it says how long it has been put off,
 //! as the number of commits since the check was last met: by an admission the channel names
 //! or this machine recorded, or by a machine's answer to a request.
 
-use crate::gate::{GateOptions, Judging, names, place_of, target_at};
+use crate::gate::{GateOptions, target_at};
 use crate::git;
+use crate::judging::{Judging, names};
 use crate::nix::{Nix, Target};
 use crate::request::{self, Standing};
+use crate::shared::place_of;
 use crate::shared::{Place, Shared};
 use provable_records::files;
 use std::collections::BTreeSet;
@@ -75,7 +77,7 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
     let mut unread = vec![];
     let place = match target.pass_keys.is_empty() {
         true => None,
-        false => match place_of(nix, options, &at, &target) {
+        false => match place_of(nix, &options.cache, &at, &target) {
             Ok((place, _)) => Some(place),
             Err(why) => {
                 unread.push(format!("what other machines share: {why}"));

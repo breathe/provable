@@ -123,7 +123,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!("":
         admit answer ask asked attempt authorities brought build change channel check claims collect
-        converge crates deploy due evidence gate git given help hint hold holds hook inline_tests inputs
+        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging
         landed machine nix objects offered old_runs order outstanding passes prepared print project publish reach recheck red refs request root roots run
         schedule shared shell signing status step subject take taken tree turn verified
     );

@@ -18,6 +18,7 @@
 //! a gate learns of a check from another machine's pass it learns through the same code as
 //! from its own.
 
+use crate::nix::{CacheOverride, Nix};
 use crate::objects::Objects;
 use crate::project::{self, OfProject};
 use provable_judgement::{Pass, Recheck, Since, rechecks, since};
@@ -954,4 +955,30 @@ pub fn answer(
         signature: String::new(),
     };
     tell(place, writes, signer, before.len() + 1, answer)
+}
+
+/// Where passes are shared and what writes there, or why that place could not be reached.
+pub(crate) type Reached = Result<(Place, Result<Option<provable_trust::Acquired>, String>), String>;
+
+/// Where `target`'s passes are shared, as this machine has it, and how it writes there.
+pub(crate) fn place_of(nix: &dyn Nix, cache: &CacheOverride, at: &str, target: &crate::nix::Target) -> Reached {
+    let builds = nix.builds(at, &nix.system()?).ok();
+    place_in(cache, builds.and_then(|builds| builds.binary_cache), target)
+}
+
+/// The same, where the binary cache the flake declares is known.
+pub(crate) fn place_in(
+    cache: &CacheOverride,
+    declared: Option<crate::nix::DeclaredCache>,
+    target: &crate::nix::Target,
+) -> Reached {
+    let applied = cache.apply(declared)?;
+    let place = Place {
+        objects: crate::objects::Objects::of(&applied.cache.url)?,
+        url: applied.cache.url.clone(),
+        reads: applied.cache.reads.clone(),
+        keys: target.pass_keys.clone(),
+        project: target.project.clone(),
+    };
+    Ok((place, applied.cache.writes))
 }

@@ -20,15 +20,19 @@
 //! that still stand), what the judgement it shared passes by said (`<name>.judged`), and why
 //! it last refused one (`<name>.refused`).
 
+use crate::gate::{GateOptions, target_at};
 use crate::git::Checkout;
-use crate::nix::asked;
+use crate::nix::{Nix, asked};
 use crate::schedule::Wait;
+use crate::shared::{Place, place_of};
+use crate::signing::pass_signer;
 use crate::turn;
 use provable_records::files;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 /// A repository this machine proves for.
 #[derive(Debug, Clone)]
@@ -396,4 +400,69 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
     let _ = fs::remove_file(proves.file("refused"));
     proves.list("answered", &request.at, standing)?;
     Ok(Came::Proved(commit))
+}
+
+/// Say that this machine has taken the request for its system's part of a commit of the
+/// target, and is working on it: a signed note where its passes are shared, which the gate
+/// that asked reads while it waits. It judges nothing and runs nothing. Whether the note was
+/// written: not when one is there already, and not for a target that names no one to sign
+/// shared passes, which has no gate elsewhere reading them.
+pub fn taking(nix: &dyn Nix, options: &GateOptions, request: Option<&str>) -> Result<bool, String> {
+    says(nix, options, request, crate::shared::working)
+}
+
+/// Say, where [`taking`] does, that this machine has the request and waits for its turn,
+/// and what it waits on.
+pub fn waiting(nix: &dyn Nix, options: &GateOptions, request: Option<&str>, on: &str) -> Result<bool, String> {
+    says(nix, options, request, |place, writes, signer, part, at| {
+        crate::shared::waiting(place, writes, signer, part, at, on.to_owned())
+    })
+}
+
+/// What a machine's word of its part of a commit is of, in the place of the commit: the
+/// commit itself, or a request that named checks, so that what is said of those is not taken
+/// for all the target requires. And the checks it named.
+pub(crate) fn about(
+    options: &GateOptions,
+    commit: &str,
+    request: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let named = match request {
+        Some(at) => crate::request::named_checks(&options.flake, at)?,
+        None => vec![],
+    };
+    Ok(match (request, named.is_empty()) {
+        (Some(at), false) => (at.to_owned(), named),
+        _ => (commit.to_owned(), named),
+    })
+}
+
+/// Have `say` keep a signed note about this machine's part of the commit.
+fn says(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    request: Option<&str>,
+    say: impl FnOnce(
+        &Place,
+        Option<&provable_trust::Acquired>,
+        &provable_trust::hardware::Key,
+        (&str, &str, &str),
+        String,
+    ) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let (commit, at, target) = target_at(nix, options)?;
+    let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
+        return Ok(false);
+    };
+    let system = nix.system()?;
+    let (place, writes) = place_of(nix, &options.cache, &at, &target)?;
+    let writes = writes?;
+    let signer = pass_signer(&options.cache.routes, authority)?;
+    say(
+        &place,
+        writes.as_ref(),
+        &signer,
+        (&options.target, &about(options, &commit, request)?.0, &system),
+        provable_steps::timestamp(SystemTime::now()),
+    )
 }

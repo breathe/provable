@@ -330,11 +330,11 @@ pub fn gate_turn(turn: &GateTurn) -> Done {
 pub fn say_taking(options: &GateOptions, waits: Option<String>, request: Option<&str>) -> Done {
     let (told, what) = match &waits {
         None => (
-            provable_cli::gate::taking(&NixCli, options, request),
+            provable_cli::answer::taking(&NixCli, options, request),
             "took the request",
         ),
         Some(on) => (
-            provable_cli::gate::waiting(&NixCli, options, request, on),
+            provable_cli::answer::waiting(&NixCli, options, request, on),
             "has the request and waits for its turn",
         ),
     };

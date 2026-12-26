@@ -4,9 +4,10 @@
 //! ([`ToPublish`]), which there is of an admitted commit and of no other.
 
 use crate::channel::{Channel, Published, Source, source_reference, source_url};
-use crate::gate::{Caller, GateOptions, GateReport, signers};
+use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::{Builds, Nix, Target};
 use crate::refs::Publication;
+use crate::signing::signers;
 use provable_judgement::{MayLand, judge_landing};
 use provable_records::{DirectoryStore, Name};
 
@@ -108,7 +109,7 @@ fn moved(
     may: MayLand,
 ) -> Result<Published, String> {
     let message = format!("{} at {}\n\nAdmitted by {record}.", options.target, may.commit());
-    let signers = signers(options, &to.target)?;
+    let signers = signers(&options.cache.routes, &to.target)?;
     let publication = Publication {
         onto: caller.onto.or(to.target.land.as_ref()),
         turn: caller.turn,

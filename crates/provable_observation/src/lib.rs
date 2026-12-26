@@ -4,6 +4,7 @@
 //! - `costs`: where checks' time and resources go, read from recorded runs.
 //! - `earlier`: an earlier run of the same tree, read from a state folder's runs.
 //! - `events`: test events read from a step's recorded event log.
+//! - `failed`: how a check's newest run ended, when it failed, read from a state folder.
 //! - `keys`: how well checks' keys hold, read from rechecks and observed reads.
 //! - `marks`: marked data planted where checks should not read, and scans of what a step
 //!   left behind.
@@ -18,6 +19,7 @@ pub mod audit;
 pub mod costs;
 pub mod earlier;
 pub mod events;
+pub mod failed;
 pub mod keys;
 pub mod marks;
 pub mod measured;
