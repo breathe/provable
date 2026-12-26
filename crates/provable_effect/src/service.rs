@@ -1215,6 +1215,12 @@ impl Borrowed {
         self.service.is_some()
     }
 
+    /// The record of its being stopped for the check, by its name: how that ended is there,
+    /// whoever started the service again and whenever.
+    pub fn stop(&self) -> Option<&str> {
+        self.stopped.as_ref().map(|(open, _)| open.began.name.as_str())
+    }
+
     /// What the check's command is given, so that nobody has the service while any of the
     /// command runs: its turn, and the keeper's input.
     pub fn lent(&self) -> std::io::Result<Vec<OwnedFd>> {

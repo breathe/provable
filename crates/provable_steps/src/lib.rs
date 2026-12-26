@@ -188,9 +188,10 @@ pub struct StepRecord {
     ///   (`unheld`).
     /// - `exclusive`: each machine-wide lock it held: `name`, and when it waited for one,
     ///   `waited_seconds` and the `holder` it waited for.
-    /// - `borrows`: each service it `held` (`service`, `mode`, and `here`: whether this
-    ///   machine declares it), and what is wrong with any that was not given back as it was
-    ///   (`not_returned`), which fails the step.
+    /// - `borrows`: each service it `held` (`service`, `mode`, `here`: whether this machine
+    ///   declares it, and `stop`: for one that was stopped, the name of the attempt that
+    ///   records that and how it ended), and what is wrong with any that was not given back
+    ///   as it was (`not_returned`), which fails the step.
     ///
     /// What its command did:
     /// - `phases`: each part of the step in order, with its `seconds` ([`output::Phase`]).

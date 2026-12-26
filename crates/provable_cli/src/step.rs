@@ -121,6 +121,25 @@ struct Before {
 /// The services a step holds, and what its record says of each.
 type Services = (Vec<Borrowed>, Vec<Value>);
 
+/// Give back what a step borrowed, in the reverse of the order taken, and say in its record
+/// what that was. Returned: what is wrong with each that is not as it was.
+///
+/// Where the step's command is not `gone`, it may still use what it was given: that is left
+/// to it, and is free once it has ended.
+fn give_back((borrowed, held): Services, gone: bool, record: &mut StepRecord, phases: &mut Phases) -> Vec<String> {
+    if held.is_empty() {
+        return vec![];
+    }
+    let given_back = |service: Borrowed| match gone {
+        true => service.give_back().err(),
+        false => Some(service.leave()),
+    };
+    let not_returned: Vec<String> =
+        phases.time("return", || borrowed.into_iter().rev().filter_map(given_back).collect());
+    record.observe("borrows", json!({ "held": held, "not_returned": not_returned }));
+    not_returned
+}
+
 /// What a step that runs is known by.
 struct Keyed {
     key: Key,
@@ -541,7 +560,7 @@ impl Step<'_> {
         let mut prepared = self.prepared(consumed, member, record, phases)?;
         self.hold_machine(&mut prepared, record, phases)?;
         self.hold_locks(&mut prepared, record, phases)?;
-        let borrowed = self.borrow(phases)?;
+        let borrowed = self.borrow(record, phases)?;
         Ok((prepared, borrowed))
     }
 
@@ -729,7 +748,7 @@ impl Step<'_> {
     /// them: each is taken in its turn, asked its health, and stopped when the check wants
     /// it stopped. What is wrong with one before the command is the machine's, not the
     /// commit's: the check does not start, and says so.
-    fn borrow(&self, phases: &mut Phases) -> Result<Services, Ended> {
+    fn borrow(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<Services, Ended> {
         let spec = self.spec;
         // Each is read before any is taken: a service is not stopped for a check that is
         // then refused.
@@ -756,16 +775,25 @@ impl Step<'_> {
             let mut waiting = |holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
             match phases.time("borrow", || service::borrow(name, how, &self.purpose(), &mut waiting)) {
                 Ok(service) => {
-                    held.push(json!({ "service": name, "mode": mode, "here": service.here() }));
+                    let mut said = json!({ "service": name, "mode": mode, "here": service.here() });
+                    if let Some(stop) = service.stop() {
+                        said["stop"] = stop.into();
+                    }
+                    held.push(said);
                     borrowed.push(service);
                 }
                 Err(why) => {
-                    // What was taken before it is given back.
-                    for earlier in borrowed.drain(..).rev() {
-                        let _ = earlier.give_back();
+                    // What was taken before it is given back, and one that is not as it was
+                    // is as much the reader's to know as why the check did not start.
+                    let not_returned = give_back((borrowed, held), true, record, phases);
+                    let mut summary = format!("{} did not start: {why}", spec.name);
+                    for why in &not_returned {
+                        summary.push_str(&format!("; and {why}"));
                     }
-                    let summary = format!("{} did not start: {why}", spec.name);
-                    let details = json!({ "service": name });
+                    let details = match not_returned.is_empty() {
+                        true => json!({ "service": name }),
+                        false => json!({ "service": name, "not_returned": not_returned }),
+                    };
                     return Err(Ended::not_started("service_not_ready", summary, details));
                 }
             }
@@ -851,19 +879,7 @@ impl Step<'_> {
         // Given back whatever became of the command, in the reverse of the order taken: started
         // again when it was stopped, and asked its health. A service that is not as it was is
         // said in the step, which the run then fails by (see `check::returned`).
-        // Only a command that has ended: what could not be stopped may still use what it was
-        // given, so that is left to it, and is free once it has ended.
-        if !held.is_empty() {
-            let not_returned: Vec<String> = phases.time("return", || {
-                let given_back = |service: Borrowed| match gone {
-                    true => service.give_back().err(),
-                    false => Some(service.leave()),
-                };
-                borrowed.into_iter().rev().filter_map(given_back).collect()
-            });
-            let borrows = json!({ "held": held, "not_returned": not_returned });
-            record.observe("borrows", borrows);
-        }
+        give_back((borrowed, held), gone, record, phases);
         if !gone {
             prepared.leave();
         }

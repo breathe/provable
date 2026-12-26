@@ -21886,9 +21886,12 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     let record = ran(borrowing(&passes, &name, "stopped"));
     assert_eq!(record.state, State::Succeeded, "{record:#?}");
     assert_eq!(said(), ["health", "stop", "start", "health"]);
+    let acts_on = provable_effect::service::acts(&name).unwrap();
+    let stops = acts_on.all().unwrap();
+    assert!(stops.last().unwrap().ended.is_some());
     assert_eq!(
         record.output["borrows"],
-        serde_json::json!({ "held": [{ "service": name, "mode": "stopped", "here": true }], "not_returned": [] })
+        serde_json::json!({ "held": [{ "service": name, "mode": "stopped", "here": true, "stop": stops.last().unwrap().began.name }], "not_returned": [] })
     );
 
     // Another holds the service's turn (a deployment, say): the check waits for it, and its
@@ -22013,6 +22016,50 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     assert_eq!(record.state, State::Succeeded, "{record:#?}");
     assert_eq!(said(), ["health", "health"]);
     declare(&start);
+
+    // Of two, the second is not ready and the first, stopped by then, cannot be started: the
+    // check did not start, and what is wrong with the first is said as well. The stop it
+    // names says who saw to the service since: its keeper, which found it well.
+    let stuck = acts(work.path(), "stuck", &["fail 1 no such job"]);
+    declare(&stuck);
+    let second = format!("{name}-second");
+    let ill = acts(work.path(), "ill", &["fail 1 it is ill"]);
+    let second_declared = folder.join(format!("{second}.json"));
+    fs::write(
+        &second_declared,
+        serde_json::json!({
+            "schema": "provable.service.v1", "name": second, "label": second,
+            "stop": [stop], "start": [start], "health": [ill],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut both = borrowing(&passes, &name, "stopped");
+    both.borrows.insert(second.clone(), "running".into());
+    let record = ran(both);
+    fs::remove_file(second_declared).unwrap();
+    assert_eq!(record.state, State::NotStarted, "{record:#?}");
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(
+        (cause.code.as_str(), &cause.details["service"]),
+        ("service_not_ready", &second.clone().into())
+    );
+    let borrows = &record.output["borrows"];
+    let why = borrows["not_returned"][0].as_str().unwrap();
+    assert!(
+        why.contains(&name) && why.contains("could not be started again"),
+        "{why}"
+    );
+    assert!(
+        cause.summary.contains(&second) && cause.summary.contains(why),
+        "{}",
+        cause.summary
+    );
+    let stop = borrows["held"][0]["stop"].as_str().unwrap();
+    let ended = acts_on.read(stop).unwrap().unwrap().ended.expect("it was seen to");
+    assert!(ended.settled_by.is_some(), "{ended:?}");
+    declare(&start);
+    said();
 
     // The copies of a service are the processes of its program started with no arguments,
     // as opening an application starts it: the same program run with arguments is a command
