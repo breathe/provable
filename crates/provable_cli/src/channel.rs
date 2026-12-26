@@ -1018,6 +1018,31 @@ pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>,
     Ok(Some((at, paths.into_iter().collect())))
 }
 
+/// The ref, in a repository that holds another's channel, of the commit being read.
+const READING: &str = "refs/provable/reading";
+
+/// What the channel of `target` published at `url` is now: its commit, brought with its history
+/// into `holding`, a repository made when it is not there. None when no such channel is
+/// published. A look that finds the channel where it was fetches nothing. Whose the commit is
+/// says [`not_signed`].
+pub fn bring(holding: &Path, url: &str, target: &str) -> Result<Option<String>, String> {
+    let reference = reference(target);
+    if !holding.is_dir() {
+        fs::create_dir_all(holding).map_err(|e| format!("{}: {e}", holding.display()))?;
+        git(holding, &["init", "--quiet", "--bare"])?;
+    }
+    let Some(at) = tip_at(holding, url, &reference)? else {
+        return Ok(None);
+    };
+    if !has(holding, &at) {
+        git(holding, &["fetch", "--quiet", url, &format!("+{reference}:{READING}")])?;
+        if tip(holding, READING).as_ref() != Some(&at) {
+            return Err(format!("{reference} of {url} moved while it was being read"));
+        }
+    }
+    Ok(Some(at))
+}
+
 /// Bring the channels published in the repository at `address` into `repository`, beside its
 /// own and never over them, and name each ref brought with the target it is of.
 pub fn channels_of(repository: &Path, address: &str) -> Result<Vec<(String, String)>, String> {

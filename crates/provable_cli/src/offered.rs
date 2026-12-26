@@ -17,7 +17,7 @@
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
 use crate::channel::{Channel, FILE};
-use crate::git::{git, has, is_after, tip};
+use crate::git::{git, is_after, tip};
 use crate::refs::record_at;
 use std::path::Path;
 
@@ -54,8 +54,6 @@ pub struct Offered {
 
 /// The ref, in the deployment's own repository, of the channel commit last accepted.
 const ACCEPTED: &str = "refs/provable/accepted";
-/// And of the one being read.
-const READING: &str = "refs/provable/reading";
 
 /// Whether `wanted`, which the channel accepted into `dir` names, is `commit` or was admitted
 /// after it, as the channel's own commits say: they are the admitted commits in order. A
@@ -100,22 +98,10 @@ pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
 pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     let reference = crate::channel::reference(&from.target);
     let url = &from.url;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let holding = dir.join("channel.git");
-    if !holding.is_dir() {
-        git(dir, &["init", "--quiet", "--bare", "channel.git"])?;
-    }
-    let named = git(&holding, &["ls-remote", url, &reference])?;
-    let Some(at) = named.split_whitespace().next().map(str::to_owned) else {
+    let Some(at) = crate::channel::bring(&holding, url, &from.target)? else {
         return Ok(None);
     };
-    // A look that finds the channel where it was fetches nothing.
-    if !has(&holding, &at) {
-        git(&holding, &["fetch", "--quiet", url, &format!("+{reference}:{READING}")])?;
-        if git(&holding, &["rev-parse", READING])? != at {
-            return Err(format!("{reference} of {url} moved while it was being read"));
-        }
-    }
     let names = format!("{reference} of {url} names {at}");
     if let Some(why) = crate::channel::not_signed(&holding, &from.target, &at, &from.signed_by)? {
         return Err(format!("{names}, which {why} (signedBy); not deploying it"));

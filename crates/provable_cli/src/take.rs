@@ -714,21 +714,10 @@ fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, S
     let (url, from) = locked(&lock, &options.input)?;
 
     let reference = crate::channel::reference(&options.channel);
-    let named = git(flake, &["ls-remote", &url, &reference])?;
-    let Some(channel_commit) = named.split_whitespace().next().map(str::to_owned) else {
+    let holding = folder.join(format!("{}.git", options.input));
+    let Some(channel_commit) = crate::channel::bring(&holding, &url, &options.channel)? else {
         return Ok(Err(Took::NoChannel { url, reference }));
     };
-    let holding = folder.join(format!("{}.git", options.input));
-    if !holding.is_dir() {
-        git(folder, &["init", "--quiet", "--bare", &holding.display().to_string()])?;
-    }
-    git(
-        &holding,
-        &["fetch", "--quiet", &url, &format!("+{reference}:{reference}")],
-    )?;
-    if git(&holding, &["rev-parse", &reference])? != channel_commit {
-        return Err(format!("{reference} of {url} moved while it was being read"));
-    }
     let refused = |why: String, option: &str| {
         Err(format!(
             "{reference} of {url} names {channel_commit}, which {why} ({option}); not taking it"
@@ -740,6 +729,8 @@ fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, S
     if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
         return refused(why, "--signed-by");
     }
+    // Read for these two names, and not as this provable's form of the record: a take is how a
+    // project gets a newer provable, whose channel may be in a newer form.
     let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;
     let record: serde_json::Value =
         serde_json::from_str(&record).map_err(|e| format!("channel.json of {channel_commit}: {e}"))?;
