@@ -29,8 +29,13 @@ def attached():
     return [link for link in links if link.get("type") in ("tracing", "raw_tracepoint")]
 
 
-def lines_of(files):
-    return [json.loads(line) for line in machine.succeed(f"cat {files}").splitlines()]
+def lines_of(file):
+    """What the collector answered, read through the folder the machine shares with the test.
+    A command's output comes over the machine's console, which loses parts of a long one
+    (over about 100 KB) when the host is busy."""
+    name = f"answer-{len(list(machine.shared_dir.iterdir()))}.jsonl"
+    machine.succeed(f"cp {file} /tmp/shared/{name}")
+    return [json.loads(line) for line in (machine.shared_dir / name).read_text().splitlines()]
 
 
 with subtest("nothing of the collector's runs in the kernel while no tree is followed"):
