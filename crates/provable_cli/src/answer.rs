@@ -2,7 +2,7 @@
 //! (docs/design.md, Executors).
 //!
 //! A gate that needs the checks and builds of a system it is not asks where its channel is
-//! published, by a signed request for each commit ([`crate::channel::want`]). Each time the
+//! published, by a signed request for each commit ([`crate::channel::ask`]). Each time the
 //! machine looks, this reads which requests stand and takes the first it has not answered:
 //! it checks that a key it was given signed it, checks the commit out by itself (nobody
 //! pushes to this machine), and there makes the builds, runs the checks the target requires
@@ -117,9 +117,8 @@ impl Proves {
     /// The requests that stand where the channel is published.
     fn standing(&self) -> Result<Vec<Request>, String> {
         let requests = format!("refs/provable/requests/{}/*", self.target);
-        let before = format!("refs/provable/wanted/{}", self.target);
         let output = crate::git::command()
-            .args(["ls-remote", &self.url, &requests, &before])
+            .args(["ls-remote", &self.url, &requests])
             .stdin(Stdio::null())
             .output()
             .map_err(|error| format!("git: {error}"))?;

@@ -322,30 +322,11 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
         !json.contains("file:///cache") && !json.contains("binary_cache"),
         "{json}"
     );
-    // A record written before, which names the cache its gate read, is still read.
-    let before = json.replace("provable.channel.v5", "provable.channel.v2").replace(
-        "\"build\":\"tool\"",
-        "\"binary_cache\":\"file:///cache\",\"build\":\"tool\"",
-    );
-    let read = crate::channel::Channel::decode(before.as_bytes()).unwrap();
-    assert!(
-        matches!(&read.systems["test-system"].offers["tool"], Offer::Build { binary_cache, .. } if binary_cache == "file:///cache"),
-        "{read:?}"
-    );
-    // The record names what the path holds; one written before it did is read, naming none.
+    // The record names what the path holds.
     let hash = record["systems"]["test-system"]["offers"]["tool"]["nar_hash"]
         .as_str()
         .unwrap();
     assert!(hash.starts_with("sha256-"), "{json}");
-    let unhashed = json
-        .replace("provable.channel.v5", "provable.channel.v4")
-        .replace(&format!(",\"nar_hash\":\"{hash}\""), "");
-    let read = crate::channel::Channel::decode(unhashed.as_bytes()).unwrap();
-    assert_eq!(
-        read.systems["test-system"].offers["tool"].nar_hash(),
-        None,
-        "{unhashed}"
-    );
     assert!(
         nix.links
             .borrow()
@@ -455,7 +436,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     let name = out.rsplit('/').next().unwrap();
     assert_eq!(
         named.systems["other-system"].offers["tool"].nar_hash(),
-        Some(format!("sha256-of-{name}").as_str())
+        format!("sha256-of-{name}")
     );
     assert!(matches!(
         &named.systems["other-system"].offers["tool"],
@@ -464,77 +445,6 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     assert!(!Path::new(&out).exists());
     assert!(nix.links.borrow().is_empty(), "{:?}", nix.links.borrow());
     assert!(nix.built.borrow().is_empty() && nix.realised.borrow().is_empty());
-}
-
-/// A channel an earlier provable published holds the record as it was then
-/// (`provable.channel.v1`, every offer a check's outputs): it is still read, and moved on.
-#[test]
-fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
-    use crate::channel::{Channel, Offer, Published, System, current};
-    let store = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let ids = commits(repo.path(), &["one", "two"]);
-    let old = store.path().join("old-outputs");
-    fs::create_dir(&old).unwrap();
-    let record = serde_json::json!({
-        "schema": "provable.channel.v1",
-        "target": "main",
-        "commit": ids[0],
-        "systems": { "test-system": { "offers": { "app": {
-            "check": "release", "path": old, "nar_hash": "sha256-old", "pass": "passes/0.json",
-        } } } },
-    });
-    fs::write(repo.path().join("channel.json"), record.to_string()).unwrap();
-    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
-    git(&["add", "channel.json"]);
-    let tree = git(&["write-tree"]);
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-    let at = git(&[&identity[..], &["commit-tree", &tree, "-m", "main at one"]].concat());
-    git(&["update-ref", "refs/provable/channel/main", &at]);
-
-    let (found, named) = current(repo.path(), "main").unwrap().unwrap();
-    assert_eq!(found, at);
-    assert_eq!(named.commit, ids[0]);
-    let offer = |path: &Path| Offer::Check {
-        check: "release".into(),
-        path: path.display().to_string(),
-        nar_hash: "sha256-old".into(),
-        pass: "passes/0.json".into(),
-    };
-    assert_eq!(named.systems["test-system"].offers["app"], offer(&old));
-
-    // The next admitted commit moves it, with the record as it is now.
-    let new = store.path().join("new-outputs");
-    fs::create_dir(&new).unwrap();
-    let channel = Channel {
-        project: None,
-        target: "main".into(),
-        commit: ids[1].clone(),
-        source: None,
-        systems: [(
-            "test-system".to_owned(),
-            System {
-                offers: [("app".to_owned(), offer(&new))].into(),
-            },
-        )]
-        .into(),
-    };
-    let nix = FakeNix::new(store.path(), vec![]);
-    let published = publish(
-        &nix,
-        repo.path(),
-        cache.path(),
-        &channel,
-        "main at two",
-        &Default::default(),
-    )
-    .unwrap();
-    assert!(
-        matches!(&published, Published::Moved { before: Some(before), .. } if *before == at),
-        "{published:?}"
-    );
-    assert_eq!(current(repo.path(), "main").unwrap().unwrap().1, channel);
 }
 
 /// A target may name a Git remote for its channel. The gate pushes the channel's ref there
@@ -852,7 +762,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
 /// it, since none could tell whose the request is.
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
-    use crate::channel::{Channel, Offer, Publication, Published, System, requested, want};
+    use crate::channel::{Channel, Offer, Publication, Published, System, ask, requested};
     use crate::shared::{Place, answer, working};
     use provable_trust::hardware::{Helper, Key};
     let store = tempfile::tempdir().unwrap();
@@ -904,7 +814,7 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
         };
         let published = publish(&nix, repo.path(), cache.path(), &channel, "main at one", &to).unwrap();
         assert!(matches!(published, Published::Moved { .. }), "{published:?}");
-        let asked = want(repo.path(), "main", &commit, &[], &to);
+        let asked = ask(repo.path(), "main", &commit, &[], &[], &to);
         (repo, remote, commit, asked)
     };
     let app = of(Some("app"));
@@ -1304,7 +1214,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
 /// target.
 #[test]
 fn a_request_to_prove_is_co_signed_as_its_channel_is() {
-    use crate::channel::{Publication, requested, want};
+    use crate::channel::{Publication, ask, requested};
     let repo = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -1324,10 +1234,11 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     let classical = [public.clone()];
     let remote = remote.to_str().unwrap();
     let ask_after = |commit: &str, after: &[String], with: &Path, keys: &[String], cosign: bool| {
-        want(
+        ask(
             repo.path(),
             "main",
             commit,
+            &[],
             after,
             &Publication {
                 project: Some("app"),

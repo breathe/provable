@@ -290,7 +290,6 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
 
 /// As [`gather`], of the commit `commit` as an admission names it.
 pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
-    crate::passes::settle(&options.state)?;
     let store = DirectoryStore::new(&options.state);
     let (name, admission) = admission(&store, options, &commit)?;
     let place = match (options.shared, &admission.shared) {

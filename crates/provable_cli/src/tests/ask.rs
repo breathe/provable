@@ -10,7 +10,7 @@ use super::*;
 #[test]
 fn real_nix_a_machine_answers_each_signed_request() {
     use crate::answer::{Came, Proves, answer};
-    use crate::channel::{Publication, want};
+    use crate::channel::{Publication, ask};
     use std::collections::BTreeSet;
     let publisher = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -33,7 +33,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
             keys: &pinned,
             ..Default::default()
         };
-        want(publisher.path(), "main", commit, &[], &to).unwrap()
+        ask(publisher.path(), "main", commit, &[], &[], &to).unwrap()
     };
     let withdrawn = |commit: &str| {
         let own = format!("refs/provable/requests/main/{commit}");

@@ -206,7 +206,6 @@ fn kept(key: &str) -> Result<Name, String> {
 /// The pass under `key` in the records at `state`: this machine's own, else one an admission
 /// here took from another machine and kept. None when neither is there.
 pub fn held(state: &std::path::Path, key: &str) -> Result<Option<Pass>, String> {
-    crate::passes::settle(state)?;
     let store = provable_records::DirectoryStore::new(state);
     let own = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string())?;
     if let Some(pass) = provable_records::read::<Pass>(&store, &own).map_err(|e| format!("{own}: {e}"))? {

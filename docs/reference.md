@@ -298,7 +298,6 @@ is in [design.md](design.md), Resources and cleanup.
 |---|---|---|---|
 | `passes/<key>.json` | A pass, under its key | `provable.pass`, with its `provable.key` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
 | `found/<key>.json` | That the pass was made in another checkout here, and where its run is recorded | `provable.found` | [passes.rs](../crates/provable_cli/src/passes.rs) |
-| `verdicts` | A link to `passes`, which had that name | | [passes.rs](../crates/provable_cli/src/passes.rs) |
 | `remade/<key>/<run>.json` | The outputs that stand for a pass's from that run on | `provable.remade` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
 | `manifests/<sha256>.json` | What a tree of inputs or outputs holds, shared by the passes that name it | `provable.manifest` | [manifest.rs](../crates/provable_judgement/src/manifest.rs) |
 | `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [recheck.rs](../crates/provable_judgement/src/recheck.rs) |
@@ -392,7 +391,7 @@ No branch, so no push or branch listing carries them.
 |---|---|---|---|
 | `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
-| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.request`; from an older gate, `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
+| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.request` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/requests/<target>/<commit>.<checks>` | Checks of a commit that other machines are asked to prove, by a digest of their names. What a machine says of it is kept under the request's own id in the place of `<commit>` | `provable.request` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |

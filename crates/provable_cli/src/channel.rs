@@ -31,9 +31,10 @@ use std::process::{Command, Stdio};
 
 /// What a channel names: one commit of a target, and what it offers on each system. The
 /// same commit gives the same record, so publishing it again changes nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     /// The project whose target it is, when its flake declares a name (`crate::project`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub target: String,
     /// The admitted commit.
@@ -41,7 +42,20 @@ pub struct Channel {
     pub systems: BTreeMap<String, System>,
     /// The admitted commit's own source and what its flake gives, when the target's channel
     /// gives that too (`channelSource`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+}
+
+impl Schema for Channel {
+    const SCHEMA: &'static str = "provable.channel.v6";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Channel {
+    const UNNAMED: &'static str = "provable.channel.v5";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 /// The admitted commit's source, pinned by its hash, and what its flake gives: the channel's
@@ -67,59 +81,6 @@ pub struct Source {
     pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// The record as it is written: it names its project; a build's offer names the hash of its
-/// path's archive, and a binary cache only when the flake declares one for those who
-/// follow; the source is there when the target gives one. Version 5 named no project, and
-/// version 4 no hash of a build's either.
-#[derive(Serialize, Deserialize)]
-struct ChannelV6 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    project: Option<String>,
-    target: String,
-    commit: String,
-    systems: BTreeMap<String, System>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<Source>,
-}
-
-impl Schema for ChannelV6 {
-    const SCHEMA: &'static str = "provable.channel.v6";
-    const BEFORE: &'static [&'static str] = &[Self::UNNAMED, "provable.channel.v4"];
-}
-
-impl OfProject for ChannelV6 {
-    const UNNAMED: &'static str = "provable.channel.v5";
-    fn project(&self) -> Option<&str> {
-        self.project.as_deref()
-    }
-}
-
-/// The record with a source, as it was written when every build's offer named the cache its
-/// gate read it at. One without a source was written as `ChannelV2`.
-#[derive(Serialize, Deserialize)]
-struct ChannelV3 {
-    target: String,
-    commit: String,
-    systems: BTreeMap<String, System>,
-    source: Source,
-}
-
-impl Schema for ChannelV3 {
-    const SCHEMA: &'static str = "provable.channel.v3";
-}
-
-/// The record without a source.
-#[derive(Serialize, Deserialize)]
-struct ChannelV2 {
-    target: String,
-    commit: String,
-    systems: BTreeMap<String, System>,
-}
-
-impl Schema for ChannelV2 {
-    const SCHEMA: &'static str = "provable.channel.v2";
-}
-
 impl Channel {
     /// Whether this record and `other` are the same admission: the same target, commit and
     /// offers, whatever each says of where things are fetched from. The binary cache's URL
@@ -130,14 +91,8 @@ impl Channel {
             let mut channel = channel.clone();
             for system in channel.systems.values_mut() {
                 for offer in system.offers.values_mut() {
-                    // And what a build's path holds, which follows from the path: a record
-                    // written before build offers named it is the same admission.
-                    if let Offer::Build {
-                        binary_cache, nar_hash, ..
-                    } = offer
-                    {
+                    if let Offer::Build { binary_cache, .. } = offer {
                         binary_cache.clear();
-                        nar_hash.clear();
                     }
                 }
             }
@@ -151,54 +106,12 @@ impl Channel {
 
     /// The record's bytes, as `channel.json` holds them.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let Channel {
-            project,
-            target,
-            commit,
-            systems,
-            source,
-        } = self.clone();
-        project::encode(&ChannelV6 {
-            project,
-            target,
-            commit,
-            systems,
-            source,
-        })
+        project::encode(self)
     }
 
-    /// The channel `bytes` record, in any version a channel was published as.
+    /// The channel `bytes` record.
     pub fn decode(bytes: &[u8]) -> Result<Channel, String> {
-        let newest = provable_records::decode::<ChannelV6>(bytes).map(|record| Channel {
-            project: record.project,
-            target: record.target,
-            commit: record.commit,
-            systems: record.systems,
-            source: record.source,
-        });
-        let sourced = |_| {
-            provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
-                project: None,
-                target: record.target,
-                commit: record.commit,
-                systems: record.systems,
-                source: Some(record.source),
-            })
-        };
-        let earlier = |_| {
-            provable_records::decode::<ChannelV2>(bytes).map(|record| Channel {
-                project: None,
-                target: record.target,
-                commit: record.commit,
-                systems: record.systems,
-                source: None,
-            })
-        };
-        let first = |_| provable_records::decode::<ChannelV1>(bytes).map(Channel::from);
-        // What is said of a record no version reads is what the newest version found.
-        newest
-            .or_else(|error| sourced(()).or_else(earlier).or_else(first).map_err(|_| error))
-            .map_err(|e| e.to_string())
+        provable_records::decode(bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -233,14 +146,11 @@ pub enum Offer {
         /// The binary cache it is fetched from, as the flake declares one for those who
         /// follow (`provable.binaryCache.substituter`); empty, and absent from the record,
         /// when it declares none: a machine that follows then says where it fetches from.
-        /// A record before `provable.channel.v4` always names one: where its gate read it.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         binary_cache: String,
         /// The hash of the path's archive, as Nix writes it (`sha256-…`): as its gate read
         /// it, from its own store for its own system and back from the binary cache for
-        /// another's. What is fetched is compared with it. Empty, and absent from the
-        /// record, in a record before `provable.channel.v5`.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
+        /// another's. What is fetched is compared with it.
         nar_hash: String,
     },
 }
@@ -252,68 +162,10 @@ impl Offer {
         }
     }
 
-    /// The hash of the path's archive the record names, when it names one.
-    pub fn nar_hash(&self) -> Option<&str> {
+    /// The hash of the path's archive.
+    pub fn nar_hash(&self) -> &str {
         match self {
-            Offer::Check { nar_hash, .. } | Offer::Build { nar_hash, .. } => {
-                Some(nar_hash.as_str()).filter(|hash| !hash.is_empty())
-            }
-        }
-    }
-}
-
-/// The record before a channel could offer a build entry: every offer a check's outputs.
-#[derive(Deserialize)]
-struct ChannelV1 {
-    target: String,
-    commit: String,
-    systems: BTreeMap<String, SystemV1>,
-}
-
-#[derive(Deserialize)]
-struct SystemV1 {
-    offers: BTreeMap<String, OfferV1>,
-}
-
-#[derive(Deserialize)]
-struct OfferV1 {
-    check: String,
-    path: String,
-    nar_hash: String,
-    pass: String,
-}
-
-impl Schema for ChannelV1 {
-    const SCHEMA: &'static str = "provable.channel.v1";
-}
-
-impl From<ChannelV1> for Channel {
-    fn from(old: ChannelV1) -> Channel {
-        let offer = |(name, offer): (String, OfferV1)| {
-            let OfferV1 {
-                check,
-                path,
-                nar_hash,
-                pass,
-            } = offer;
-            let offer = Offer::Check {
-                check,
-                path,
-                nar_hash,
-                pass,
-            };
-            (name, offer)
-        };
-        let system = |(name, system): (String, SystemV1)| {
-            let offers = system.offers.into_iter().map(offer).collect();
-            (name, System { offers })
-        };
-        Channel {
-            project: None,
-            target: old.target,
-            commit: old.commit,
-            systems: old.systems.into_iter().map(system).collect(),
-            source: None,
+            Offer::Check { nar_hash, .. } | Offer::Build { nar_hash, .. } => nar_hash,
         }
     }
 }
@@ -1268,16 +1120,16 @@ fn cosigner_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<Cosi
     }
 }
 
-/// What a request's co-signature is over (`wanted.sig`): the request's record, for
+/// What a request's co-signature is over (`request.sig`): the request's record, for
 /// `target`. Not what a channel's is over, so neither stands for the other.
 pub fn request_cosigned(target: &str, record: &[u8]) -> Vec<u8> {
     format!("provable-request-v1\n{target}\n{}\n", hash(record)).into_bytes()
 }
 
-/// The commit a request at `at`, on `target`'s wanted ref in `repository`, asks to have
+/// The commit a request at `at`, on one of `target`'s request refs in `repository`, asks to have
 /// proven, when one of `keys` asked: the request's commit is signed by one of its SSH keys,
 /// and, where a co-signing key is named, its record is co-signed by that key
-/// (`wanted.sig`), as a channel's is; and the record names the request's parent, the
+/// (`request.sig`), as a channel's is; and the record names the request's parent, the
 /// commit, and `project`. Why not, otherwise.
 pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys: &[String]) -> Result<String, String> {
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
@@ -1286,6 +1138,7 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     }
     let (record, wanted) = request_at(repository, at)?;
     if keys.iter().any(|key| cosigns(key)) {
+        // A gate that has not moved to this provable still calls it `wanted.sig`.
         let held = ["request.sig", "wanted.sig"]
             .iter()
             .find_map(|file| git(repository, &["show", &format!("{at}:{file}")], None).ok())
@@ -1315,14 +1168,8 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
 
 /// The request at `at`: its record's bytes, and what it asks for.
 fn request_at(repository: &Path, at: &str) -> Result<(Vec<u8>, Request), String> {
-    let named = git(repository, &["cat-file", "-e", &format!("{at}:request.json")], None).is_ok();
-    let file = if named { "request.json" } else { "wanted.json" };
-    let record = bytes_at(repository, at, file)?;
-    let wrong = |e: provable_records::Error| format!("{at}: its record: {e}");
-    let request = match named {
-        true => provable_records::decode(&record).map_err(wrong)?,
-        false => provable_records::decode::<Wanted>(&record).map_err(wrong)?.into(),
-    };
+    let record = bytes_at(repository, at, "request.json")?;
+    let request = provable_records::decode(&record).map_err(|e| format!("{at}: its record: {e}"))?;
     Ok((record, request))
 }
 
@@ -1506,51 +1353,21 @@ impl Schema for Request {
     const SCHEMA: &'static str = "provable.request.v1";
 }
 
-impl From<Wanted> for Request {
-    fn from(wanted: Wanted) -> Request {
-        Request {
-            project: wanted.project,
-            target: wanted.target,
-            commit: wanted.commit,
-            checks: vec![],
-        }
-    }
-}
-
 /// Names as a request has them: each once, in order.
 fn in_order(checks: &[String]) -> Vec<String> {
     checks.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// A request for all a target requires, as a gate before 2026-12-23 writes it: `wanted.json`.
-/// It is read and no longer written.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct Wanted {
-    #[serde(default)]
-    project: Option<String>,
-    target: String,
-    commit: String,
-}
-
-impl Schema for Wanted {
-    const SCHEMA: &'static str = "provable.wanted.v2";
-}
-
-/// Say, where the channel of `target` is published, that `commit`'s builds are wanted: a
-/// commit on [`request_reference`] that holds the record, has `commit` as its parent (so
-/// pushing it carries the source), and is signed as the channel's commits are. A machine
-/// that builds for a system this one cannot is thereby asked, by whoever may sign the
-/// channel and by no one else, to build that commit and no other. It stands until
-/// [`withdraw`]. The ref moves here too. Its commit.
+/// Ask, where the channel of `target` is published, that `checks` of `commit` be proven, or
+/// all the target requires of it when none is named: a commit on a ref of its own
+/// ([`request_reference`]) that holds the record, has `commit` as its parent (so pushing it
+/// carries the source), and is signed as the channel's commits are. A machine that builds
+/// for a system this one cannot is thereby asked, by whoever may sign the channel and by no
+/// one else, to build that commit and no other. It stands until [`withdraw`]. The ref moves
+/// here too. Its commit.
 ///
 /// `after` says each refusal the commit is asked again after: such a request is another
 /// one, for the same commit, which a machine that answered the one before has not seen.
-pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Publication) -> Result<String, String> {
-    ask(flake, target, commit, &[], after, to)
-}
-
-/// [`want`], of only `checks` of the commit, on a ref of its own: for all of it when none is
-/// named.
 pub fn ask(
     flake: &Path,
     target: &str,
@@ -1613,7 +1430,7 @@ pub fn ask(
         // A request is no move of the channel.
         let held = cosigner.sign(&request_cosigned(target, &record), 0)?;
         let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
-        listed.push_str(&format!("100644 blob {}\twanted.sig\n", blob(&json)?));
+        listed.push_str(&format!("100644 blob {}\trequest.sig\n", blob(&json)?));
     }
     let tree = git(flake, &["mktree"], Some(listed.as_bytes()))?;
     let at = commit_signed(flake, &tree, &message, &[commit], &signing)?;

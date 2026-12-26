@@ -166,8 +166,7 @@ pub fn claims(message: &str) -> Claims {
             }
             "rule" => claims.rules.push(value),
             "test" => claims.tests.extend(listed(&value)),
-            // Commits before 2026-12-22 say `Measure:`, and stay as they are.
-            "metric" | "measure" => claims.metrics.push(value),
+            "metric" => claims.metrics.push(value),
             _ => {}
         }
     }
@@ -663,11 +662,6 @@ mod tests {
         assert_eq!(
             claims("S\n\nchange:  Performance\nmetric: idle cpu").said(),
             "performance (metric idle cpu)"
-        );
-        // As commits said it before.
-        assert_eq!(
-            claims("S\n\nChange: performance\nMeasure: idle cpu"),
-            claims("S\n\nChange: performance\nMetric: idle cpu")
         );
     }
 }

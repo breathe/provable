@@ -800,7 +800,6 @@ fn check_begun(
     // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
 
-    crate::passes::settle(state)?;
     let store = Records::new(state, &options.cache.root);
     let nothing = Default::default();
     let given = manner.given.unwrap_or(&nothing);

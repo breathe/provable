@@ -194,7 +194,7 @@ fn want_offered(root: &Path, mut wanted: deploy::Deployment, from: &offered::Fro
         Ok(Some(offered)) => {
             wanted.commit = offered.commit;
             wanted.path = offered.path;
-            wanted.nar_hash = offered.nar_hash;
+            wanted.nar_hash = Some(offered.nar_hash);
             wanted.from = store.or(offered.binary_cache);
             want(root, &wanted)
         }

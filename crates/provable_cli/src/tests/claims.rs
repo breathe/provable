@@ -298,16 +298,11 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
             &src,
         )
     };
-    // The parent's still sends the event by its name before 2026-12-22.
     let old = Spec {
         always: true,
         ..spec(
             "idle",
-            &acts(
-                store.path(),
-                "before",
-                &["event measure name=wakeups value:=12 unit=/s"],
-            ),
+            &acts(store.path(), "before", &["event metric name=wakeups value:=12 unit=/s"]),
             &src,
         )
     };

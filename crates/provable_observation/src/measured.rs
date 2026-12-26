@@ -28,13 +28,6 @@ type Project = fn(&Path, &StepRecord) -> Result<Option<Measurement>, String>;
 /// Those that are written: each by its name and version.
 const WRITTEN: [(&str, u32, Project); 2] = [(SENT, 1, sent), ("tests", 1, tests)];
 
-/// Whether an event of `kind` is a reading of a metric. It was sent as a `measure` before
-/// 2026-12-22, and is read so while a project that sends one, or a run that recorded one,
-/// is about.
-pub fn is_reading(kind: Option<&str>) -> bool {
-    matches!(kind, Some("metric" | "measure"))
-}
-
 /// What a value is named where measurements of every projection are read together: a number
 /// a command sent by its own name, any other with its projection.
 pub fn named(projection: &str, value: &str) -> String {
@@ -95,12 +88,11 @@ fn sent(state: &Path, record: &StepRecord) -> Result<Option<Measurement>, String
     let mut values: Vec<Value> = vec![];
     let mut unread = 0;
     for entry in entries.into_iter().filter(|entry| entry.by == "command") {
-        let reading = is_reading(entry.kind());
-        let Some(mut event) = entry.event.filter(|_| reading) else {
+        let reading = entry.kind() == Some("metric");
+        let Some(event) = entry.event.filter(|_| reading) else {
             unread += usize::from(entry.unreadable.is_some());
             continue;
         };
-        event["kind"] = "metric".into();
         let Ok(MetricEvent::Metric { name, value, unit }) = serde_json::from_value(event) else {
             unread += 1;
             continue;

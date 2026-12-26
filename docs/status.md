@@ -15,14 +15,9 @@ would answer it.
 
 ## Names
 
-- Old names are still accepted. A machine that proves reads `refs/provable/wanted/<target>`
-  and `wanted.json` there alongside `refs/provable/requests/<target>/` and `request.json`:
-  remove **after** no gate asks using the old names. A request is co-signed in `wanted.sig`,
-  and a machine reads `request.sig` too: remove **after** every machine that proves reads
-  `request.sig`. A `measure` event and a commit's `Measure:` line are still read as `metric`
-  and `Metric:`: remove **after** no project sends the old event. A state folder's `verdicts`
-  is a link to its `passes`: remove **after** no provable in use stores passes there. A
-  deployment's run with no `began.json` is still read, to find one that was cut short: remove
+- Old names are still accepted. A request's co-signature is written to `request.sig` and
+  also read from `wanted.sig`: remove **after** every project's gate writes `request.sig`.
+  A deployment's run with no `began.json` is still read, to find one that was cut short: remove
   **after** every deployment has been run by a provable that writes it.
 - The commands do not yet fully match the stages in [how_it_works.md](how_it_works.md).
   `provable show due` does not look at the builds a target requires. `provable deploy NAME`

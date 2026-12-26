@@ -10,7 +10,7 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Publication, Published, want};
+use crate::channel::{Channel, Offer, Publication, Published, ask};
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, Spec, at_commit};
 use crate::order::order;
@@ -789,7 +789,6 @@ fn opened<T>(
     let (commit, subject, at) = asked_of(nix, options)?;
     let target = &declared_at(nix, options, &commit, &at)?;
     let state = provable_observation::sample::state_folder(&options.state)?;
-    crate::passes::settle(&state)?;
     let store = crate::passes::Records::new(&state, &options.cache_root);
 
     let local_system = nix.system()?;
@@ -1221,10 +1220,11 @@ impl Gate<'_> {
             .map(|(system, (_, refusal))| format!("{system} refused it at {}", refusal.at))
             .collect();
         let asked = signers(self.options, self.target).and_then(|signers| {
-            want(
+            ask(
                 &self.options.flake,
                 &self.options.target,
                 self.commit,
+                &[],
                 &after,
                 &signers.publication(self.target),
             )
