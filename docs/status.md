@@ -21,7 +21,9 @@ would answer it.
   and a machine reads `request.sig` too: remove **after** every machine that proves reads
   `request.sig`. A `measure` event and a commit's `Measure:` line are still read as `metric`
   and `Metric:`: remove **after** no project sends the old event. A state folder's `verdicts`
-  is a link to its `passes`: remove **after** no provable in use stores passes there.
+  is a link to its `passes`: remove **after** no provable in use stores passes there. A
+  deployment's run with no `began.json` is still read, to find one that was cut short: remove
+  **after** every deployment has been run by a provable that writes it.
 - The commands do not yet fully match the stages in [how_it_works.md](how_it_works.md).
   `provable show due` does not look at the builds a target requires. `provable deploy NAME`
   is still `deploy want` followed by `deploy run`.
@@ -32,7 +34,7 @@ would answer it.
 |---|---|
 | Steps and resources | Putting a check on an interval makes it an observation even if it reads only fixed inputs. A step's record names no resource. A check that observes the world leaves a pass like a computation and cannot say how long the reading counts. Nothing makes a service's earlier health check stale when a switch starts. |
 | One task model for CI and production | An input can be given only in place of what another check makes: a check cannot declare an input that no check makes. The record of a run that was given an input names a folder, not who made what is in it. A check that consumes another can be declared only where that producer can be declared, even when it is given what the producer would have made. What is given is copied to the Nix store, which every user on the machine can read, and what is made from it is kept only until the check's next run that is given an input. No record joins a request to all its attempts, and a `prove` is not an attempt. |
-| Transactions | When a configuration restarts an agent outside the declared services, it leaves no transaction. An interrupted restart waits until the next time the configuration is put in place. |
+| Transactions | When a configuration restarts an agent outside the declared services, it leaves no transaction. An interrupted restart waits until the next time the configuration is put in place. An admission or a take that an earlier provable left open, in the form it had before every attempt shared one, is not reported: the next one asks the channel and the branch again. The record of a stopped service names the check and run it was stopped for in words, which a reader has to take apart. |
 | Observable tasks | A task cannot declare what must hold while it runs. Progress over an interval is not judged in a way that accounts for gaps in what was seen. |
 | The rules | A check that needs a run made since a given time can declare only how often it runs on its own. Nothing enforces rule 5. A shared result does not say how long its evidence will remain available if its machine goes away (rule 6). |
 

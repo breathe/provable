@@ -133,6 +133,10 @@ due to be **settled**:
   resource only shows its state right now, not how the transaction ended.
 - **Again, if needed.** Settling can be cut short too. If it is, the transaction remains
   open, so settling twice must do no more than settling once.
+- **Whichever version of provable began it.** Projects and machines change version one at a
+  time, while others are at work, so a change of a record's form never relies on there being
+  no open transaction when it is adopted. A provable that finds one it could not have begun
+  itself settles it, or says that it cannot. It never takes it for one that ended.
 
 ### Observable tasks
 

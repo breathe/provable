@@ -128,7 +128,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     for (run, began) in &left {
         eprintln!(
             "provable deploy {name}: run {} began at {} and was cut short; what is in place is settled by this one",
-            run.id, began.began
+            run.id, began
         );
     }
     // A log that cannot be cut is no reason not to deploy.

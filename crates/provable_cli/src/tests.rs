@@ -16319,6 +16319,39 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
     assert_eq!(called(), 3);
 }
 
+/// A provable from before a run said that it began was killed in the middle of deploying again
+/// what was in place: its run has no end, so what is in place is not known, and the command
+/// is called again. Once that has ended there is nothing left of it.
+#[test]
+fn a_deployment_an_earlier_provable_left_half_done_is_done_again() {
+    use crate::deploy::{Outcome, Ran, RunOptions, run, status};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("provable-deploy");
+    deploys(&root, "app", None, "main", "one", "exit 0");
+    let runs = root.join("app/runs");
+    let left = fs::read_dir(&runs).unwrap().next().unwrap().unwrap().path();
+    for later in ["began.json", "ended.json", "lock"] {
+        fs::remove_file(left.join(later)).unwrap();
+    }
+    let agent = RunOptions {
+        agent: true,
+        force: false,
+    };
+    // It ended, by its step: nothing is due.
+    assert!(status(&root, "app").unwrap().done);
+    assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
+
+    fs::remove_file(left.join("steps/01_deploy.json")).unwrap();
+    let now = status(&root, "app").unwrap();
+    assert!(!now.done && now.cut_short.is_some(), "{now:?}");
+    let ran = run(&root, "app", &agent).unwrap();
+    let deployed = matches!(&ran, Ran::Attempted { outcome, .. } if *outcome == Outcome::Deployed);
+    assert!(deployed, "{ran:?}");
+    let now = status(&root, "app").unwrap();
+    assert!(now.done && now.cut_short.is_none(), "{now:?}");
+    assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
+}
+
 /// A deployment's run ends by saying what became of what was in place: it is as wanted, or
 /// that is not known. One that was killed is given that end by the next, which names itself.
 #[test]

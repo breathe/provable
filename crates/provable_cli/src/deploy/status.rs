@@ -85,7 +85,7 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         of: format!("deployment {name}"),
         act: "deployed".into(),
         by: format!("run {}", run.id),
-        began: began.began,
+        began,
     });
     // A command that holds says the places are not as the path would have them, and one that
     // has not ended may have them half way.

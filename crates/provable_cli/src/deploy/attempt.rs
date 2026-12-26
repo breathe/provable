@@ -7,7 +7,7 @@ use provable_records::files;
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::attempt::Effect;
 use provable_steps::held::Held;
-use provable_steps::runs::{self, Began, Came, Going, Run, RunRecord, Standing};
+use provable_steps::runs::{self, Came, Going, Run, RunRecord, Standing};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -52,18 +52,31 @@ pub(super) fn turn(dir: &Path, name: &str) -> Result<Held, String> {
     Ok(Held::new(lock))
 }
 
-/// The runs of the deploy command kept in `dir` that have no end, the newest first. To
-/// whoever has the deployment's turn, each of them was cut short.
-pub(super) fn left_open(dir: &Path) -> Result<Vec<(Run, Began)>, String> {
+/// The runs of the deploy command kept in `dir` that have no end, the newest first, each with
+/// when it began. To whoever has the deployment's turn, each of them was cut short.
+pub(super) fn left_open(dir: &Path) -> Result<Vec<(Run, String)>, String> {
     let mut open = vec![];
+    let mut newest = true;
     for run in runs::newest(dir).map_err(|e| e.to_string())? {
         let failed = |e: provable_records::Error| format!("run {} of the deployment: {e}", run.id);
-        let Some(began) = run.began().map_err(failed)?.filter(|began| began.of == "deploy") else {
-            continue;
+        let began = match run.began().map_err(failed)? {
+            Some(began) if began.of != "deploy" => continue,
+            Some(began) => match run.standing().map_err(failed)? {
+                Some(Standing::GoingOn | Standing::CutShort) => Some(began.began),
+                _ => None,
+            },
+            None => {
+                let Some(record) = run.record().ok().flatten().filter(|record| record.checks == ["deploy"]) else {
+                    continue;
+                };
+                // A provable from before a run said that it began made this one: it ended when
+                // its step has a record, and a deploy after it has settled it since.
+                let ended = run.step("deploy").map_err(failed)?.is_some();
+                (newest && !ended).then_some(record.started)
+            }
         };
-        if let Some(Standing::GoingOn | Standing::CutShort) = run.standing().map_err(failed)? {
-            open.push((run, began));
-        }
+        newest = false;
+        open.extend(began.map(|began| (run, began)));
     }
     Ok(open)
 }
