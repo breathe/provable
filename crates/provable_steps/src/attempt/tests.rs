@@ -74,11 +74,11 @@ fn a_record_says_its_kind_and_its_facts_side_by_side() {
         )
     );
     // It goes on while its lock is held, and the lock says when it does not.
-    assert_eq!(on.read("named").unwrap().unwrap().running, Ok(true));
+    assert!(on.read("named").unwrap().unwrap().running.unwrap());
     let again = on.begin_locked("named", SystemTime::now(), open.began.work.clone());
     assert!(matches!(again, Err(NotBegun::Beginning)));
     drop(lock);
-    assert_eq!(on.read("named").unwrap().unwrap().running, Ok(false));
+    assert!(!on.read("named").unwrap().unwrap().running.unwrap());
     open.done(Effect::Kept, "seen", None).unwrap();
     assert_eq!(read("named.ended.json")["effect"], "kept");
     assert!(on.read("named").unwrap().unwrap().ended.is_some());

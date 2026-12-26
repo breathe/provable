@@ -2,7 +2,7 @@
 //! The gate).
 //!
 //! A push it began shares its lock, so it goes on until that push is over. Each run that
-//! proves or builds for it names it as it begins ([`runs::RunBeginning`]), so its runs are
+//! proves or builds for it names it as it begins ([`runs::Making`]), so its runs are
 //! known while it goes on, and of one that was cut short.
 
 use crate::attempt::{self, Attempts, Effect, Work};
@@ -135,8 +135,8 @@ pub fn runs(state: &Path, attempt: &OfAttempt) -> Result<(Vec<Run>, Unread), Err
     let mut all = runs::newest(state)?;
     all.reverse();
     all.retain(|run| {
-        let beginning = unread.or_count(&run.folder, run.beginning()).flatten();
-        beginning.is_some_and(|beginning| beginning.attempt.as_ref() == Some(attempt))
+        let began = unread.or_count(&run.folder, run.began()).flatten();
+        began.is_some_and(|began| began.work.attempt.as_ref() == Some(attempt))
     });
     Ok((all, unread))
 }

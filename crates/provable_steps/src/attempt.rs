@@ -11,7 +11,7 @@
 //! is its own ([`Attempts::begin_locked`]), or the turn on what it changes, which only one
 //! attempt has at a time ([`Attempts::begin`]).
 
-use provable_records::{DirectoryStore, Error, Name, Schema, Store as _};
+use provable_records::{Created, DirectoryStore, Error, Name, Schema, Store as _};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
@@ -78,17 +78,18 @@ impl<F> Schema for Ended<F> {
     const SCHEMA: &'static str = "provable.attempt_end.v2";
 }
 
-const BEGAN: &str = ".began.json";
-const ENDED: &str = ".ended.json";
+const BEGAN: &str = "began.json";
+const ENDED: &str = "ended.json";
+const LOCK: &str = "lock";
 
 /// One attempt, as its records have it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Attempt<W: Work> {
     pub began: Began<W>,
     pub ended: Option<Ended<W::Found>>,
     /// Whether its lock is held: it, or something it began, goes on. Only a lock that was had
     /// says that nobody does: one that could not be asked is an error, which says why.
-    pub running: Result<bool, String>,
+    pub running: Result<bool, Error>,
 }
 
 /// Why no attempt of a name could begin.
@@ -99,7 +100,96 @@ pub enum NotBegun {
     Failed(String),
 }
 
-/// The attempts of one kind on one thing, in `<folder>/<of>/`.
+/// Where the records of one attempt are, and its lock, when it has one of its own: in
+/// `folder`, each by its own name after `prefix`.
+#[derive(Debug, Clone)]
+pub struct Place<W> {
+    folder: PathBuf,
+    prefix: String,
+    kind: PhantomData<W>,
+}
+
+impl<W: Work> Place<W> {
+    pub fn new(folder: impl Into<PathBuf>, prefix: String) -> Place<W> {
+        Place {
+            folder: folder.into(),
+            prefix,
+            kind: PhantomData,
+        }
+    }
+
+    fn store(&self) -> DirectoryStore {
+        DirectoryStore::new(&self.folder)
+    }
+
+    fn record(&self, what: &str) -> Result<Name, Error> {
+        Name::new(format!("{}{what}", self.prefix))
+    }
+
+    pub fn lock(&self) -> PathBuf {
+        self.folder.join(format!("{}{LOCK}", self.prefix))
+    }
+
+    /// Say that `work` on `of` is about to be done, as the attempt `name`, and whether that
+    /// was said already. It is on the disk when this returns, so the effect may begin.
+    fn begin(&self, of: &str, name: &str, now: SystemTime, work: W) -> Result<(Open<W>, Created), Error> {
+        let began = Began {
+            kind: W::KIND.to_owned(),
+            of: of.to_owned(),
+            name: name.to_owned(),
+            pid: std::process::id(),
+            began: crate::timestamp(now),
+            work,
+        };
+        let created = provable_records::create(&self.store(), &self.record(BEGAN)?, &began)?;
+        Ok((self.opened(began), created))
+    }
+
+    /// As `begin`, with a lock of its own: it goes on for as long as the lock is held.
+    pub fn begin_locked(&self, of: &str, name: &str, now: SystemTime, work: W) -> Result<(Open<W>, File), NotBegun> {
+        let path = self.lock();
+        let at = |error: std::io::Error| NotBegun::Failed(format!("{}: {error}", path.display()));
+        std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
+        let lock = File::create(&path).map_err(at)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(NotBegun::Beginning),
+            Err(TryLockError::Error(error)) => return Err(at(error)),
+        }
+        let (open, _) = self
+            .begin(of, name, now, work)
+            .map_err(|error| NotBegun::Failed(format!("{}{BEGAN}: {error}", self.prefix)))?;
+        Ok((open, lock))
+    }
+
+    pub fn began(&self) -> Result<Option<Began<W>>, Error> {
+        provable_records::read(&self.store(), &self.record(BEGAN)?)
+    }
+
+    pub fn ended(&self) -> Result<Option<Ended<W::Found>>, Error> {
+        provable_records::read(&self.store(), &self.record(ENDED)?)
+    }
+
+    /// The attempt; nothing when none began.
+    pub fn read(&self) -> Result<Option<Attempt<W>>, Error> {
+        let Some(began) = self.began()? else { return Ok(None) };
+        // The lock first: one that ends between the two looks is read as ended, and not as
+        // one that was cut short.
+        let running = held(&self.lock());
+        let ended = self.ended()?;
+        Ok(Some(Attempt { began, ended, running }))
+    }
+
+    /// The attempt that `began` here, for whoever says how it ended.
+    pub fn opened(&self, began: Began<W>) -> Open<W> {
+        Open {
+            place: self.clone(),
+            began,
+        }
+    }
+}
+
+/// The attempts of one kind on one thing: `<folder>/<of>/<name>.began.json` and the rest.
 #[derive(Debug, Clone)]
 pub struct Attempts<W> {
     folder: PathBuf,
@@ -116,95 +206,40 @@ impl<W: Work> Attempts<W> {
         })
     }
 
-    fn store(&self) -> DirectoryStore {
-        DirectoryStore::new(&self.folder)
+    /// Where the attempt `name` is.
+    pub fn at(&self, name: &str) -> Place<W> {
+        Place::new(&self.folder, format!("{}/{name}.", self.of))
     }
 
-    /// The record of the attempt `name` that ends in `what`.
-    fn record(&self, name: &str, what: &str) -> Result<Name, Error> {
-        Name::new(format!("{}/{name}{what}", self.of))
-    }
-
-    /// The lock of the attempt `name`, for a kind whose attempts have their own.
-    pub fn lock(&self, name: &str) -> PathBuf {
-        self.folder.join(self.of.as_str()).join(format!("{name}.lock"))
-    }
-
-    /// Say what is about to be done. It is on the disk when this returns, so the effect may
-    /// begin. Whoever calls has the turn on what is changed, which says how long it goes on.
+    /// Say what is about to be done. Whoever calls has the turn on what is changed, which
+    /// says how long the attempt goes on.
     pub fn begin(&self, work: W) -> Result<Open<W>, String> {
         let mut now = SystemTime::now();
         loop {
             let name = format!("{}-{}", crate::stamp(now), std::process::id());
-            match self.begin_as(name, now, work.clone()) {
-                Ok((open, provable_records::Created::New)) => return Ok(open),
+            match self.at(&name).begin(self.of.as_str(), &name, now, work.clone()) {
+                Ok((open, Created::New)) => return Ok(open),
                 // This process began one in this same millisecond.
-                Ok((_, provable_records::Created::Confirmed)) | Err(Error::Conflict { .. }) => {
-                    now += Duration::from_millis(1);
-                }
+                Ok((_, Created::Confirmed)) | Err(Error::Conflict { .. }) => now += Duration::from_millis(1),
                 Err(error) => return Err(error.to_string()),
             }
         }
     }
 
-    /// Begin the attempt `name`, which nobody else has begun, with a lock of its own: it goes
-    /// on for as long as the lock is held.
+    /// Begin the attempt `name`, which nobody else has begun, with a lock of its own.
     pub fn begin_locked(&self, name: &str, now: SystemTime, work: W) -> Result<(Open<W>, File), NotBegun> {
-        let path = self.lock(name);
-        let at = |error: std::io::Error| NotBegun::Failed(format!("{}: {error}", path.display()));
-        std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
-        let lock = File::create(&path).map_err(at)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(NotBegun::Beginning),
-            Err(TryLockError::Error(error)) => return Err(at(error)),
-        }
-        let (open, _) = self
-            .begin_as(name.to_owned(), now, work)
-            .map_err(|error| NotBegun::Failed(format!("{name}{BEGAN}: {error}")))?;
-        Ok((open, lock))
-    }
-
-    /// Begin the attempt `name`, as `begin` does, at the time `now`. Whether it was there already.
-    pub fn begin_as(
-        &self,
-        name: String,
-        now: SystemTime,
-        work: W,
-    ) -> Result<(Open<W>, provable_records::Created), Error> {
-        let began = Began {
-            kind: W::KIND.to_owned(),
-            of: self.of.to_string(),
-            name,
-            pid: std::process::id(),
-            began: crate::timestamp(now),
-            work,
-        };
-        let created = provable_records::create(&self.store(), &self.record(&began.name, BEGAN)?, &began)?;
-        let open = Open {
-            attempts: self.clone(),
-            began,
-        };
-        Ok((open, created))
+        self.at(name).begin_locked(self.of.as_str(), name, now, work)
     }
 
     /// The attempt `name`; nothing when none began.
     pub fn read(&self, name: &str) -> Result<Option<Attempt<W>>, Error> {
-        let store = self.store();
-        let Some(began) = provable_records::read(&store, &self.record(name, BEGAN)?)? else {
-            return Ok(None);
-        };
-        // The lock first: one that ends between the two looks is read as ended, and not as
-        // one that was cut short.
-        let running = held(&self.lock(name));
-        let ended = provable_records::read(&store, &self.record(name, ENDED)?)?;
-        Ok(Some(Attempt { began, ended, running }))
+        self.at(name).read()
     }
 
     /// Every attempt, oldest first.
     pub fn all(&self) -> Result<Vec<Attempt<W>>, Error> {
         let mut all = vec![];
-        for name in self.names(|_| true)? {
+        for name in self.names(BEGAN)? {
             all.extend(self.read(&name)?);
         }
         all.sort_by(|a, b| a.began.began.cmp(&b.began.began));
@@ -214,40 +249,29 @@ impl<W: Work> Attempts<W> {
     /// Those that have no end, oldest first. One that cannot be read is an error and is not
     /// passed over: something may be half done.
     pub fn open(&self) -> Result<Vec<Open<W>>, String> {
-        let ended = self.names_of(ENDED).map_err(|error| error.to_string())?;
+        let names = |what| self.names(what).map_err(|error| error.to_string());
+        let ended = names(ENDED)?;
         let mut open = vec![];
-        for name in self
-            .names(|name| !ended.iter().any(|ended| ended == name))
-            .map_err(|error| error.to_string())?
-        {
-            let record = self.record(&name, BEGAN).map_err(|error| error.to_string())?;
-            let began: Began<W> = provable_records::read(&self.store(), &record)
-                .map_err(|error| format!("{record}: {error}"))?
-                .ok_or_else(|| format!("{record}: it was there and is not"))?;
-            open.push(self.opened(began));
+        for name in names(BEGAN)?.iter().filter(|name| !ended.contains(name)) {
+            let at = self.at(name);
+            let began = at
+                .began()
+                .map_err(|error| format!("{}{BEGAN}: {error}", at.prefix))?
+                .ok_or_else(|| format!("{}{BEGAN}: it was there and is not", at.prefix))?;
+            open.push(at.opened(began));
         }
         open.sort_by(|a, b| a.began.began.cmp(&b.began.began));
         Ok(open)
     }
 
-    /// The attempt that `began` here, for whoever says how it ended.
-    pub fn opened(&self, began: Began<W>) -> Open<W> {
-        Open {
-            attempts: self.clone(),
-            began,
-        }
-    }
-
-    fn names(&self, keep: impl Fn(&str) -> bool) -> Result<Vec<String>, Error> {
-        let mut names = self.names_of(BEGAN)?;
-        names.retain(|name| keep(name));
-        Ok(names)
-    }
-
-    fn names_of(&self, what: &str) -> Result<Vec<String>, Error> {
-        let listed = self.store().list(&self.of)?;
-        let file = |name: &Name| Some(name.as_str().rsplit_once('/')?.1.strip_suffix(what)?.to_owned());
-        Ok(listed.iter().filter_map(file).collect())
+    /// The names of the attempts that have the record `what`.
+    fn names(&self, what: &str) -> Result<Vec<String>, Error> {
+        let listed = DirectoryStore::new(&self.folder).list(&self.of)?;
+        let name = |record: &Name| {
+            let (_, file) = record.as_str().rsplit_once('/')?;
+            Some(file.strip_suffix(what)?.strip_suffix('.')?.to_owned())
+        };
+        Ok(listed.iter().filter_map(name).collect())
     }
 }
 
@@ -256,20 +280,24 @@ impl<W: Work> Attempts<W> {
 #[derive(Debug)]
 #[must_use = "an attempt stays open until its end is recorded"]
 pub struct Open<W> {
-    attempts: Attempts<W>,
+    place: Place<W>,
     pub began: Began<W>,
 }
 
 impl<W: Work> Open<W> {
     /// Record how it ended.
     pub fn end(self, ended: &Ended<W::Found>) -> Result<(), Error> {
-        let name = self.attempts.record(&self.began.name, ENDED)?;
-        provable_records::create(&self.attempts.store(), &name, ended).map(drop)
+        provable_records::create(&self.place.store(), &self.place.record(ENDED)?, ended).map(drop)
     }
 }
 
-fn held(lock: &std::path::Path) -> Result<bool, String> {
-    let why = |error: std::io::Error| format!("whether {} is held cannot be told: {error}", lock.display());
+/// Whether anyone holds `lock`.
+fn held(lock: &std::path::Path) -> Result<bool, Error> {
+    let why = |source| Error::Io {
+        op: "ask who holds",
+        path: lock.to_owned(),
+        source,
+    };
     match File::open(lock).map_err(why)?.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),

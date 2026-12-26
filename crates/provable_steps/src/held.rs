@@ -52,10 +52,19 @@ pub fn lent(file: &impl AsFd) -> io::Result<OwnedFd> {
     Ok(rustix::io::fcntl_dupfd_cloexec(file, LOWEST)?)
 }
 
+/// Whether the process `pid` exists (one that may not be signalled still counts).
+fn alive(pid: u32) -> bool {
+    // A record may name any number: one no process can have names none.
+    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
+        return false;
+    };
+    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
+}
+
 /// What to add to the name of a holder whose provable was process `pid`: nothing while that
 /// runs, and otherwise why the lock is held all the same.
 pub fn since_left(pid: u32) -> &'static str {
-    match crate::runs::alive(pid) {
+    match alive(pid) {
         true => "",
         false => " (its provable has ended, and something it started still runs)",
     }
@@ -65,6 +74,15 @@ pub fn since_left(pid: u32) -> &'static str {
 mod tests {
     use super::*;
     use std::fs::TryLockError;
+
+    /// A holder may have written any number.
+    #[test]
+    fn a_number_no_process_can_have_names_none() {
+        assert!(alive(std::process::id()));
+        for pid in [0, 1 << 31, u32::MAX] {
+            assert!(!alive(pid), "{pid}");
+        }
+    }
 
     /// A lock lent to another process is free as soon as its holder says so, though that
     /// process still has the file; left to it, only once it has closed the file.

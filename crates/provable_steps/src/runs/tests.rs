@@ -3,18 +3,15 @@ use crate::{ActsAs, State, timestamp};
 use provable_records::{DirectoryStore, Name, create};
 use std::time::SystemTime;
 
-/// A process id no process has: past the most either system gives.
-const GONE: u32 = 0x3fff_ffff;
-
 fn said<T: Serialize + Schema>(state: &Path, name: &str, record: &T) {
     create(&DirectoryStore::new(state), &Name::new(name).unwrap(), record).unwrap();
 }
 
-/// That the run `run` means to run `checks`, in the process `pid`.
-fn begin(state: &Path, run: &str, pid: u32, checks: &[&str]) {
+/// That the run `run` means to run `checks`.
+fn plan(state: &Path, run: &str, checks: &[&str]) {
     let record = RunRecord {
         run: run.into(),
-        pid,
+        pid: 1,
         started: timestamp(SystemTime::now()),
         command: "prove".into(),
         checks: checks.iter().map(|check| (*check).to_owned()).collect(),
@@ -45,16 +42,26 @@ fn end(state: &Path, run: &str, position: u32, step: &str) {
 }
 
 #[test]
-fn a_run_goes_on_ended_stopped_or_was_cut_short() {
+fn a_run_goes_on_ended_or_stopped() {
     let folder = tempfile::tempdir().unwrap();
     let state = folder.path();
-    let standing = |run: &str| Run::of(state, run).standing().unwrap();
+    let begin = || Going::begin(state, "prove", None).unwrap();
 
-    assert_eq!(standing("none"), None, "nothing was said of it");
-    begin(state, "on", std::process::id(), &["unit"]);
-    assert_eq!(standing("on"), Some(Standing::GoingOn));
+    assert_eq!(
+        Run::of(state, "none").standing().unwrap(),
+        None,
+        "nothing was said of it"
+    );
+    let going = begin();
+    let on = going.run.clone();
+    let stands = |run: &Run| (run.standing().unwrap().unwrap(), run.goes_on(), run.is_over());
+    assert_eq!(
+        stands(&on),
+        (Standing::GoingOn, true, false),
+        "before it says what it runs"
+    );
+    plan(state, &on.id, &["unit"]);
     // A step that has begun is named before it has a record.
-    let on = Run::of(state, "on");
     assert!(on.begun().unwrap().is_empty());
     fs::create_dir_all(on.folder.join("events")).unwrap();
     fs::write(on.events("unit"), "").unwrap();
@@ -62,53 +69,40 @@ fn a_run_goes_on_ended_stopped_or_was_cut_short() {
         (on.begun().unwrap(), on.steps().unwrap()),
         (vec!["unit".into()], vec![])
     );
-    // An `admit` is still at work when its last step has ended.
-    end(state, "on", 1, "unit");
-    assert_eq!(standing("on"), Some(Standing::GoingOn));
+    // It is still at work when its last step has ended, until it says so.
+    end(state, &on.id, 1, "unit");
+    assert_eq!(on.standing().unwrap(), Some(Standing::GoingOn));
+    going.end(&Ok(()));
+    assert_eq!(
+        stands(&on),
+        (Standing::Ended, false, true),
+        "though this process goes on"
+    );
 
-    begin(state, "cut", GONE, &["unit", "family"]);
-    assert_eq!(standing("cut"), Some(Standing::CutShort));
-    end(state, "cut", 1, "unit");
-    end(state, "cut", 2, "familyless");
-    assert_eq!(standing("cut"), Some(Standing::CutShort), "one check has no record");
-    end(state, "cut", 3, "family.a");
-    assert_eq!(standing("cut"), Some(Standing::Ended));
+    let failed = begin();
+    let run = failed.run.clone();
+    failed.end::<()>(&Err("no such flake".into()));
+    assert_eq!(stands(&run), (Standing::Stopped("no such flake".into()), false, true));
+}
 
-    // It said why, whatever else is there of it.
-    let stopped = RunStopped {
-        run: "failed".into(),
-        at: timestamp(SystemTime::now()),
-        why: "no such flake".into(),
-    };
-    said(state, "runs/failed/stopped.json", &stopped);
-    assert_eq!(standing("failed"), Some(Standing::Stopped(stopped)));
-
-    // One that never came to say what it runs.
-    let beginning = |run: &str, says_end| RunBeginning {
-        run: run.into(),
-        pid: GONE,
-        started: timestamp(SystemTime::now()),
-        command: "prove".into(),
-        attempt: None,
-        says_end,
-    };
-    said(state, "runs/early/beginning.json", &beginning("early", false));
-    assert_eq!(standing("early"), Some(Standing::CutShort));
-
-    // One that records its end has ended when it did so, and not when its steps have: this
-    // one was killed between two members of a family.
-    begin(state, "between", GONE, &["family"]);
-    end(state, "between", 1, "family.one");
-    assert_eq!(standing("between"), Some(Standing::Ended), "as far as its steps say");
-    said(state, "runs/between/beginning.json", &beginning("between", true));
-    assert_eq!(standing("between"), Some(Standing::CutShort));
-    // And one whose process goes on to make another run has ended all the same.
-    let ended = RunEnded {
-        run: "on".into(),
-        at: timestamp(SystemTime::now()),
-    };
-    said(state, "runs/on/ended.json", &ended);
-    assert_eq!(standing("on"), Some(Standing::Ended));
+/// A process number is given again, so it says nothing of a run: this test's own process has
+/// the number of each here, and nobody holds their locks.
+#[test]
+fn a_run_that_nobody_carries_out_was_cut_short_whatever_process_has_its_number() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path();
+    let cut_short = || Going::begin(state, "prove", None).unwrap().run;
+    // One that never came to say what it runs, and one whose steps all ended, which might
+    // have run another.
+    let early = cut_short();
+    let later = cut_short();
+    plan(state, &later.id, &["family"]);
+    end(state, &later.id, 1, "family.one");
+    for run in [early, later] {
+        assert_eq!(run.began().unwrap().unwrap().pid, std::process::id());
+        assert_eq!(run.standing().unwrap(), Some(Standing::CutShort));
+        assert!(run.is_over() && !run.goes_on());
+    }
 }
 
 #[test]
@@ -117,13 +111,13 @@ fn what_cannot_be_read_is_told_from_what_is_not_there() {
     let state = folder.path();
     assert_eq!(newest(state).unwrap(), [], "no run has begun here");
 
-    begin(state, "20260101T000000000Z-1", GONE, &[]);
-    begin(state, "20260102T000000000Z-1", GONE, &[]);
+    plan(state, "20260101T000000000Z-1", &[]);
+    plan(state, "20260102T000000000Z-1", &[]);
     let runs = newest(state).unwrap();
     assert_eq!(runs[0].id, "20260102T000000000Z-1", "the newest first");
     let run = &runs[0];
     assert_eq!(run.steps().unwrap(), []);
-    assert_eq!(run.stopped().unwrap(), None);
+    assert!(run.began().unwrap().is_none());
 
     end(state, &run.id, 100, "last");
     end(state, &run.id, 2, "second.one");
@@ -155,7 +149,7 @@ fn what_cannot_be_read_is_told_from_what_is_not_there() {
     );
 
     // A run's own record that cannot be read is no run that said nothing.
-    fs::write(run.folder.join("run.json"), r#"{"schema":"provable.run.v9"}"#).unwrap();
+    fs::write(run.folder.join("began.json"), r#"{"schema":"provable.attempt.v9"}"#).unwrap();
     assert!(matches!(run.standing(), Err(Error::Schema { .. })));
 }
 

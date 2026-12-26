@@ -998,11 +998,15 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
     let said = |file: &str| -> serde_json::Value {
         serde_json::from_slice(&fs::read(report.run_dir.join(file)).unwrap()).unwrap()
     };
-    let (beginning, begun) = (said("beginning.json"), said("run.json"));
-    assert_eq!(beginning["schema"], "provable.run_beginning.v2");
-    assert_eq!(beginning["pid"], std::process::id());
-    assert!(beginning["started"].as_str().unwrap() <= begun["started"].as_str().unwrap());
-    assert!(!report.run_dir.join("stopped.json").exists());
+    let (began, means) = (said("began.json"), said("run.json"));
+    assert_eq!(began["schema"], "provable.attempt.v2");
+    assert_eq!(
+        (&began["kind"], &began["name"]),
+        (&"run".into(), &report.run.as_str().into())
+    );
+    assert_eq!(began["pid"], std::process::id());
+    assert!(began["began"].as_str().unwrap() <= means["started"].as_str().unwrap());
+    assert_eq!(said("ended.json")["came"], "reported");
 
     // And one that ends with no report says why where a reader finds it, having never said
     // what it runs.
@@ -1015,9 +1019,12 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         .collect();
     runs.sort();
     let last = runs.last().unwrap();
-    assert!(last.join("beginning.json").is_file() && !last.join("run.json").exists());
-    let stopped: serde_json::Value = serde_json::from_slice(&fs::read(last.join("stopped.json")).unwrap()).unwrap();
-    assert_eq!(stopped["why"], why.as_str());
+    assert!(last.join("began.json").is_file() && !last.join("run.json").exists());
+    let ended: serde_json::Value = serde_json::from_slice(&fs::read(last.join("ended.json")).unwrap()).unwrap();
+    assert_eq!(
+        (&ended["came"], &ended["said"]),
+        (&"stopped".into(), &why.as_str().into())
+    );
 }
 
 /// The whole path through the real `nix` command: a flake with no inputs declares a check
@@ -1384,7 +1391,10 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     let stopped = fs::read_dir(state.path().join("runs"))
         .unwrap()
         .flatten()
-        .filter(|run| run.path().join("stopped.json").exists() && !run.path().join("run.json").exists())
+        .filter(|run| {
+            let run = provable_steps::runs::Run::of(state.path(), run.file_name().to_str().unwrap());
+            run.is_over() && run.record().unwrap().is_none()
+        })
         .count();
     assert_eq!((runs(), stopped), (before + 1, 1));
 }

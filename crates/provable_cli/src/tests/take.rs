@@ -136,7 +136,7 @@ impl Place {
     fn end(&self, attempt: &str, ended: &Ended) {
         let begun = attempts(&self.options.state, "main").unwrap();
         let began = begun.read(attempt).unwrap().unwrap().began;
-        begun.opened(began).end(ended).unwrap();
+        begun.at(attempt).opened(began).end(ended).unwrap();
     }
 }
 
@@ -157,7 +157,7 @@ fn a_take_killed_after_its_attempt_ended_ends_as_that_did() {
         ended.found.runs = vec!["run-0".into(), "run-1".into()];
         place.end(attempt, &ended);
         // The lock of an attempt that ended is asked nothing.
-        fs::remove_file(attempts(&place.options.state, "main").unwrap().lock(attempt)).unwrap();
+        fs::remove_file(attempts(&place.options.state, "main").unwrap().at(attempt).lock()).unwrap();
     });
     let mut again = |_: &Path, _: &str| -> Result<Ended, String> { panic!("it is held, and admits nothing") };
     // The first take after it says so, as it would have itself: whoever is told how a take
@@ -214,7 +214,7 @@ fn a_take_waits_for_the_push_of_the_one_that_was_killed() {
     place.killed(&|checkout, attempt| {
         let commit = head(checkout);
         began(state, attempt, &commit);
-        let lock = File::open(attempts(state, "main").unwrap().lock(attempt)).unwrap();
+        let lock = File::open(attempts(state, "main").unwrap().at(attempt).lock()).unwrap();
         lock.lock().unwrap();
         *pushing.borrow_mut() = Some((lock, commit));
     });
@@ -312,7 +312,7 @@ pub(super) fn on_record(
     let began = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600 + second);
     let name = provable_steps::stamp(began);
     let takes = crate::take::attempts(state, input).unwrap();
-    let (open, _) = takes.begin_as(name.clone(), began, work).unwrap();
+    let (open, _) = takes.begin_locked(&name, began, work).unwrap();
     if let Some((found, said)) = end {
         let ended = provable_steps::attempt::Ended {
             effect: None,

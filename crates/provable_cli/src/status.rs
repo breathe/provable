@@ -15,7 +15,8 @@
 
 use crate::stderr::Wrote;
 use provable_records::files;
-use provable_steps::runs::{self, Unread};
+use provable_steps::admission;
+use provable_steps::runs::{self, Run, Unread};
 use provable_steps::timestamp_of;
 use provable_steps::{State, StepRecord};
 use serde::Serialize;
@@ -657,6 +658,16 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Whether the attempt that `run`, in the state folder `state`, is a part of goes on.
+fn attempt_goes_on(state: &Path, run: &Run) -> bool {
+    let of = || {
+        let of = run.began().ok()??.work.attempt?;
+        let attempts = admission::attempts(state, &of.target).ok()?;
+        attempts.read(&of.name).ok()?
+    };
+    of().is_some_and(|attempt| attempt.ended.is_none() && matches!(attempt.running, Ok(true)))
+}
+
 fn repository(folder: &Path, now: i64) -> Repository {
     let state = folder.join(".provable");
     let mut repository = Repository {
@@ -691,9 +702,9 @@ fn repository(folder: &Path, now: i64) -> Repository {
         if repository.updated_at.is_none() {
             repository.updated_at = Some(record.started.clone());
         }
-        // A run is going on while the command that made it lives (an `admit` is running
-        // while it gates, after its checks ended); only the newest are asked.
-        if index < 20 && runs::alive(record.pid) {
+        // A run is said to go on while the attempt it is a part of does (an `admit` is
+        // running while it gates, after its checks ended); only the newest are asked.
+        if index < 20 && (run.goes_on() || attempt_goes_on(&state, run)) {
             repository.running.push(Running {
                 run: run.id.clone(),
                 command: record.command.clone(),

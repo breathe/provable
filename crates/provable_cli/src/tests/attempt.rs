@@ -265,7 +265,7 @@ fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
     *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
     place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
     // One beside it, by hand.
-    provable_observation::sample::begin_as(&place.state, "check", None).unwrap();
+    let _beside = provable_observation::sample::begin_as(&place.state, "check", None).unwrap();
 
     let mut seen = vec![];
     let ended = admit(&place.nix, &place.options, None, Some("live"), &mut |_| {
@@ -306,7 +306,8 @@ fn an_attempt_that_was_cut_short_keeps_its_runs() {
         name: "cut".into(),
     };
     // This test's process is there, as another's would be that was given the id since.
-    let (state, run) = provable_observation::sample::begin_as(&place.state, "admit", Some(&cut)).unwrap();
+    let (state, going) = provable_observation::sample::begin_as(&place.state, "admit", Some(&cut)).unwrap();
+    let run = going.run.id.clone();
     let events = provable_steps::runs::Run::of(&state, &run).events("unit");
     fs::create_dir_all(events.parent().unwrap()).unwrap();
     fs::write(&events, "").unwrap();
@@ -355,7 +356,7 @@ fn an_attempt_that_was_cut_short_is_settled_by_what_its_remotes_say() {
     // One whose channel's remote cannot be asked, and one that goes on.
     place.killed("unknown", 0, "/no/such/remote");
     place.killed("going", 0, "channels");
-    let going = File::create(place.attempts().lock("going")).unwrap();
+    let going = File::create(place.attempts().at("going").lock()).unwrap();
     going.lock().unwrap();
     assert_eq!(place.show(Some("going")).unwrap().state, Stands::Running);
 
@@ -444,12 +445,12 @@ fn an_attempt_whose_lock_cannot_be_asked_is_given_no_end() {
     for name in ["shut", "gone", "free"] {
         place.killed(name, 0, "channels");
     }
-    let shut = place.attempts().lock("shut");
+    let shut = place.attempts().at("shut").lock();
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
-    fs::remove_file(place.attempts().lock("gone")).unwrap();
+    fs::remove_file(place.attempts().at("gone").lock()).unwrap();
     for name in ["shut", "gone"] {
         let why = show(&place.repo, &place.state, "main", Some(name)).unwrap_err();
-        assert!(why.contains("is held cannot be told"), "{why}");
+        assert!(why.contains("ask who holds"), "{why}");
         // Nor is its name free.
         assert!(place.admit(name, 0).unwrap_err().contains("has no end on record"));
     }

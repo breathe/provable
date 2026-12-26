@@ -13,7 +13,7 @@
 //! one.
 
 use provable_steps::millis;
-use provable_steps::runs::{self, Run, Unread};
+use provable_steps::runs::{self, Run, Standing, Unread};
 use provable_steps::{State, StepRecord};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -98,10 +98,10 @@ pub fn runs(state: &Path, count: usize) -> Result<(Vec<RunSignal>, Unread), Stri
     Ok((signals, unread))
 }
 
-/// When a run began and which command it was, from `beginning.json`, else `run.json`.
+/// When a run began and which command it was, from `began.json`, else `run.json`.
 fn beginning(run: &Run, unread: &mut Unread) -> Option<(String, String)> {
-    if let Some(began) = unread.or_count(&run.folder, run.beginning())? {
-        return Some((began.started, began.command));
+    if let Some(began) = unread.or_count(&run.folder, run.began())? {
+        return Some((began.began, began.of));
     }
     let record = unread.or_count(&run.folder, run.record())??;
     Some((record.started, record.command))
@@ -131,8 +131,10 @@ fn run_signal(run: &Run, unread: &mut Unread) -> Option<RunSignal> {
         },
     };
     // One that is there and cannot be read says that the run stopped, all the same.
-    let cut_short = !matches!(run.stopped(), Ok(None))
-        || steps.is_empty()
+    let cut_short = matches!(
+        run.standing(),
+        Ok(Some(Standing::Stopped(_) | Standing::CutShort)) | Err(_)
+    ) || steps.is_empty()
         || (failed.is_none()
             && steps.iter().any(|step| {
                 matches!(step.state, State::NotStarted | State::Uncertain) || ended(step).is_none() || interrupted(step)
@@ -486,8 +488,12 @@ mod tests {
 
     fn begin(state: &Path, run: &str, command: &str, started: &str) {
         write(
-            state.join("runs").join(run).join("beginning.json"),
-            &json!({ "schema": "provable.run_beginning.v1", "run": run, "pid": 1, "started": started, "command": command }),
+            state.join("runs").join(run).join("began.json"),
+            &json!({ "schema": "provable.attempt.v2", "kind": "run", "of": command, "name": run, "pid": 1, "began": started }),
+        );
+        write(
+            state.join("runs").join(run).join("ended.json"),
+            &json!({ "schema": "provable.attempt_end.v2", "said": "", "ended": started, "came": "reported" }),
         );
     }
 

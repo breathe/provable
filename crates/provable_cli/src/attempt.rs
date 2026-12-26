@@ -281,7 +281,7 @@ fn cut_short(flake: &Path, state: &Path, began: &Began, settled_by: Option<&str>
 fn settle(flake: &Path, state: &Path, target: &str, by: &str) -> Result<(), String> {
     let attempts = admission::attempts(state, target).map_err(|e| e.to_string())?;
     for open in attempts.all().map_err(|e| e.to_string())? {
-        if open.ended.is_some() || open.running == Ok(true) {
+        if open.ended.is_some() || matches!(open.running, Ok(true)) {
             continue;
         }
         if let Err(why) = settle_one(flake, state, &attempts, &open, by) {
@@ -307,7 +307,7 @@ fn settle_one(
     if let Some(ended) = &open.ended {
         return Ok(ended.clone());
     }
-    if open.running.clone()? {
+    if *open.running.as_ref().map_err(Error::to_string)? {
         return Err(format!("it goes on (process {})", open.began.pid));
     }
     let ended = cut_short(flake, state, &open.began, Some(by));
@@ -315,7 +315,7 @@ fn settle_one(
         return Err(ended.said);
     }
     let name = &open.began.name;
-    match attempts.opened(open.began.clone()).end(&ended) {
+    match attempts.at(name).opened(open.began.clone()).end(&ended) {
         Ok(()) => {
             eprintln!("provable admit: an earlier attempt, {name:?}, was {}", ended.said);
             Ok(ended)
@@ -338,8 +338,8 @@ pub fn settled(flake: &Path, state: &Path, target: &str, name: &str, by: &str) -
     let attempts = admission::attempts(state, target).map_err(failed)?;
     let read = || attempts.read(name).map_err(failed);
     let Some(mut open) = read()? else { return Ok(None) };
-    if open.running == Ok(true) {
-        let path = attempts.lock(name);
+    if matches!(open.running, Ok(true)) {
+        let path = attempts.at(name).lock();
         std::fs::File::open(&path)
             .and_then(|lock| lock.lock_shared())
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -440,7 +440,7 @@ impl Part {
     fn read(run: &Run, running: bool) -> Result<Part, String> {
         let why = |error: Error| error.to_string();
         let standing = run.standing().map_err(why)?.ok_or("its records are not there")?;
-        let (beginning, record) = (run.beginning().map_err(why)?, run.record().map_err(why)?);
+        let (beginning, record) = (run.began().map_err(why)?, run.record().map_err(why)?);
         let ended = run.steps().map_err(why)?;
         let mut steps = run.begun().map_err(why)?;
         // What was seen of an old run is let go, and its steps' records are kept.
@@ -450,8 +450,8 @@ impl Part {
         let state = |name: &String| Some(ended.iter().find(|step| &step.step == name)?.read().ok()?.state);
         Ok(Part {
             run: run.id.clone(),
-            command: beginning.as_ref().map(|beginning| beginning.command.clone()),
-            started: beginning.map(|beginning| beginning.started),
+            command: beginning.as_ref().map(|beginning| beginning.of.clone()),
+            started: beginning.map(|beginning| beginning.began),
             state: match &standing {
                 Standing::GoingOn if !running => RunStands::CutShort,
                 Standing::GoingOn if record.is_none() => RunStands::Beginning,
@@ -461,7 +461,7 @@ impl Part {
                 Standing::CutShort => RunStands::CutShort,
             },
             why: match standing {
-                Standing::Stopped(stopped) => Some(stopped.why),
+                Standing::Stopped(why) => Some(why),
                 _ => None,
             },
             checks: record.map(|record| record.checks).unwrap_or_default(),
