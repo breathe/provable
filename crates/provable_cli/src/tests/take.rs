@@ -1,21 +1,25 @@
 //! How a take ends, by how the attempt that admits its commit did (`crate::take`).
 
 use super::*;
-use crate::take::{TakeEnded, TakeOptions, TakeRecord, Took, takes};
-use provable_steps::attempt::{self, Began, Branch, Came, Ended, Has};
+use crate::take::{Found, Made, TakeOptions, TakeRecord, Taking, Took, takes};
+use provable_steps::admission::{self, Admission, Branch, Came, Ended, Has, attempts};
 
 /// An attempt that ended so, of a target with no channel: its branch has the commit when it
 /// was admitted, and not otherwise.
 pub(super) fn attempt_that(came: Came, said: &str) -> Ended {
-    Ended {
+    let found = admission::Found {
         came,
-        said: said.into(),
         channel: None,
         branch: Some(if came == Came::Admitted { Has::Yes } else { Has::No }),
         admission: None,
         runs: vec![],
+    };
+    Ended {
+        effect: found.effect(),
+        said: said.into(),
         ended: "2026-01-01T00:00:01.000Z".into(),
         settled_by: None,
+        found,
     }
 }
 
@@ -33,22 +37,16 @@ pub(super) fn ran(state: &Path, name: &str, failed: &[String]) {
 
 /// The attempt `name` to admit `commit`, begun, whose process nobody holds the lock of.
 pub(super) fn began(state: &Path, name: &str, commit: &str) {
-    let began = Began {
-        target: "main".into(),
-        name: name.into(),
+    let work = Admission {
         commit: commit.into(),
-        pid: 1,
-        began: "2026-01-01T00:00:00.000Z".into(),
         channel: None,
         branch: Some(Branch {
             remote: "origin".into(),
             branch: "main".into(),
         }),
     };
-    let store = DirectoryStore::new(state);
-    let record = attempt::record("main", name, "began.json").unwrap();
-    provable_records::create(&store, &record, &began).unwrap();
-    File::create(attempt::lock(state, "main", name)).unwrap();
+    let begun = attempts(state, "main").unwrap();
+    drop(begun.begin_locked(name, std::time::UNIX_EPOCH, work).unwrap());
 }
 
 /// A repository whose lock is behind the commit its input's channel names.
@@ -136,8 +134,9 @@ impl Place {
     }
 
     fn end(&self, attempt: &str, ended: &Ended) {
-        let record = attempt::record("main", attempt, "ended.json").unwrap();
-        provable_records::create(&DirectoryStore::new(&self.options.state), &record, ended).unwrap();
+        let begun = attempts(&self.options.state, "main").unwrap();
+        let began = begun.read(attempt).unwrap().unwrap().began;
+        begun.opened(began).end(ended).unwrap();
     }
 }
 
@@ -154,13 +153,11 @@ fn a_take_killed_after_its_attempt_ended_ends_as_that_did() {
     place.killed(&|checkout, attempt| {
         began(&place.options.state, attempt, &head(checkout));
         ran(&place.options.state, "run-1", &["unit".into()]);
-        let ended = Ended {
-            runs: vec!["run-0".into(), "run-1".into()],
-            ..attempt_that(Came::ChecksFailed, "a check did not pass")
-        };
+        let mut ended = attempt_that(Came::ChecksFailed, "a check did not pass");
+        ended.found.runs = vec!["run-0".into(), "run-1".into()];
         place.end(attempt, &ended);
         // The lock of an attempt that ended is asked nothing.
-        fs::remove_file(attempt::lock(&place.options.state, "main", attempt)).unwrap();
+        fs::remove_file(attempts(&place.options.state, "main").unwrap().lock(attempt)).unwrap();
     });
     let mut again = |_: &Path, _: &str| -> Result<Ended, String> { panic!("it is held, and admits nothing") };
     // The first take after it says so, as it would have itself: whoever is told how a take
@@ -173,7 +170,7 @@ fn a_take_killed_after_its_attempt_ended_ends_as_that_did() {
     };
     assert_eq!(settled, held);
     assert!(
-        matches!(&held.ended, TakeEnded::ChecksFailed { failed, commit } if failed == &["unit"] && commit.run.as_deref() == Some("run-1")),
+        held.ended.found.failed == ["unit"] && held.ended.found.run.as_deref() == Some("run-1"),
         "{held:?}"
     );
 }
@@ -190,17 +187,17 @@ fn a_take_whose_attempt_was_cut_short_is_settled_with_it() {
     let mut nothing = |_: &Path, _: &str| -> Result<Ended, String> { panic!("it admits nothing") };
     let why = place.take(&mut nothing).unwrap_err();
     assert!(why.contains("ended cannot be told"), "{why}");
-    assert!(takes(state, "dep").is_empty() && state.join("take/dep.begun.json").exists());
+    assert!(takes(state, "dep").is_empty() && crate::take::open(state, "dep").is_some());
 
     fs::rename(&away, &place.origin).unwrap();
     let settled = place.settled();
     assert!(
-        matches!(settled.ended, TakeEnded::Interrupted { .. })
-            && settled.said.contains("the branch does not have the commit"),
+        settled.ended.found.came.name() == "cut_short"
+            && settled.ended.said.contains("the branch does not have the commit"),
         "{settled:?}"
     );
-    assert!(!state.join("take/dep.begun.json").exists());
-    let of = attempt::all(state, "main").unwrap();
+    assert_eq!(crate::take::open(state, "dep"), None);
+    let of = attempts(state, "main").unwrap().all().unwrap();
     assert_eq!(
         of[0].ended.as_ref().unwrap().settled_by.as_deref(),
         Some("a later take of dep")
@@ -217,7 +214,7 @@ fn a_take_waits_for_the_push_of_the_one_that_was_killed() {
     place.killed(&|checkout, attempt| {
         let commit = head(checkout);
         began(state, attempt, &commit);
-        let lock = File::open(attempt::lock(state, "main", attempt)).unwrap();
+        let lock = File::open(attempts(state, "main").unwrap().lock(attempt)).unwrap();
         lock.lock().unwrap();
         *pushing.borrow_mut() = Some((lock, commit));
     });
@@ -235,7 +232,7 @@ fn a_take_waits_for_the_push_of_the_one_that_was_killed() {
     });
     let Took::Tried(record) = took else { panic!("{took:?}") };
     assert!(
-        matches!(&record.ended, TakeEnded::Admitted { commit: made } if made.made == commit),
+        record.ended.found.came.name() == "admitted" && record.began.work.made.as_ref().unwrap().commit == commit,
         "{record:?}"
     );
 }
@@ -247,19 +244,19 @@ fn a_take_ends_as_its_attempt_did() {
     let cases = [
         (Came::Admitted, None, yes, "admitted", false),
         // Its channel moved and its branch did not, and the other way.
-        (Came::NotPublished, yes, no, "admitted_not_pushed", false),
-        (Came::NotPublished, None, no, "admitted_not_pushed", false),
-        (Came::NotPublished, no, no, "channel_not_published", false),
-        (Came::NotPublished, no, yes, "channel_not_published", false),
+        (Came::NotPublished, yes, no, "not_published", false),
+        (Came::NotPublished, None, no, "not_published", false),
+        (Came::NotPublished, no, no, "not_published", false),
+        (Came::NotPublished, no, yes, "not_published", false),
         (Came::NotPublished, yes, yes, "admitted", false),
-        (Came::OffLine, None, None, "channel_not_published", false),
-        (Came::Refused, None, None, "gate_refused", true),
+        (Came::OffLine, None, None, "off_line", false),
+        (Came::Refused, None, None, "refused", true),
         (Came::BuildsFailed, None, None, "builds_failed", true),
         (Came::ChecksFailed, None, None, "checks_failed", true),
         (Came::Interrupted, None, None, "interrupted", false),
         // The branch moved and the channel did not, whatever ended it.
-        (Came::Error, no, yes, "channel_not_published", false),
-        (Came::CutShort, no, yes, "channel_not_published", false),
+        (Came::Error, no, yes, "not_published", false),
+        (Came::CutShort, no, yes, "not_published", false),
         // It failed, and before that the branch had moved.
         (Came::Error, None, yes, "admitted", false),
         (Came::Error, None, no, "error", false),
@@ -272,19 +269,59 @@ fn a_take_ends_as_its_attempt_did() {
             ..place.options.clone()
         };
         let mut admit = |_: &Path, _: &str| {
-            Ok(Ended {
-                channel,
-                branch,
-                ..attempt_that(came, "what it said")
-            })
+            let mut ended = attempt_that(came, "what it said");
+            (ended.found.channel, ended.found.branch) = (channel, branch);
+            Ok(ended)
         };
         let took = crate::take::take(&place.nix, &options, &mut admit, &mut |_, _, _| Ok(())).unwrap();
         fs::remove_dir_all(&options.state).unwrap();
         let Took::Tried(record) = took else { panic!("{took:?}") };
         assert_eq!(
-            (record.ended.name(), record.ended.holds()),
+            (record.ended.found.came.name().as_str(), record.ended.found.came.holds()),
             (ended, holds),
             "{came:?} {channel:?} {branch:?}"
         );
     }
+}
+
+/// What a take of `commit` begins with.
+pub(super) fn taking(commit: &str) -> Taking {
+    Taking {
+        commit: commit.into(),
+        channel_commit: "d".repeat(40),
+        from: "a".repeat(40),
+        branch: "main".into(),
+        branch_at: "b".repeat(40),
+        made: Some(Made {
+            commit: "e".repeat(40),
+            moved: vec!["flake.lock".into()],
+        }),
+        span: None,
+        span_unread: None,
+    }
+}
+
+/// A take of `input` that began at `second`, on record in `state`, and the record of its end
+/// when it has one: what it `found`, and what was said of that.
+pub(super) fn on_record(
+    state: &Path,
+    (input, second): (&str, u64),
+    work: Taking,
+    end: Option<(Found, &str)>,
+) -> PathBuf {
+    let began = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600 + second);
+    let name = provable_steps::stamp(began);
+    let takes = crate::take::attempts(state, input).unwrap();
+    let (open, _) = takes.begin_as(name.clone(), began, work).unwrap();
+    if let Some((found, said)) = end {
+        let ended = provable_steps::attempt::Ended {
+            effect: None,
+            said: said.into(),
+            ended: provable_steps::timestamp(began),
+            settled_by: None,
+            found,
+        };
+        open.end(&ended).unwrap();
+    }
+    crate::take::recorded_as(state, input, &name)
 }

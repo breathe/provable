@@ -1,16 +1,16 @@
 //! What `provable admit` keeps of each attempt, so that whoever started one can learn what
 //! came of it though both processes ended meanwhile (docs/design.md, The gate). The records
-//! are `provable_steps::attempt`'s.
+//! are `provable_steps::admission`'s.
 
 use crate::admit::{AdmitOptions, Begun, Step};
 use crate::channel::Published;
 use crate::nix::{Land, Nix, Target, Turn};
-use provable_records::{Created, DirectoryStore, Error, Schema};
-use provable_steps::attempt::{self, Attempt, Began, Branch, Came, Channel, Ended, Has};
+use provable_records::{Error, Schema};
+use provable_steps::admission::{self, Admission, Attempt, Began, Branch, Came, Channel, Ended, Found, Has};
+use provable_steps::attempt::{Attempts, NotBegun, Open};
 use provable_steps::runs::{Run, Standing};
 use provable_steps::{State, timestamp};
 use serde::Serialize;
-use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -33,12 +33,12 @@ pub fn admit(
         options,
         onto,
         &mut |target, onto, commit| {
-            let (began, turn) = begin(state, (&options.target, target), onto, name, commit)?;
-            if let Err(why) = settle(&options.flake, state, &options.target, &began.name) {
+            let (begun, turn) = begin(state, (&options.target, target), onto, name, commit)?;
+            if let Err(why) = settle(&options.flake, state, &options.target, &begun.began.name) {
                 eprintln!("provable admit: an earlier attempt could not be settled: {why}");
             }
-            let attempt = began.of();
-            open = Some((began, turn.clone()));
+            let attempt = begun.began.reference();
+            open = Some((begun, turn.clone()));
             Ok(Some(Begun { turn, attempt }))
         },
         &mut |step| {
@@ -47,15 +47,13 @@ pub fn admit(
         },
     );
     // The turn is held until the end is on record.
-    let Some((began, _turn)) = open else {
+    let Some((open, _turn)) = open else {
         return Err(came.err().unwrap_or_else(|| "no attempt began".into()));
     };
-    let ended = heard.end(came, &options.flake, state, &began);
-    if let Err(why) = end(state, &began, &ended) {
-        eprintln!(
-            "provable admit: how the attempt {:?} ended is not recorded: {why}",
-            began.name
-        );
+    let name = open.began.name.clone();
+    let ended = heard.end(came, &options.flake, state, &open.began);
+    if let Err(why) = open.end(&ended) {
+        eprintln!("provable admit: how the attempt {name:?} ended is not recorded: {why}");
     }
     Ok(ended)
 }
@@ -68,19 +66,19 @@ fn begin(
     onto: Option<&Land>,
     name: Option<&str>,
     commit: &str,
-) -> Result<(Began, Turn), String> {
+) -> Result<(Open<Admission>, Turn), String> {
     let now = SystemTime::now();
     let name = match name {
         Some(name) if name.contains('/') => return Err(format!("an attempt's name holds no '/': {name:?}")),
         Some(name) => name.to_owned(),
         None => provable_steps::runs::run_id(now),
     };
-    let record = attempt::record(target, &name, "began.json").map_err(|e| e.to_string())?;
-    match attempt::read(state, target, &name) {
+    let attempts = admission::attempts(state, target).map_err(|e| e.to_string())?;
+    match attempts.read(&name) {
         Ok(Some(before)) => {
-            let of = match before.began.commit == commit {
+            let of = match before.began.work.commit == commit {
                 true => "this commit".to_owned(),
-                false => format!("{}, and this is {commit}", before.began.commit),
+                false => format!("{}, and this is {commit}", before.began.work.commit),
             };
             return Err(format!(
                 "the attempt {name:?} on {target} was made at {} for {of}; it {}. Another attempt takes another name",
@@ -95,25 +93,8 @@ fn begin(
             ));
         }
     }
-    let path = attempt::lock(state, target, &name);
-    let at = |error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
-    let lock = std::fs::File::create(&path).map_err(at)?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            return Err(format!(
-                "the attempt {name:?} on {target} is being begun by another process"
-            ));
-        }
-        Err(TryLockError::Error(error)) => return Err(at(error)),
-    }
-    let began = Began {
-        target: target.to_owned(),
-        name,
+    let work = Admission {
         commit: commit.to_owned(),
-        pid: std::process::id(),
-        began: timestamp(now),
         channel: declared.has_channel().then(|| Channel {
             remote: declared.channel_remote.clone(),
             keys: declared.channel_keys.clone(),
@@ -123,8 +104,13 @@ fn begin(
             branch: land.branch.clone(),
         }),
     };
-    provable_records::create(&DirectoryStore::new(state), &record, &began).map_err(|e| format!("{record}: {e}"))?;
-    Ok((began, Turn(Arc::new(lock))))
+    match attempts.begin_locked(&name, now, work) {
+        Ok((open, lock)) => Ok((open, Turn(Arc::new(lock)))),
+        Err(NotBegun::Beginning) => Err(format!(
+            "the attempt {name:?} on {target} is being begun by another process"
+        )),
+        Err(NotBegun::Failed(why)) => Err(why),
+    }
 }
 
 /// How an attempt stands, in a few words.
@@ -137,9 +123,15 @@ fn stands(attempt: &Attempt) -> String {
     }
 }
 
-fn end(state: &Path, began: &Began, ended: &Ended) -> Result<Created, Error> {
-    let record = attempt::record(&began.target, &began.name, "ended.json")?;
-    provable_records::create(&DirectoryStore::new(state), &record, ended)
+/// The end of an attempt that `found` this, for a person `said`.
+fn ended(found: Found, said: String, settled_by: Option<&str>) -> Ended {
+    Ended {
+        effect: found.effect(),
+        said,
+        ended: timestamp(SystemTime::now()),
+        settled_by: settled_by.map(str::to_owned),
+        found,
+    }
 }
 
 /// What an attempt's steps said, gathered as each ends.
@@ -188,25 +180,24 @@ impl Heard {
             channel = channel.or_else(|| has_channel(flake, began));
             branch = branch.or_else(|| has_branch(flake, began));
         }
-        Ended {
+        let said = match short {
+            Some(short) => format!("{said}: {short}"),
+            None => said,
+        };
+        let found = Found {
             came,
-            said: match short {
-                Some(short) => format!("{said}: {short}"),
-                None => said,
-            },
             channel,
             branch,
             admission: self.admission,
             runs: runs_of(state, began),
-            ended: timestamp(SystemTime::now()),
-            settled_by: None,
-        }
+        };
+        ended(found, said, None)
     }
 }
 
 /// The runs that name the attempt `began`, by their ids.
 fn runs_of(state: &Path, began: &Began) -> Vec<String> {
-    match attempt::runs(state, &began.of()) {
+    match admission::runs(state, &began.reference()) {
         Ok((runs, _)) => runs.into_iter().map(|run| run.id).collect(),
         Err(why) => {
             eprintln!(
@@ -220,15 +211,15 @@ fn runs_of(state: &Path, began: &Began) -> Vec<String> {
 
 /// Whether the channel `began` was to move has named its commit, as its remote says now.
 fn has_channel(flake: &Path, began: &Began) -> Option<Has> {
-    let Channel { remote, keys } = began.channel.as_ref()?;
-    let named = crate::channel::has_named(flake, &began.target, &began.commit, remote.as_deref(), keys);
+    let Channel { remote, keys } = began.work.channel.as_ref()?;
+    let named = crate::channel::has_named(flake, &began.of, &began.work.commit, remote.as_deref(), keys);
     Some(seen(began, "the channel", named))
 }
 
 /// Whether the branch `began` was to land on has its commit, as its remote says now.
 fn has_branch(flake: &Path, began: &Began) -> Option<Has> {
-    let Branch { remote, branch } = began.branch.as_ref()?;
-    let there = crate::git::branch_has(flake, remote, branch, &began.commit);
+    let Branch { remote, branch } = began.work.branch.as_ref()?;
+    let there = crate::git::branch_has(flake, remote, branch, &began.work.commit);
     Some(seen(began, "the branch", there))
 }
 
@@ -256,7 +247,7 @@ fn seen(began: &Began, what: &str, asked: Result<bool, String>) -> Has {
         Err(why) => {
             eprintln!(
                 "provable: whether {what} of {} has {} could not be asked: {why}",
-                began.target, began.commit
+                began.of, began.work.commit
             );
             Has::Unknown
         }
@@ -275,26 +266,25 @@ fn cut_short(flake: &Path, state: &Path, began: &Began, settled_by: Option<&str>
             None => continue,
         });
     }
-    Ended {
+    let found = Found {
         came: Came::CutShort,
-        said,
         channel,
         branch,
         admission: None,
         runs: runs_of(state, began),
-        ended: timestamp(SystemTime::now()),
-        settled_by: settled_by.map(str::to_owned),
-    }
+    };
+    ended(found, said, settled_by)
 }
 
 /// Settle each attempt on `target` that was cut short. One that cannot be asked stays open, for
 /// the next to settle.
 fn settle(flake: &Path, state: &Path, target: &str, by: &str) -> Result<(), String> {
-    for open in attempt::all(state, target).map_err(|e| e.to_string())? {
+    let attempts = admission::attempts(state, target).map_err(|e| e.to_string())?;
+    for open in attempts.all().map_err(|e| e.to_string())? {
         if open.ended.is_some() || open.running == Ok(true) {
             continue;
         }
-        if let Err(why) = settle_one(flake, state, &open, by) {
+        if let Err(why) = settle_one(flake, state, &attempts, &open, by) {
             eprintln!(
                 "provable admit: an earlier attempt, {:?}, stays open: {why}",
                 open.began.name
@@ -307,7 +297,13 @@ fn settle(flake: &Path, state: &Path, target: &str, by: &str) -> Result<(), Stri
 /// How `open` ended. Where it was cut short that is looked for in what it moved, and recorded
 /// as `by` found it. It is an error while a push of it may go on, and where its remote cannot
 /// be asked: an end is written once.
-fn settle_one(flake: &Path, state: &Path, open: &Attempt, by: &str) -> Result<Ended, String> {
+fn settle_one(
+    flake: &Path,
+    state: &Path,
+    attempts: &Attempts<Admission>,
+    open: &Attempt,
+    by: &str,
+) -> Result<Ended, String> {
     if let Some(ended) = &open.ended {
         return Ok(ended.clone());
     }
@@ -315,19 +311,18 @@ fn settle_one(flake: &Path, state: &Path, open: &Attempt, by: &str) -> Result<En
         return Err(format!("it goes on (process {})", open.began.pid));
     }
     let ended = cut_short(flake, state, &open.began, Some(by));
-    if [ended.channel, ended.branch].contains(&Some(Has::Unknown)) {
+    if [ended.found.channel, ended.found.branch].contains(&Some(Has::Unknown)) {
         return Err(ended.said);
     }
-    match end(state, &open.began, &ended) {
-        Ok(_) => {
-            eprintln!(
-                "provable admit: an earlier attempt, {:?}, was {}",
-                open.began.name, ended.said
-            );
+    let name = &open.began.name;
+    match attempts.opened(open.began.clone()).end(&ended) {
+        Ok(()) => {
+            eprintln!("provable admit: an earlier attempt, {name:?}, was {}", ended.said);
             Ok(ended)
         }
         // Another settled it in the same moment.
-        Err(Error::Conflict { .. }) => attempt::read(state, &open.began.target, &open.began.name)
+        Err(Error::Conflict { .. }) => attempts
+            .read(name)
             .map_err(|e| e.to_string())?
             .and_then(|settled| settled.ended)
             .ok_or_else(|| "its end is there and cannot be read".into()),
@@ -339,16 +334,18 @@ fn settle_one(flake: &Path, state: &Path, open: &Attempt, by: &str) -> Result<En
 /// own and was cut short: what it began is waited for, and then it is settled. None when it
 /// never began, so nothing of it moved anything.
 pub fn settled(flake: &Path, state: &Path, target: &str, name: &str, by: &str) -> Result<Option<Ended>, String> {
-    let read = || attempt::read(state, target, name).map_err(|e| format!("the attempt {name:?} on {target}: {e}"));
+    let failed = |e: Error| format!("the attempt {name:?} on {target}: {e}");
+    let attempts = admission::attempts(state, target).map_err(failed)?;
+    let read = || attempts.read(name).map_err(failed);
     let Some(mut open) = read()? else { return Ok(None) };
     if open.running == Ok(true) {
-        let path = attempt::lock(state, target, name);
+        let path = attempts.lock(name);
         std::fs::File::open(&path)
             .and_then(|lock| lock.lock_shared())
             .map_err(|e| format!("{}: {e}", path.display()))?;
         open = read()?.ok_or_else(|| format!("the attempt {name:?} on {target} was there and is not"))?;
     }
-    settle_one(flake, state, &open, by)
+    settle_one(flake, state, &attempts, &open, by)
         .map(Some)
         .map_err(|why| format!("how the attempt {name:?} on {target} ended cannot be told: {why}"))
 }
@@ -381,7 +378,7 @@ pub enum Stands {
 }
 
 impl Schema for Shown {
-    const SCHEMA: &'static str = "provable.attempt_shown.v2";
+    const SCHEMA: &'static str = "provable.attempt_shown.v3";
 }
 
 /// One run of an attempt.
@@ -482,17 +479,15 @@ impl Part {
 impl Shown {
     /// For a person.
     pub fn said(&self) -> String {
-        let Began {
-            name, target, commit, ..
-        } = &self.began;
+        let Began { name, of, work, .. } = &self.began;
         let stands = match (&self.end, self.state) {
             (Some(end), Stands::Ended) => format!("ended at {}: {}", end.ended, end.said),
             (Some(end), _) => format!("was {}", end.said),
             (None, _) => format!("goes on (process {})", self.began.pid),
         };
         let mut said = format!(
-            "{name} on {target}, of {commit}, began at {} and {stands}",
-            self.began.began
+            "{name} on {of}, of {}, began at {} and {stands}",
+            work.commit, self.began.began
         );
         for part in &self.runs {
             said.push_str(&format!("\n  run {}", part.run));
@@ -503,9 +498,10 @@ impl Shown {
 
 /// The attempt `name` on `target`, or the newest; nothing when there is none.
 pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Result<Option<Shown>, String> {
+    let attempts = admission::attempts(state, target).map_err(|e| e.to_string())?;
     let found = match name {
-        Some(name) => attempt::read(state, target, name),
-        None => attempt::all(state, target).map(|mut all| all.pop()),
+        Some(name) => attempts.read(name),
+        None => attempts.all().map(|mut all| all.pop()),
     };
     let Some(Attempt { began, ended, running }) = found.map_err(|e| e.to_string())? else {
         return Ok(None);
@@ -517,14 +513,7 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
         (None, Err(why)) => return Err(format!("{} on {target} has no end on record, and {why}", began.name)),
     };
     let folder = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?;
-    let (mut runs, unread) = attempt::runs(&folder, &began.of()).map_err(|e| e.to_string())?;
-    // Runs did not name their attempt at first: then its end alone says which they were.
-    for id in end.iter().flat_map(|end| &end.runs) {
-        if !runs.iter().any(|run| &run.id == id) {
-            runs.push(Run::of(&folder, id));
-        }
-    }
-    runs.sort_by(|a, b| a.id.cmp(&b.id));
+    let (runs, unread) = admission::runs(&folder, &began.reference()).map_err(|e| e.to_string())?;
     let running = stands == Stands::Running;
     Ok(Some(Shown {
         began,

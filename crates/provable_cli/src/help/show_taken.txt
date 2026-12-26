@@ -3,7 +3,7 @@ machine. It asks no remote and reads no lock file.
 
   INPUT     The flake input
   DIR ...   The repositories' folders. Default: .
-  --json    Print one JSON document (provable.taken.v1)
+  --json    Print one JSON document (provable.taken.v2)
 
 It names the newest commit of the input that any of them tried, then says of each
 repository that it is at that commit, holds it (refused, and why), is not yet at it (the

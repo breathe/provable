@@ -4,7 +4,8 @@
 use super::*;
 use crate::change::State;
 use crate::converge::{Around, Converged, converge, said};
-use crate::take::{Made, TakeEnded, TakeRecord};
+use crate::take::{Came, Found, Unmade};
+use provable_steps::admission::Came::{Error, Interrupted, NotPublished, OffLine, Refused};
 
 /// Repositories that have all run on one machine. Their folders sort against the order they
 /// take each other in: `tool` is taken by `middle`, and `middle` by `app`.
@@ -68,43 +69,16 @@ impl Machine {
         run_in(&folder, "git", &["update-ref", reference, moved.trim()]);
     }
 
-    /// A take of `commit` of `input`, as `name` records it.
-    fn record(&self, name: &str, record: &str, input: &str, commit: &str, ended: TakeEnded, said: &str) {
-        let zeros = "0".repeat(40);
-        let taken = TakeRecord {
-            input: input.into(),
-            commit: commit.into(),
-            channel_commit: zeros.clone(),
-            from: zeros.clone(),
-            branch: "main".into(),
-            branch_at: zeros,
-            at: "2026-01-01T00:00:00.000Z".into(),
-            said: said.into(),
-            span: None,
-            span_unread: None,
-            differed: vec![],
-            ended,
-        };
-        let store = DirectoryStore::new(self.at(name).join(".provable"));
-        let record = provable_records::Name::new(record).unwrap();
-        provable_records::create(&store, &record, &taken).unwrap();
+    /// A take of `commit` of `input` that `name` began at `second`, and its record: how it
+    /// ended when it has, and what was said of that.
+    fn record(&self, name: &str, second: u64, input: &str, commit: &str, end: Option<(Came, &str)>) -> PathBuf {
+        let end = end.map(|(came, said)| (Found::of(came), said));
+        let state = self.at(name).join(".provable");
+        take::on_record(&state, (input, second), take::taking(commit), end)
     }
 
     fn took(&self, name: &str, input: &str, commit: &str) {
-        let made = Made {
-            made: "1".repeat(40),
-            moved: vec![],
-            run: None,
-        };
-        let record = format!("takes/{input}/1-{}.json", &commit[..12]);
-        self.record(
-            name,
-            &record,
-            input,
-            commit,
-            TakeEnded::Admitted { commit: made },
-            "admitted",
-        );
+        self.record(name, 1, input, commit, Some((Came::ADMITTED, "admitted")));
     }
 
     fn look(&self, machines: &[(String, Result<serde_json::Value, String>)]) -> Converged {
@@ -152,8 +126,7 @@ fn what_is_behind_is_named_once_until_all_have_come() {
 
     // The first moves, and nobody has taken it yet. The one that takes it has begun to.
     let next = machine.admits("tool", "two", None);
-    let (error, begun) = (TakeEnded::Error, "take/tool.begun.json");
-    machine.record("middle", begun, "tool", &next, error, "");
+    machine.record("middle", 2, "tool", &next, None);
     let found = machine.look(&deploys_at(&app));
     assert_eq!(each(&found), [("tool", "taken", "middle", State::Waiting)]);
     assert_eq!(found.stands, State::Waiting);
@@ -165,10 +138,15 @@ fn what_is_behind_is_named_once_until_all_have_come() {
     assert_eq!(waits.act, "middle takes it by itself at its next look");
 
     // Its take fails, which wants a commit: that is said with what the take said.
-    fs::remove_file(machine.at("middle").join(".provable").join(begun)).unwrap();
-    let record = format!("takes/tool/2-{}.json", &next[..12]);
+    fs::remove_dir_all(machine.at("middle").join(".provable/attempts/take")).unwrap();
     let failed = "checks failed: unit";
-    machine.record("middle", &record, "tool", &next, TakeEnded::LockNotMoved, failed);
+    machine.record(
+        "middle",
+        3,
+        "tool",
+        &next,
+        Some((Came::Unmade(Unmade::LockNotMoved), failed)),
+    );
     // And what `app` takes has moved too, which it comes to by itself: it waits on nothing
     // held, and is said after.
     machine.admits("middle", "of its own", Some(&tool));
@@ -290,34 +268,28 @@ fn a_deployment_waits_for_its_channel_to_name_what_was_taken() {
 /// itself, and so is one being tried now, whatever the one before it found.
 #[test]
 fn a_take_that_is_tried_again_waits_and_is_not_held() {
-    let made = Made {
-        made: "1".repeat(40),
-        moved: vec![],
-        run: None,
-    };
     let ends = [
-        (TakeEnded::Error, State::Waiting),
-        (TakeEnded::Interrupted { commit: made.clone() }, State::Waiting),
-        (TakeEnded::AdmittedNotPushed { commit: made.clone() }, State::Waiting),
-        (TakeEnded::ChannelNotPublished { commit: made.clone() }, State::Waiting),
-        (TakeEnded::GateRefused { commit: made }, State::Held),
+        (Came::Attempt(Error), State::Waiting),
+        (Came::Attempt(Interrupted), State::Waiting),
+        (Came::Attempt(NotPublished), State::Waiting),
+        (Came::Attempt(OffLine), State::Waiting),
+        (Came::Attempt(Refused), State::Held),
     ];
-    for (ended, stands) in ends {
+    for (came, stands) in ends {
         let machine = Machine::new(&["tool", "app"]);
         let tool = machine.admits("tool", "one", None);
-        let named = ended.name();
-        let record = format!("takes/tool/2026-01-01T000000000Z-{}.json", &tool[..12]);
-        machine.record("app", &record, "tool", &tool, ended, "as it was");
+        let named = came.name();
+        let record = machine.record("app", 1, "tool", &tool, Some((came, "as it was")));
         let found = machine.look(&[]);
         assert_eq!(each(&found), [("tool", "taken", "app", stands)], "{named}");
         // Where the whole of it is, for whoever is to act.
         let whole = found.between[0].record.clone().unwrap();
-        assert!(whole.ends_with(&record) && Path::new(&whole).is_file(), "{whole}");
+        assert_eq!(fs::read(&whole).unwrap(), fs::read(&record).unwrap(), "{whole}");
         assert_eq!(
             said(&found).iter().any(|line| line.contains(&whole)),
             stands == State::Held
         );
-        machine.record("app", "take/tool.begun.json", "tool", &tool, TakeEnded::Error, "");
+        machine.record("app", 2, "tool", &tool, None);
         assert_eq!(machine.look(&[]).stands, State::Waiting, "{named}");
     }
 }

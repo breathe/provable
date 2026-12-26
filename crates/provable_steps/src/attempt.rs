@@ -1,166 +1,274 @@
-//! An attempt to admit one commit to one target, by one `provable admit` (docs/design.md, The
-//! gate).
+//! An attempt: one try at something, on record from before it does anything until it has
+//! ended (docs/design.md, The model and Transactions).
 //!
-//! It is two records, as a [`transaction`](crate::transaction) is: one before anything is
-//! proved or judged, one once it ended. While its process lives it holds the lock beside
-//! them, and so does a push it began, until that push is over. So an attempt with no end is
-//! **running** while its lock is held, and was **cut short** when it is not.
+//! It is two records of one form, whatever is attempted: one written before anything is done,
+//! which says what is attempted, and one once it ended, which says what came of it. What only
+//! one kind of attempt says is a type of its own beside the rest ([`Work`]): an
+//! [admission](crate::admission), an act on a [service](crate::service).
 //!
-//! Each run that proves or builds for it names it as it begins ([`runs::RunBeginning`]), so
-//! its runs are known while it goes on, and of one that was cut short.
+//! An attempt holds a lock while it goes on, and what it starts shares that lock. One with no
+//! end is **running** while its lock is held, and was **cut short** when it is not. The lock
+//! is its own ([`Attempts::begin_locked`]), or the turn on what it changes, which only one
+//! attempt has at a time ([`Attempts::begin`]).
 
-use crate::runs::{self, OfAttempt, Run, Unread};
 use provable_records::{DirectoryStore, Error, Name, Schema, Store as _};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::fs::{File, TryLockError};
+use std::marker::PhantomData;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
-/// `attempts/<target>/<name>.began.json`: what is attempted, and what it is to move.
+/// What one kind of attempt says of itself, beside what each says.
+pub trait Work: Clone + Serialize + DeserializeOwned {
+    /// The kind, as its records name it.
+    const KIND: &'static str;
+    /// What came of it, beside what each says of its end.
+    type Found: Clone + Serialize + DeserializeOwned;
+}
+
+/// `<name>.began.json`: what is attempted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Began {
-    pub target: String,
+pub struct Began<W> {
+    pub kind: String,
+    /// What it is on: a target, a service.
+    pub of: String,
     /// What whoever started it calls it, or what provable named it.
     pub name: String,
-    pub commit: String,
+    /// Its process, for a person to look for. Whether it goes on is asked of its lock.
     pub pid: u32,
     pub began: String,
-    /// The target's channel, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<Channel>,
-    /// The branch the commit lands on, when the target names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<Branch>,
+    #[serde(flatten)]
+    pub work: W,
 }
 
-impl Began {
-    /// What its runs call it.
-    pub fn of(&self) -> OfAttempt {
-        OfAttempt {
-            target: self.target.clone(),
-            name: self.name.clone(),
-        }
-    }
+impl<W> Schema for Began<W> {
+    const SCHEMA: &'static str = "provable.attempt.v2";
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Channel {
-    /// The Git remote it is published to; none for one that is this repository's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote: Option<String>,
-    /// The public keys the target pins for it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub keys: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Branch {
-    pub remote: String,
-    pub branch: String,
-}
-
-impl Schema for Began {
-    const SCHEMA: &'static str = "provable.attempt.v1";
-}
-
-/// What an attempt came to.
+/// What became of what an attempt changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Came {
-    Admitted,
-    /// Admitted, and not published or not landed.
-    NotPublished,
-    /// Judged, and not admitted: its admission says what was not met.
-    Refused,
-    ChecksFailed,
-    BuildsFailed,
-    /// Off the line of what it was to move, so nothing ran.
-    OffLine,
-    /// Told to stop, and it did.
-    Interrupted,
-    /// It could not go on.
-    Error,
-    /// Its process ended without saying.
-    CutShort,
+pub enum Effect {
+    /// The effect holds, and was seen to.
+    Kept,
+    /// What it was to change is as it was before, and was seen to be.
+    Undone,
+    /// What is there could not be told, or not wholly.
+    Uncertain,
 }
 
-/// Whether a channel has named the commit, or a branch has it. It is what was seen, whoever
-/// moved it there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Has {
-    Yes,
-    No,
-    /// It could not be asked.
-    Unknown,
-}
-
-/// `attempts/<target>/<name>.ended.json`: what it came to. What is true of the commit is on the
-/// admission it names; this says what became of trying.
+/// `<name>.ended.json`: what came of it, written once that was seen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ended {
-    pub came: Came,
-    /// The same for a person, with what it fell short of.
+pub struct Ended<F> {
+    /// None for an attempt that ended before it would change anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+    /// For a person: what was seen.
     pub said: String,
-    /// Whether the channel has named the commit. Nothing for a target that has no channel,
-    /// and for an attempt that ended before it would publish.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<Has>,
-    /// Whether the branch has the commit, said when `channel` would be.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<Has>,
-    /// The admission's record, in the state folder, when the commit was judged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admission: Option<String>,
-    /// The runs that proved and built for it, in the state folder's `runs`, in the order
-    /// they began.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub runs: Vec<String>,
     pub ended: String,
-    /// The attempt that found this one cut short and said so in its place.
+    /// Who ended it, when that is not who began it: it was cut short, and settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
+    #[serde(flatten)]
+    pub found: F,
 }
 
-impl Schema for Ended {
-    const SCHEMA: &'static str = "provable.attempt_end.v1";
+impl<F> Schema for Ended<F> {
+    const SCHEMA: &'static str = "provable.attempt_end.v2";
 }
 
 const BEGAN: &str = ".began.json";
+const ENDED: &str = ".ended.json";
 
 /// One attempt, as its records have it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attempt {
-    pub began: Began,
-    pub ended: Option<Ended>,
-    /// Whether its lock is held: it, or a push it began, goes on. Only a lock that was had
+#[derive(Debug, Clone)]
+pub struct Attempt<W: Work> {
+    pub began: Began<W>,
+    pub ended: Option<Ended<W::Found>>,
+    /// Whether its lock is held: it, or something it began, goes on. Only a lock that was had
     /// says that nobody does: one that could not be asked is an error, which says why.
     pub running: Result<bool, String>,
 }
 
-/// The record of attempt `name` on `target`, `what` it is (`began.json`, `ended.json`).
-pub fn record(target: &str, name: &str, what: &str) -> Result<Name, Error> {
-    Name::new(format!("attempts/{target}/{name}.{what}"))
+/// Why no attempt of a name could begin.
+#[derive(Debug)]
+pub enum NotBegun {
+    /// Another process is beginning one of that name.
+    Beginning,
+    Failed(String),
 }
 
-/// Its lock's file, in the state folder `state`.
-pub fn lock(state: &Path, target: &str, name: &str) -> PathBuf {
-    state.join("attempts").join(target).join(format!("{name}.lock"))
+/// The attempts of one kind on one thing, in `<folder>/<of>/`.
+#[derive(Debug, Clone)]
+pub struct Attempts<W> {
+    folder: PathBuf,
+    of: Name,
+    kind: PhantomData<W>,
 }
 
-/// The attempt `name` on `target` recorded in `state`; nothing when none began.
-pub fn read(state: &Path, target: &str, name: &str) -> Result<Option<Attempt>, Error> {
-    let store = DirectoryStore::new(state);
-    let Some(began) = provable_records::read(&store, &record(target, name, "began.json")?)? else {
-        return Ok(None);
-    };
-    // The lock first: one that ends between the two looks is read as ended, and not as one
-    // that was cut short.
-    let running = held(&lock(state, target, name));
-    let ended = provable_records::read(&store, &record(target, name, "ended.json")?)?;
-    Ok(Some(Attempt { began, ended, running }))
+impl<W: Work> Attempts<W> {
+    pub fn new(folder: impl Into<PathBuf>, of: &str) -> Result<Attempts<W>, Error> {
+        Ok(Attempts {
+            folder: folder.into(),
+            of: Name::new(of)?,
+            kind: PhantomData,
+        })
+    }
+
+    fn store(&self) -> DirectoryStore {
+        DirectoryStore::new(&self.folder)
+    }
+
+    /// The record of the attempt `name` that ends in `what`.
+    fn record(&self, name: &str, what: &str) -> Result<Name, Error> {
+        Name::new(format!("{}/{name}{what}", self.of))
+    }
+
+    /// The lock of the attempt `name`, for a kind whose attempts have their own.
+    pub fn lock(&self, name: &str) -> PathBuf {
+        self.folder.join(self.of.as_str()).join(format!("{name}.lock"))
+    }
+
+    /// Say what is about to be done. It is on the disk when this returns, so the effect may
+    /// begin. Whoever calls has the turn on what is changed, which says how long it goes on.
+    pub fn begin(&self, work: W) -> Result<Open<W>, String> {
+        let mut now = SystemTime::now();
+        loop {
+            let name = format!("{}-{}", crate::stamp(now), std::process::id());
+            match self.begin_as(name, now, work.clone()) {
+                Ok((open, provable_records::Created::New)) => return Ok(open),
+                // This process began one in this same millisecond.
+                Ok((_, provable_records::Created::Confirmed)) | Err(Error::Conflict { .. }) => {
+                    now += Duration::from_millis(1);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+
+    /// Begin the attempt `name`, which nobody else has begun, with a lock of its own: it goes
+    /// on for as long as the lock is held.
+    pub fn begin_locked(&self, name: &str, now: SystemTime, work: W) -> Result<(Open<W>, File), NotBegun> {
+        let path = self.lock(name);
+        let at = |error: std::io::Error| NotBegun::Failed(format!("{}: {error}", path.display()));
+        std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
+        let lock = File::create(&path).map_err(at)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(NotBegun::Beginning),
+            Err(TryLockError::Error(error)) => return Err(at(error)),
+        }
+        let (open, _) = self
+            .begin_as(name.to_owned(), now, work)
+            .map_err(|error| NotBegun::Failed(format!("{name}{BEGAN}: {error}")))?;
+        Ok((open, lock))
+    }
+
+    /// Begin the attempt `name`, as `begin` does, at the time `now`. Whether it was there already.
+    pub fn begin_as(
+        &self,
+        name: String,
+        now: SystemTime,
+        work: W,
+    ) -> Result<(Open<W>, provable_records::Created), Error> {
+        let began = Began {
+            kind: W::KIND.to_owned(),
+            of: self.of.to_string(),
+            name,
+            pid: std::process::id(),
+            began: crate::timestamp(now),
+            work,
+        };
+        let created = provable_records::create(&self.store(), &self.record(&began.name, BEGAN)?, &began)?;
+        let open = Open {
+            attempts: self.clone(),
+            began,
+        };
+        Ok((open, created))
+    }
+
+    /// The attempt `name`; nothing when none began.
+    pub fn read(&self, name: &str) -> Result<Option<Attempt<W>>, Error> {
+        let store = self.store();
+        let Some(began) = provable_records::read(&store, &self.record(name, BEGAN)?)? else {
+            return Ok(None);
+        };
+        // The lock first: one that ends between the two looks is read as ended, and not as
+        // one that was cut short.
+        let running = held(&self.lock(name));
+        let ended = provable_records::read(&store, &self.record(name, ENDED)?)?;
+        Ok(Some(Attempt { began, ended, running }))
+    }
+
+    /// Every attempt, oldest first.
+    pub fn all(&self) -> Result<Vec<Attempt<W>>, Error> {
+        let mut all = vec![];
+        for name in self.names(|_| true)? {
+            all.extend(self.read(&name)?);
+        }
+        all.sort_by(|a, b| a.began.began.cmp(&b.began.began));
+        Ok(all)
+    }
+
+    /// Those that have no end, oldest first. One that cannot be read is an error and is not
+    /// passed over: something may be half done.
+    pub fn open(&self) -> Result<Vec<Open<W>>, String> {
+        let ended = self.names_of(ENDED).map_err(|error| error.to_string())?;
+        let mut open = vec![];
+        for name in self
+            .names(|name| !ended.iter().any(|ended| ended == name))
+            .map_err(|error| error.to_string())?
+        {
+            let record = self.record(&name, BEGAN).map_err(|error| error.to_string())?;
+            let began: Began<W> = provable_records::read(&self.store(), &record)
+                .map_err(|error| format!("{record}: {error}"))?
+                .ok_or_else(|| format!("{record}: it was there and is not"))?;
+            open.push(self.opened(began));
+        }
+        open.sort_by(|a, b| a.began.began.cmp(&b.began.began));
+        Ok(open)
+    }
+
+    /// The attempt that `began` here, for whoever says how it ended.
+    pub fn opened(&self, began: Began<W>) -> Open<W> {
+        Open {
+            attempts: self.clone(),
+            began,
+        }
+    }
+
+    fn names(&self, keep: impl Fn(&str) -> bool) -> Result<Vec<String>, Error> {
+        let mut names = self.names_of(BEGAN)?;
+        names.retain(|name| keep(name));
+        Ok(names)
+    }
+
+    fn names_of(&self, what: &str) -> Result<Vec<String>, Error> {
+        let listed = self.store().list(&self.of)?;
+        let file = |name: &Name| Some(name.as_str().rsplit_once('/')?.1.strip_suffix(what)?.to_owned());
+        Ok(listed.iter().filter_map(file).collect())
+    }
 }
 
-fn held(lock: &Path) -> Result<bool, String> {
-    use std::fs::{File, TryLockError};
+/// An attempt with no end yet. Dropped without one it stays open, as when its process is
+/// killed.
+#[derive(Debug)]
+#[must_use = "an attempt stays open until its end is recorded"]
+pub struct Open<W> {
+    attempts: Attempts<W>,
+    pub began: Began<W>,
+}
+
+impl<W: Work> Open<W> {
+    /// Record how it ended.
+    pub fn end(self, ended: &Ended<W::Found>) -> Result<(), Error> {
+        let name = self.attempts.record(&self.began.name, ENDED)?;
+        provable_records::create(&self.attempts.store(), &name, ended).map(drop)
+    }
+}
+
+fn held(lock: &std::path::Path) -> Result<bool, String> {
     let why = |error: std::io::Error| format!("whether {} is held cannot be told: {error}", lock.display());
     match File::open(lock).map_err(why)?.try_lock_shared() {
         Ok(()) => Ok(false),
@@ -169,29 +277,5 @@ fn held(lock: &Path) -> Result<bool, String> {
     }
 }
 
-/// The runs in `state` that are a part of `attempt`, in the order they began, and what of
-/// the state folder's runs could not be read: any of those may be one.
-pub fn runs(state: &Path, attempt: &OfAttempt) -> Result<(Vec<Run>, Unread), Error> {
-    let mut unread = Unread::default();
-    let mut all = runs::newest(state)?;
-    all.reverse();
-    all.retain(|run| {
-        let beginning = unread.or_count(&run.folder, run.beginning()).flatten();
-        beginning.is_some_and(|beginning| beginning.attempt.as_ref() == Some(attempt))
-    });
-    Ok((all, unread))
-}
-
-/// Every attempt on `target` recorded in `state`, oldest first.
-pub fn all(state: &Path, target: &str) -> Result<Vec<Attempt>, Error> {
-    let folder = Name::new(format!("attempts/{target}"))?;
-    let mut all = vec![];
-    for listed in DirectoryStore::new(state).list(&folder)? {
-        let file = listed.as_str().rsplit_once('/').map_or("", |(_, file)| file);
-        if let Some(name) = file.strip_suffix(BEGAN) {
-            all.extend(read(state, target, name)?);
-        }
-    }
-    all.sort_by(|a, b| a.began.began.cmp(&b.began.began));
-    Ok(all)
-}
+#[cfg(test)]
+mod tests;

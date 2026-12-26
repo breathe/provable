@@ -620,7 +620,7 @@ impl<'a> Look<'a> {
         let mut taken = vec![];
         for folder in self.others() {
             let state = folder.join(".provable");
-            for input in files::names(&state.join("takes")) {
+            for input in crate::take::inputs(&state) {
                 taken.extend(self.take_of(&folder, &state, &input));
             }
         }
@@ -631,28 +631,25 @@ impl<'a> Look<'a> {
     /// newest of this one, else of another the channel named.
     fn take_of(&self, folder: &Path, state: &Path, input: &str) -> Option<Part> {
         let records = crate::take::takes(state, input);
-        let newest = |of: &dyn Fn(&str) -> bool| records.iter().rev().find(|record| of(&record.commit));
+        let newest = |of: &dyn Fn(&str) -> bool| records.iter().rev().find(|record| of(&record.began.work.commit));
         let record = newest(&|taken| taken == self.commit).or_else(|| newest(&|taken| self.ours(taken)))?;
-        let ended = record.ended.name();
-        let (mut stands, mut said) = standing(&self.order, self.commit, &record.commit, ended, &record.said)?;
-        let mut at = record.at.clone();
+        let (taken, ended) = (&record.began.work.commit, record.ended.found.came.name());
+        let (mut stands, mut said) = standing(&self.order, self.commit, taken, &ended, &record.ended.said)?;
+        let mut at = record.began.began.clone();
         // One going on is newer than any that ended.
-        let trying = crate::take::open(state, input).filter(|open| self.ours(&open.commit));
+        let trying = crate::take::open(state, input).filter(|open| self.ours(&open.work.commit));
         if let Some(trying) = trying.filter(|_| stands != State::Done) {
-            (stands, at) = (State::Waiting, trying.at);
-            said.push_str(&format!(", and trying {}", short(&trying.commit)));
+            (stands, at) = (State::Waiting, trying.began);
+            said.push_str(&format!(", and trying {}", short(&trying.work.commit)));
         }
-        let whole = crate::take::recorded_as(record).map(|name| state.join(name.as_str()));
+        let whole = crate::take::recorded_as(state, input, &record.began.name);
         let name = folder.file_name().map(|name| name.to_string_lossy().into_owned());
         Some(Part {
             who: name.unwrap_or_else(|| folder.display().to_string()),
             state: stands,
             at: Some(at),
             said,
-            record: whole
-                .ok()
-                .filter(|file| file.is_file())
-                .map(|file| file.display().to_string()),
+            record: Some(whole.display().to_string()),
             ..Default::default()
         })
     }

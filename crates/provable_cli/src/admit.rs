@@ -17,7 +17,7 @@ use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
 use crate::schedule::Task;
 use crate::subject::Of;
-use provable_steps::attempt::Came;
+use provable_steps::admission::Came;
 use provable_steps::runs::{OfAttempt, Subject};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -35,7 +35,7 @@ pub struct Status {
     /// nobody has it in hand: it was cut short, and the service may be stopped or what is in
     /// place half changed. The next `provable deploy run` settles it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cut_short: Option<provable_steps::transaction::Began>,
+    pub cut_short: Option<CutShort>,
     /// Why what the deployment's channel names now was not accepted, when it reads what it
     /// wants from one and would not: what is wanted is then what was accepted before.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +44,18 @@ pub struct Status {
     /// deployment was told to want.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undone: Option<Undone>,
+}
+
+/// An attempt that has no end, and that nobody carries out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CutShort {
+    /// What was being changed: a service, or the deployment.
+    pub of: String,
+    /// What was being done to it: `stopped`, `replaced`, `deployed`.
+    pub act: String,
+    /// For whom.
+    pub by: String,
+    pub began: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,11 +80,10 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     };
     // Asked before whether anybody has the turn: one that nobody has then was cut short, and
     // is under way otherwise.
-    let left = left_open(&dir).map(|left| provable_steps::transaction::Began {
-        resource: format!("deployment {name}"),
-        effect: "deployed".into(),
+    let left = left_open(&dir).map(|left| CutShort {
+        of: format!("deployment {name}"),
+        act: "deployed".into(),
         by: format!("run {}", left.run),
-        pid: left.pid,
         began: left.started,
     });
     // A command that holds says the places are not as the path would have them, and one that
@@ -87,8 +98,13 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     // Open before the turn was seen free and still open after it: nobody had it in hand then.
     let open = || {
         let service = wanted.as_ref()?.service.as_ref()?;
-        let open = service::transactions(service).ok()?.open().ok()?.pop()?;
-        Some(open.began)
+        let began = service::acts(service).ok()?.open().ok()?.pop()?.began;
+        Some(CutShort {
+            of: began.of,
+            act: began.work.act,
+            by: began.work.by,
+            began: began.began,
+        })
     };
     let open_before = open();
     let turn =
@@ -254,7 +270,7 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
             } else if let Some(left) = &now.cut_short {
                 format!(
                     "not deployed: what {} began on {} at {} was cut short, and no run has settled it yet",
-                    left.by, left.resource, left.began
+                    left.by, left.of, left.began
                 )
             } else {
                 "not deployed yet".into()

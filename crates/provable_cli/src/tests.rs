@@ -5,7 +5,7 @@ use crate::nix::{Nix, NixCli, ShellRef, Spec};
 use crate::run::{RunOptions, last_session, prepare_run, session, stale_shell, start};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
-use provable_steps::attempt::Came;
+use provable_steps::admission::Came;
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -2640,6 +2640,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_observation/src/signal.rs"),
         ),
         (
+            "crates/provable_steps/src/admission.rs",
+            include_str!("../../provable_steps/src/admission.rs"),
+        ),
+        (
             "crates/provable_steps/src/attempt.rs",
             include_str!("../../provable_steps/src/attempt.rs"),
         ),
@@ -2656,8 +2660,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_steps/src/runs.rs"),
         ),
         (
-            "crates/provable_steps/src/transaction.rs",
-            include_str!("../../provable_steps/src/transaction.rs"),
+            "crates/provable_steps/src/service.rs",
+            include_str!("../../provable_steps/src/service.rs"),
         ),
         (
             "crates/provable_effect/src/service.rs",
@@ -11112,49 +11116,31 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
 #[test]
 fn a_take_that_is_tried_again_wants_a_person_only_the_second_time() {
     use crate::status::{Level, status};
-    use crate::take::{Made, TakeEnded, TakeRecord};
+    use crate::take::{Came, Found, Unmade};
+    use provable_steps::admission::Came::{Admitted, Error, Interrupted, NotPublished, OffLine, Refused};
     let folder = tempfile::tempdir().unwrap();
     let repository = folder.path().to_path_buf();
-    let records = provable_records::DirectoryStore::new(repository.join(".provable"));
-    let commit = || Made {
-        made: "e".repeat(40),
-        moved: vec!["flake.lock".into()],
-        run: None,
-    };
     let mut times = 0;
-    let mut ends = |ended: TakeEnded| {
+    let mut ends = |came: Came| {
         times += 1;
-        let at = format!("20261209T00000{times}000Z");
-        let record = TakeRecord {
-            input: "dep".into(),
-            commit: "c".repeat(40),
-            channel_commit: "d".repeat(40),
-            from: "a".repeat(40),
-            branch: "main".into(),
-            branch_at: "b".repeat(40),
-            at: format!("2026-12-09T00:00:0{times}.000Z"),
-            said: "how it ended".into(),
-            span: None,
-            span_unread: None,
-            differed: vec![],
-            ended,
-        };
-        let name = provable_records::Name::new(format!("takes/dep/{at}-cccccccccccc.json")).unwrap();
-        provable_records::create(&records, &name, &record).unwrap();
+        let end = Some((Found::of(came), "how it ended"));
+        let work = take::taking(&"c".repeat(40));
+        take::on_record(&repository.join(".provable"), ("dep", times), work, end);
         let seen = status(std::slice::from_ref(&repository), None, 1_797_000_000);
         (seen.repositories[0].takes[0].level, seen.level)
     };
     let ok = (Level::Ok, Level::Ok);
     let attention = (Level::Attention, Level::Attention);
-    assert_eq!(ends(TakeEnded::ChannelNotPublished { commit: commit() }), ok);
-    assert_eq!(ends(TakeEnded::Admitted { commit: commit() }), ok);
+    assert_eq!(ends(Came::Attempt(OffLine)), ok);
+    assert_eq!(ends(Came::Attempt(Admitted)), ok);
     // Another kind of the same: it is the second running that counts, not its name.
-    assert_eq!(ends(TakeEnded::Interrupted { commit: commit() }), ok);
-    assert_eq!(ends(TakeEnded::AdmittedNotPushed { commit: commit() }), attention);
-    assert_eq!(ends(TakeEnded::Error), attention);
+    assert_eq!(ends(Came::Attempt(Interrupted)), ok);
+    assert_eq!(ends(Came::Attempt(NotPublished)), attention);
+    assert_eq!(ends(Came::Attempt(Error)), attention);
     // A finding wants a person at once, and what comes after one is a first again.
-    assert_eq!(ends(TakeEnded::GateRefused { commit: commit() }), attention);
-    assert_eq!(ends(TakeEnded::Error), ok);
+    assert_eq!(ends(Came::Attempt(Refused)), attention);
+    assert_eq!(ends(Came::Attempt(Error)), ok);
+    assert_eq!(ends(Came::Unmade(Unmade::LockNotMoved)), attention);
 }
 
 /// What could not be published is said before anything runs (docs/design.md, The gate): a
@@ -21272,7 +21258,7 @@ fn a_service_comes_back_though_its_borrower_is_killed() {
     assert_eq!(said(), "stop\nstarting\nnew\n");
     let ends = ends_of(&folder, "app");
     assert_eq!(
-        (ends.len(), &ends[0]["end"], &ends[0]["settled_by"]),
+        (ends.len(), &ends[0]["effect"], &ends[0]["settled_by"]),
         (1, &"undone".into(), &"return of app".into())
     );
 }
@@ -21507,7 +21493,7 @@ fn a_borrowed_service_waits_for_a_command_that_runs_and_for_no_other() {
 #[test]
 fn a_service_left_in_any_state_is_settled_as_the_model_says() {
     use provable_effect::service::{self, Mode};
-    use provable_steps::transaction::End;
+    use provable_steps::attempt::Effect;
     #[derive(Debug, Clone, PartialEq)]
     struct Left {
         open: Vec<&'static str>,
@@ -21602,18 +21588,11 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
     };
     let run = |yes: bool| fs::write(&runs, if yes { "yes\n" } else { "no\n" }).unwrap();
     let records = folder.join("transactions").join(&name);
-    let begin = |effect: &str| {
-        drop(
-            service::transactions(&name)
-                .unwrap()
-                .begin(effect, "one killed")
-                .unwrap(),
-        )
-    };
+    let begin = |effect: &str| drop(service::acts(&name).unwrap().act(effect, "one killed").unwrap());
     let settle = || service::settle_if_left(&name, "a job");
     let is_left = || {
-        let open = service::transactions(&name).unwrap().open().unwrap();
-        let effects = open.iter().map(|open| open.began.effect.clone()).collect::<Vec<_>>();
+        let open = service::acts(&name).unwrap().open().unwrap();
+        let effects = open.iter().map(|open| open.began.work.act.clone()).collect::<Vec<_>>();
         (effects, fs::read_to_string(&runs).unwrap() == "yes\n")
     };
     let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
@@ -21653,7 +21632,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                     let settled = settle().unwrap();
                     assert_eq!(settled.is_some(), !open.is_empty(), "{case}");
                     if let Some(settled) = settled {
-                        assert_eq!(settled.began.by, "one killed", "{case}");
+                        assert_eq!(settled.began.work.by, "one killed", "{case}");
                     }
                 }
                 Next::SettledWhileHeld => {
@@ -21678,7 +21657,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                 Next::Restarted => {
                     let done = service::restarting(&name, "a configuration", || {
                         assert_eq!(
-                            service::transactions(&name).unwrap().open().unwrap().len(),
+                            service::acts(&name).unwrap().open().unwrap().len(),
                             open.len() + 1,
                             "{case}"
                         );
@@ -21724,12 +21703,16 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
                 let read =
                     |path: &str| -> serde_json::Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
                 let (began, ended) = (read(path.to_str().unwrap()), read(&format!("{id}.ended.json")));
-                let expected = match (began["effect"].as_str().unwrap(), ended["settled_by"].is_null()) {
-                    ("stopped", false) => End::Undone,
-                    (_, false) => End::Uncertain,
-                    (_, true) => End::Kept,
+                let expected = match (began["act"].as_str().unwrap(), ended["settled_by"].is_null()) {
+                    ("stopped", false) => Effect::Undone,
+                    (_, false) => Effect::Uncertain,
+                    (_, true) => Effect::Kept,
                 };
-                assert_eq!(ended["end"], serde_json::to_value(expected).unwrap(), "{case}: {began}");
+                assert_eq!(
+                    ended["effect"],
+                    serde_json::to_value(expected).unwrap(),
+                    "{case}: {began}"
+                );
                 let expected_settler = match (next, ended["settled_by"].is_null()) {
                     (_, true) => None,
                     (Next::Restarted, false) => Some("a configuration"),
@@ -21756,7 +21739,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
     assert_eq!(said(), ["start", "stop"]);
     borrowed.give_back().unwrap();
     assert_eq!(said(), ["start"]);
-    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
+    assert!(service::acts(&name).unwrap().open().unwrap().is_empty());
     let settled_by: Vec<_> = ends_of(&folder, &name)
         .iter()
         .map(|end| end.get("settled_by").and_then(|by| by.as_str()).map(str::to_owned))
@@ -22284,12 +22267,12 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     );
 
     // How each of these left the service is on record, and nothing is open.
-    let transactions = provable_effect::service::transactions(&name).unwrap();
+    let acts = provable_effect::service::acts(&name).unwrap();
     let ends: Vec<serde_json::Value> = ends_of(&folder, &name);
-    let words: Vec<_> = ends.iter().map(|end| end["end"].as_str().unwrap()).collect();
+    let words: Vec<_> = ends.iter().map(|end| end["effect"].as_str().unwrap()).collect();
     assert_eq!(words, ["kept", "undone", "undone", "kept", "undone"], "{ends:#?}");
     assert!(ends.iter().all(|end| end.get("settled_by").is_none()), "{ends:#?}");
-    assert!(transactions.open().unwrap().is_empty());
+    assert!(acts.open().unwrap().is_empty());
 
     // A run killed while the service was stopped, here by its record: the next run starts
     // it, though there is nothing it would deploy.
@@ -22298,7 +22281,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     assert_eq!(outcome, Outcome::Deployed, "{output}");
     fs::write(&current, "nothing runs\n").unwrap();
     said();
-    drop(transactions.begin("replaced", "deployment app").unwrap());
+    drop(acts.act("replaced", "deployment app").unwrap());
     let status = crate::deploy::status(&root, "app").unwrap();
     assert_eq!(status.cut_short.unwrap().by, "deployment app");
     assert!(matches!(run(&root, "app", &by_hand).unwrap(), Ran::AlreadyDeployed));
@@ -24064,7 +24047,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
 #[test]
 fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     use crate::landed::{Judged, Looked, Options, look};
-    use provable_steps::attempt::Came;
+    use provable_steps::admission::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let git = git_in;
@@ -24226,7 +24209,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
 #[test]
 fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
     use crate::landed::{Asks, Judged, Looked, Options, look};
-    use provable_steps::attempt::Came;
+    use provable_steps::admission::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let git = git_in;
@@ -24623,8 +24606,8 @@ fn locks_of_crates(url: &str, crates_at: &str, input_at: &str) -> (String, Strin
 /// uses it. A take moves it when something it is built from changed, and only then.
 #[test]
 fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_changed() {
-    use crate::take::{TakeEnded, TakeOptions, Took, take};
-    use provable_steps::attempt::Came;
+    use crate::take::{TakeOptions, Took, take};
+    use provable_steps::admission::Came;
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let publisher = all_path.join("publisher");
@@ -24695,9 +24678,8 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
         let Took::Tried(record) = took else {
             panic!("{what}: {took:?}")
         };
-        let TakeEnded::GateRefused { commit: made } = &record.ended else {
-            panic!("{what}: {record:?}");
-        };
+        assert_eq!(record.ended.found.came.name(), "refused", "{what}: {record:?}");
+        let made = record.began.work.made.as_ref().unwrap();
         let (lock_after, manifest_after, message) = seen.unwrap();
         match changes {
             true => {
@@ -24800,9 +24782,9 @@ fn real_nix_the_pin_check_takes_a_crate_at_another_commit_only_when_it_is_the_sa
 /// are scripted.
 #[test]
 fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
-    use crate::take::{TakeEnded, TakeOptions, Took, takes};
-    use provable_steps::attempt::{self, Came};
-    type Admits<'a> = &'a mut dyn FnMut(&Path, &str) -> Result<attempt::Ended, String>;
+    use crate::take::{Found, TakeOptions, Took, takes};
+    use provable_steps::admission::{self, Came};
+    type Admits<'a> = &'a mut dyn FnMut(&Path, &str) -> Result<admission::Ended, String>;
     // What the repository says moves with the input is run in the take's checkout: here it
     // writes another lock that names the input's commit.
     let also_ran = RefCell::new(vec![]);
@@ -24898,7 +24880,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         let failed: Vec<String> = failed.iter().map(|name| (*name).to_owned()).collect();
         let second = second.clone();
         let (asked, state) = (&asked, state.path());
-        move |checkout: &Path, _: &str| -> Result<attempt::Ended, String> {
+        move |checkout: &Path, _: &str| -> Result<admission::Ended, String> {
             asked.set(asked.get() + 1);
             // What is admitted is a commit of the checkout made for it, whose lock names
             // the admitted commit.
@@ -24909,10 +24891,9 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
                 run_in(checkout, "git", &["push", "-q", "origin", "HEAD:refs/heads/main"]);
             }
             take::ran(state, "run-1", &failed);
-            Ok(attempt::Ended {
-                runs: vec!["run-1".into()],
-                ..take::attempt_that(came, "the gate did not admit the commit: check a/unit: its reason")
-            })
+            let mut ended = take::attempt_that(came, "the gate did not admit the commit: check a/unit: its reason");
+            ended.found.runs = vec!["run-1".into()];
+            Ok(ended)
         }
     };
 
@@ -24952,12 +24933,15 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Tried(record) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
-    assert_eq!((&record.ended, asked.get()), (&TakeEnded::LockNotMoved, 0));
-    assert!(record.ended.holds() && record.ended.made().is_none());
+    assert_eq!(
+        (record.ended.found.came.name(), asked.get()),
+        ("lock_not_moved".into(), 0)
+    );
+    assert!(record.ended.found.came.holds() && record.began.work.made.is_none());
     assert!(
-        record.said.contains("is not what the channel admitted"),
+        record.ended.said.contains("is not what the channel admitted"),
         "{}",
-        record.said
+        record.ended.said
     );
 
     // It fetches the admitted commit, and this repository's checks do not pass with it:
@@ -24972,15 +24956,15 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // A take killed before its commit was pushed (a panic here: nothing after it is run)
     // has begun and not ended.
     let killed = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path, &str)| {
-        let mut dies = |checkout: &Path, attempt: &str| -> Result<attempt::Ended, String> {
+        let mut dies = |checkout: &Path, attempt: &str| -> Result<admission::Ended, String> {
             admit(checkout, attempt);
             panic!("killed")
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take(nix, options, &mut dies))).unwrap_err();
     };
-    let begun = state.path().join("take/dep.begun.json");
+    let open = || crate::take::open(state.path(), "dep").is_some();
     killed(&nix, &options, &mut |_, _| ());
-    assert_eq!((takes(state.path(), "dep").len(), begun.is_file()), (1, true));
+    assert_eq!((takes(state.path(), "dep").len(), open()), (1, true));
     // A take stopped from outside while its checks ran learnt nothing of the commit: it
     // is written down as that, holds nothing, and the next take tries the same commit.
     // Before it, this one settles the one that was killed: the branch has not its commit.
@@ -24988,16 +24972,17 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         panic!("not tried");
     };
     assert!(
-        matches!(record.ended, TakeEnded::Interrupted { .. }) && !record.ended.holds(),
+        record.ended.found.came.name() == "interrupted" && !record.ended.found.came.holds(),
         "{record:?}"
     );
     let settled = takes(state.path(), "dep")[1].clone();
     assert!(
-        matches!(&settled.ended, TakeEnded::Interrupted { commit } if commit.run.is_none())
-            && settled.said.contains("main does not have its commit"),
+        settled.ended.found.came.name() == "cut_short"
+            && settled.ended.found.run.is_none()
+            && settled.ended.said.contains("main does not have its commit"),
         "{settled:?}"
     );
-    assert!(!begun.exists());
+    assert!(!open());
     // One the gate refuses says what was not met, which is what a later look repeats while
     // the commit is held.
     let elsewhere = tempfile::tempdir().unwrap();
@@ -25008,42 +24993,42 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Tried(record) = take(&nix, &there, &mut ends(Came::Refused, &[])).unwrap() else {
         panic!("not tried");
     };
-    assert!(matches!(record.ended, TakeEnded::GateRefused { .. }), "{record:?}");
+    assert_eq!(record.ended.found.came.name(), "refused", "{record:?}");
     assert!(
         record
+            .ended
             .said
             .contains("the gate did not admit the commit: check a/unit: its reason;"),
         "{}",
-        record.said
+        record.ended.said
     );
     let Took::Tried(record) = take(&nix, &options, &mut ends(Came::ChecksFailed, &["unit"])).unwrap() else {
         panic!("not tried");
     };
     assert_eq!(
-        (record.commit.as_str(), record.from.as_str()),
+        (record.began.work.commit.as_str(), record.began.work.from.as_str()),
         (second.as_str(), first.as_str())
     );
-    let TakeEnded::ChecksFailed { commit, failed } = &record.ended else {
-        panic!("{record:?}");
-    };
+    let (found, commit) = (&record.ended.found, record.began.work.made.as_ref().unwrap());
+    assert_eq!(found.came.name(), "checks_failed");
     assert_eq!(
-        (failed.clone(), commit.run.clone(), commit.moved.clone()),
+        (found.failed.clone(), found.run.clone(), commit.moved.clone()),
         (
             vec!["unit".to_owned()],
             Some("run-1".to_owned()),
             vec!["flake.lock".to_owned()]
         )
     );
-    assert_eq!(record.branch_at, pushed);
+    assert_eq!(record.began.work.branch_at, pushed);
     assert!(
-        record.said.contains("these checks do not pass: unit"),
+        record.ended.said.contains("these checks do not pass: unit"),
         "{}",
-        record.said
+        record.ended.said
     );
     // What it brings is the publisher's commits after the one the lock named, oldest
     // first, each with what it claims; said beside the checks that do not pass.
-    let span = record.span.as_ref().expect("the span was read");
-    assert_eq!(record.span_unread, None);
+    let span = record.began.work.span.as_ref().expect("the span was read");
+    assert_eq!(record.began.work.span_unread, None);
     assert_eq!(
         (span.from.as_str(), span.to.as_str(), span.more),
         (first.as_str(), second.as_str(), 0)
@@ -25061,12 +25046,12 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     assert_eq!(span.commits[0].claims.tests, ["a_lock_is_held_once"]);
     assert!(span.commits[1].claims.is_empty());
     assert!(
-        record.said.ends_with("; it brings 2 commits, claiming fix"),
+        record.ended.said.ends_with("; it brings 2 commits, claiming fix"),
         "{}",
-        record.said
+        record.ended.said
     );
     // The commit that moves the lock says it too, and claims what it is itself.
-    let message = git(&work, &["log", "-1", "--format=%B", &commit.made]);
+    let message = git(&work, &["log", "-1", "--format=%B", &commit.commit]);
     assert!(
         message.contains("It brings 2 commits, claiming fix:")
             && message.contains("fix (rule a lock is held once; test a_lock_is_held_once): Hold the lock once")
@@ -25108,10 +25093,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         Some(format!("work took {} and its checks unit did not pass", &second[..12]).as_str())
     );
     // Told nothing of an ending that says nothing of the commit.
-    let stopped = crate::take::TakeRecord {
-        ended: TakeEnded::Error,
-        ..record.clone()
-    };
+    let mut stopped = record.clone();
+    stopped.ended.found.came = crate::take::Came::Attempt(Came::Error);
     assert!(crate::take::tell_input(cache.path(), &work, "main", &stopped).is_empty());
     // The person's checkout is as it was, and the take's own is gone.
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), pushed);
@@ -25123,7 +25106,10 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Held(held) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not held");
     };
-    assert_eq!((held.ended.name(), asked.get()), ("checks_failed", before));
+    assert_eq!(
+        (held.ended.found.came.name().as_str(), asked.get()),
+        ("checks_failed", before)
+    );
 
     // The branch moves (someone made it pass): tried again, admitted, and pushed on top.
     fs::write(work.join("b.txt"), "fixed").unwrap();
@@ -25137,15 +25123,14 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Tried(record) = take(&nix, &options, &mut ends(Came::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
-    let TakeEnded::Admitted { commit } = &record.ended else {
-        panic!("{record:?}");
-    };
+    assert_eq!(record.ended.found.came.name(), "admitted", "{record:?}");
+    let commit = record.began.work.made.as_ref().unwrap();
     assert_eq!(
         *also_ran.borrow(),
         [(vec!["move-other-lock".to_owned()], second.clone())]
     );
     assert_eq!(commit.moved, ["flake.lock", "other.lock"]);
-    let made = commit.made.clone();
+    let made = commit.commit.clone();
     assert_eq!(remote_main(), made);
     assert_eq!(git(&origin, &["rev-parse", &format!("{made}^")]), fixed);
     assert!(git(&origin, &["show", &format!("{made}:flake.lock")]).contains(&second));
@@ -25167,93 +25152,70 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         Took::Current { commit: second.clone() }
     );
     // Every take was written down, in the order they were made.
-    let ended: Vec<&str> = takes(state.path(), "dep")
+    let ended: Vec<String> = takes(state.path(), "dep")
         .iter()
-        .map(|take| take.ended.name())
+        .map(|take| take.ended.found.came.name())
         .collect();
     assert_eq!(
         ended,
         [
             "lock_not_moved",
-            "interrupted",
+            "cut_short",
             "interrupted",
             "checks_failed",
             "admitted"
         ]
     );
     assert_ne!(began, made);
-    // The record says its ending under `ended`, with what there was by then beside it.
-    let written = fs::read_dir(state.path().join("takes/dep"))
-        .unwrap()
-        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-        .find(|text| text.contains(r#""ended":"checks_failed""#))
-        .unwrap();
-    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(written["schema"], "provable.take.v6");
-    assert_eq!(written["span"]["commits"][0]["claims"]["changes"][0], "fix");
+    // Its two records say what it began with, and what it came to by its name.
+    let failed = &takes(state.path(), "dep")[3];
+    let ended = crate::take::recorded_as(state.path(), "dep", &failed.began.name);
+    let read = |file: &Path| -> serde_json::Value { serde_json::from_slice(&fs::read(file).unwrap()).unwrap() };
+    let written = read(&ended);
     assert_eq!(
-        (&written["failed"][0], &written["run"]),
-        (&"unit".into(), &"run-1".into())
-    );
-    assert!(written["made"].is_string(), "{written}");
-
-    // Records of the versions before are read into the same endings: each old name is one
-    // of the new, and whether it holds is what the ending says, not a comparison of words.
-    let old = |schema: &str, ended: &str, rest: &str| -> crate::take::TakeRecord {
-        provable_records::decode(
-            format!(
-                r#"{{"schema":"{schema}","input":"dep","commit":"c","channel_commit":"d","from":"a","branch":"main","branch_at":"b","at":"t","said":"s","ended":"{ended}"{rest}}}"#
-            )
-            .as_bytes(),
+        (
+            &written["schema"],
+            &written["came"],
+            &written["failed"][0],
+            &written["run"]
+        ),
+        (
+            &"provable.attempt_end.v2".into(),
+            &"checks_failed".into(),
+            &"unit".into(),
+            &"run-1".into()
         )
-        .unwrap()
-    };
-    let checks = old(
-        "provable.take.v1",
-        "checks",
-        r#","made":"m","run":"r","failed":["pin"]"#,
     );
-    assert!(
-        matches!(&checks.ended, TakeEnded::ChecksFailed { failed, .. } if failed == &["pin"]) && checks.ended.holds()
-    );
-    assert_eq!(old("provable.take.v1", "lock", "").ended, TakeEnded::LockNotMoved);
-    assert_eq!(old("provable.take.v2", "also", "").ended, TakeEnded::CompanionFailed);
-    let refused = old("provable.take.v2", "refused", r#","made":"m","moved":["flake.lock"]"#);
-    assert!(matches!(refused.ended, TakeEnded::GateRefused { .. }) && refused.ended.holds());
-    let admitted = old(
-        "provable.take.v2",
-        "admitted",
-        r#","made":"m","run":"r","moved":["flake.lock"]"#,
-    );
-    assert!(matches!(admitted.ended, TakeEnded::Admitted { .. }) && !admitted.ended.holds());
-    assert!(!old("provable.take.v1", "error", "").ended.holds());
-    assert!(!old("provable.take.v2", "not_pushed", r#","made":"m""#).ended.holds());
+    assert_eq!(written["admission"], format!("take-dep-{}", failed.began.name));
+    let written = read(&ended.with_file_name(format!("{}.began.json", failed.began.name)));
+    assert_eq!((&written["kind"], &written["of"]), (&"take".into(), &"dep".into()));
+    assert_eq!(written["span"]["commits"][0]["claims"]["changes"][0], "fix");
+    assert!(written["made"]["commit"].is_string(), "{written}");
 
     // Where several repositories are with the newest commit any of them has a take of is
     // read from their records alone. Four repositories: one took it, one is held by its
     // checks, one was interrupted after an earlier refusal of the same commit (the newest
     // record of the commit decides), and one only has a take of the commit before.
     let folders = tempfile::tempdir().unwrap();
-    let wrote = |folder: &str, at: &str, commit: &str, ended: &str, rest: &str| {
-        let record = format!(
-            r#"{{"schema":"provable.take.v3","input":"dep","commit":"{commit}","channel_commit":"d","from":"a","branch":"main","branch_at":"b","at":"{at}","said":"s","ended":"{ended}"{rest}}}"#
-        );
-        let takes = folders.path().join(folder).join(".provable/takes/dep");
-        fs::create_dir_all(&takes).unwrap();
-        fs::write(takes.join(format!("{at}-{commit}.json")), record).unwrap();
+    let wrote = |folder: &str, second: u64, commit: &str, came: Came, failed: &[&str]| {
+        let mut found = Found::of(crate::take::Came::Attempt(came));
+        found.failed = failed.iter().map(|name| (*name).to_owned()).collect();
+        let state = folders.path().join(folder).join(".provable");
+        take::on_record(&state, ("dep", second), take::taking(commit), Some((found, "s")));
     };
-    wrote("took", "t1", "old", "admitted", r#","made":"m""#);
-    wrote("took", "t3", "new", "admitted", r#","made":"m""#);
-    wrote("held", "t2", "new", "checks_failed", r#","made":"m","failed":["unit"]"#);
-    wrote("again", "t2", "new", "gate_refused", r#","made":"m""#);
-    wrote("again", "t4", "new", "interrupted", r#","made":"m""#);
-    wrote("behind", "t1", "old", "admitted", r#","made":"m""#);
+    wrote("took", 1, "old", Came::Admitted, &[]);
+    wrote("took", 3, "new", Came::Admitted, &[]);
+    wrote("held", 2, "new", Came::ChecksFailed, &["unit"]);
+    wrote("again", 2, "new", Came::Refused, &[]);
+    wrote("again", 4, "new", Came::Interrupted, &[]);
+    wrote("behind", 1, "old", Came::Admitted, &[]);
     fs::create_dir(folders.path().join("none")).unwrap();
     let asked: Vec<PathBuf> = ["took", "held", "again", "behind", "none"]
         .iter()
         .map(|folder| folders.path().join(folder))
         .collect();
     use crate::take::Stands;
+    let at = |second: u32| format!("2026-01-01T00:00:0{second}.000Z");
     let (newest, stands) = crate::take::taken("dep", &asked);
     assert_eq!(newest.as_deref(), Some("new"));
     let stands: Vec<Stands> = stands.into_iter().map(|(_, stands)| stands).collect();
@@ -25264,11 +25226,18 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
             Stands::Unsettled(again),
             Stands::Behind(Some(behind)),
             Stands::Behind(None),
-        ] if took.at == "t3" && held.ended.name() == "checks_failed" && again.at == "t4" && behind.commit == "old"),
+        ] if took.began.began == at(3) && held.ended.found.came.name() == "checks_failed" && again.began.began == at(4) && behind.began.work.commit == "old"),
         "{stands:?}"
     );
     let said = crate::take::stands_said(Path::new("held"), &stands[1]);
-    assert_eq!(said, "held: held at a: new was tried t2 and ended checks_failed: s");
+    let from = "a".repeat(12);
+    assert_eq!(
+        said,
+        format!(
+            "held: held at {from}: new was tried {} and ended checks_failed: s",
+            at(2)
+        )
+    );
     // For a program the same is one document: each repository's folder, where it stands,
     // and the take that says so, as its record has it (or null).
     let named: Vec<(PathBuf, Stands)> = ["took", "held", "again", "behind", "none"]
@@ -25279,7 +25248,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let json = crate::take::taken_json("dep", Some("new"), &named);
     assert_eq!(
         (&json["schema"], &json["newest"]),
-        (&"provable.taken.v1".into(), &"new".into())
+        (&"provable.taken.v2".into(), &"new".into())
     );
     let repositories = json["repositories"].as_array().unwrap();
     let each: Vec<(&str, &str)> = repositories
@@ -25296,8 +25265,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
             ("none", "behind")
         ]
     );
-    assert_eq!(repositories[1]["take"]["ended"], "checks_failed");
-    assert_eq!(repositories[1]["take"]["failed"][0], "unit");
+    assert_eq!(repositories[1]["take"]["ended"]["came"], "checks_failed");
+    assert_eq!(repositories[1]["take"]["ended"]["failed"][0], "unit");
     assert!(repositories[4]["take"].is_null(), "{json}");
     // With no take anywhere there is no newest commit, and nobody is at it.
     let (newest, stands) = crate::take::taken("other", &asked);
@@ -25308,30 +25277,27 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // says first how that one ended. It admits nothing.
     let third = publish("three");
     *nix.updates_to.borrow_mut() = Some(third.clone());
-    let mut beginning = vec![];
     killed(&nix, &options, &mut |checkout, attempt| {
         take::began(state.path(), attempt, &git(checkout, &["rev-parse", "HEAD"]));
-        beginning = fs::read(&begun).unwrap();
         git(checkout, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     });
     let count = takes(state.path(), "dep").len();
-    let mut nothing = |_: &Path, _: &str| -> Result<attempt::Ended, String> { panic!("it admits nothing") };
+    let mut nothing = |_: &Path, _: &str| -> Result<admission::Ended, String> { panic!("it admits nothing") };
     let Took::Tried(record) = take(&nix, &options, &mut nothing).unwrap() else {
         panic!("not settled");
     };
     assert!(
-        matches!(&record.ended, TakeEnded::Admitted { commit } if commit.made == remote_main()),
+        record.ended.found.came.name() == "admitted"
+            && record.began.work.made.as_ref().unwrap().commit == remote_main(),
         "{record:?}"
     );
-    assert_eq!(record.commit, third);
-    // Settling that is itself cut short, after it wrote the record, is done again and
-    // writes nothing more.
-    fs::write(&begun, beginning).unwrap();
+    assert_eq!(record.began.work.commit, third);
+    // It is settled once.
     assert_eq!(
         take(&nix, &options, &mut nothing).unwrap(),
         Took::Current { commit: third }
     );
-    assert_eq!((takes(state.path(), "dep").len(), begun.exists()), (count + 1, false));
+    assert_eq!((takes(state.path(), "dep").len(), open()), (count + 1, false));
 
     // A channel of another project than the one followed is not taken.
     let another = TakeOptions {
@@ -27336,7 +27302,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
 #[test]
 fn status_says_where_each_repository_stands_from_its_records() {
     use crate::status::{Kind, Level, status};
-    use crate::take::{Made, TakeEnded, TakeRecord};
+
     let store = tempfile::tempdir().unwrap();
     let all = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -27383,15 +27349,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     record["command"] = "take".into();
     fs::write(&run_json, serde_json::to_vec(&record).unwrap()).unwrap();
     // Its take was refused, and says what it brought.
-    let take = TakeRecord {
-        input: "dep".into(),
-        commit: "c".repeat(40),
-        channel_commit: "d".repeat(40),
-        from: "a".repeat(40),
-        branch: "main".into(),
-        branch_at: "b".repeat(40),
-        at: "2026-12-09T00:00:00.000Z".into(),
-        said: "with dep at cccccccccccc the gate did not admit the commit".into(),
+    let work = crate::take::Taking {
         span: Some(crate::claims::Span {
             from: "a".repeat(40),
             to: "c".repeat(40),
@@ -27402,19 +27360,12 @@ fn status_says_where_each_repository_stands_from_its_records() {
             }],
             more: 0,
         }),
-        span_unread: None,
-        differed: vec![],
-        ended: TakeEnded::GateRefused {
-            commit: Made {
-                made: "e".repeat(40),
-                moved: vec!["flake.lock".into()],
-                run: Some(took.run.clone()),
-            },
-        },
+        ..take::taking(&"c".repeat(40))
     };
-    let records = provable_records::DirectoryStore::new(taking.join(".provable"));
-    let name = provable_records::Name::new("takes/dep/20261209T000000000Z-cccccccccccc.json").unwrap();
-    provable_records::create(&records, &name, &take).unwrap();
+    let mut refused = crate::take::Found::of(crate::take::Came::Attempt(provable_steps::admission::Came::Refused));
+    refused.run = Some(took.run.clone());
+    let end = Some((refused, "with dep at cccccccccccc the gate did not admit the commit"));
+    take::on_record(&taking.join(".provable"), ("dep", 0), work, end);
     // A third: a scheduled check that could not observe now, and has never passed.
     let measured = all.path().join("measured");
     fs::create_dir(&measured).unwrap();
@@ -27484,7 +27435,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     // The take's failing run is not the branch's: the branch's check passed.
     assert_eq!(checks(1), [("unit".into(), Level::Ok)]);
     let take = &seen.repositories[1].takes[0];
-    assert_eq!((take.level, take.ended.as_str()), (Level::Attention, "gate_refused"));
+    assert_eq!((take.level, take.ended.as_str()), (Level::Attention, "refused"));
     assert_eq!(take.brings.as_deref(), Some("1 commit, claiming fix"));
     // "Not now" is no failure; never having passed is what wants a look.
     let idle = &seen.repositories[2].checks[0];

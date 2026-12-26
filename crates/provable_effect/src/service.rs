@@ -28,8 +28,9 @@
 //! job go, which is the case the steps exist for.
 
 use provable_judgement::{Answer, MayNotStop, MayStop, judge_stop};
+use provable_steps::attempt::Effect;
 use provable_steps::held::{Held, lent, since_left};
-use provable_steps::transaction::{Began, End, Open, Transactions};
+use provable_steps::service::{Attempts, Began, Open};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Seek as _, SeekFrom, Write as _};
@@ -1022,12 +1023,12 @@ pub fn restarting<T>(
     let Some(service) = registered_as(label)? else {
         return Ok(restart());
     };
-    let open = transactions(&service.name)?
-        .begin(RESTARTED, by)
+    let open = acts(&service.name)?
+        .act(RESTARTED, by)
         .map_err(|why| format!("{label} was not restarted, since that could not be recorded: {why}"))?;
     let done = restart();
     if done.is_ok() {
-        open.end(End::Kept, "it is as it is declared now", None)?;
+        open.done(Effect::Kept, "it is as it is declared now", None)?;
         match settle(&service, by) {
             Ok(Some(settled)) => eprintln!("provable: {settled}"),
             Ok(None) => {}
@@ -1037,9 +1038,9 @@ pub fn restarting<T>(
     Ok(done)
 }
 
-/// What is done to the service `name`, each a transaction: `<folder>/transactions/<name>/`.
-pub fn transactions(name: &str) -> Result<Transactions, String> {
-    Transactions::new(folder()?.join("transactions"), name)
+/// What is done to the service `name`, each an attempt: `<folder>/transactions/<name>/`.
+pub fn acts(name: &str) -> Result<Attempts, String> {
+    Attempts::new(folder()?.join("transactions"), name).map_err(|error| error.to_string())
 }
 
 /// Why a service is not back as it should be.
@@ -1064,7 +1065,7 @@ impl std::fmt::Display for Away {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
     pub began: Began,
-    pub end: End,
+    pub effect: Effect,
     pub said: String,
 }
 
@@ -1073,7 +1074,7 @@ impl std::fmt::Display for Settled {
         write!(
             f,
             "the service {} was {} by {} at {}, which was cut short; now {}",
-            self.began.resource, self.began.effect, self.began.by, self.began.began, self.said
+            self.began.of, self.began.work.act, self.began.work.by, self.began.began, self.said
         )
     }
 }
@@ -1086,7 +1087,7 @@ impl std::fmt::Display for Settled {
 /// An error is that it could not be started: it stays open, and whoever next has the turn
 /// tries again.
 pub fn settle(service: &Registered, by: &str) -> Result<Option<Settled>, String> {
-    let open = transactions(&service.name)?.open()?;
+    let open = acts(&service.name)?.open()?;
     if open.is_empty() {
         return Ok(None);
     }
@@ -1102,19 +1103,19 @@ pub fn settle(service: &Registered, by: &str) -> Result<Option<Settled>, String>
     };
     let mut settled = None;
     for open in open {
-        let (end, said) = match healthy {
-            false => (End::Uncertain, seen.clone()),
-            true if open.began.effect == STOPPED => (End::Undone, seen.clone()),
+        let (effect, said) = match healthy {
+            false => (Effect::Uncertain, seen.clone()),
+            true if open.began.work.act == STOPPED => (Effect::Undone, seen.clone()),
             // Whether the command had replaced it is not seen from here. The deployment asks
             // that itself, since its path is not recorded as deployed.
             true => (
-                End::Uncertain,
+                Effect::Uncertain,
                 format!("{seen}; which version it runs was not looked at"),
             ),
         };
         let began = open.began.clone();
-        open.end(end, &said, Some(by))?;
-        settled = Some(Settled { began, end, said });
+        open.done(effect, &said, Some(by))?;
+        settled = Some(Settled { began, effect, said });
     }
     Ok(settled)
 }
@@ -1125,7 +1126,7 @@ pub fn settle_if_left(name: &str, by: &str) -> Result<Option<Settled>, String> {
     let Some(service) = registered(name)? else {
         return Ok(None);
     };
-    if transactions(name)?.open()?.is_empty() {
+    if acts(name)?.open()?.is_empty() {
         return Ok(None);
     }
     match locked_if_free(&service.label, by)? {
@@ -1182,13 +1183,13 @@ pub fn borrow(
         // Both before the stop, so that there is no moment at which the service is stopped
         // and nothing says so, or nothing would start it. A stop that fails half way is put
         // right by the keeper, which is let go without the word.
-        let open = transactions(name)?
-            .begin(STOPPED, purpose)
+        let open = acts(name)?
+            .act(STOPPED, purpose)
             .map_err(|why| format!("the service {name} was not stopped, since that could not be recorded: {why}"))?;
         let keeper = match Keeper::start(name, &turn) {
             Ok(keeper) => keeper,
             Err(why) => {
-                open.end(End::Undone, "it was not stopped", None)?;
+                open.done(Effect::Undone, "it was not stopped", None)?;
                 return Err(format!(
                     "the service {name} was not stopped, since nothing could be left to start it again: {why}"
                 ));
@@ -1263,9 +1264,9 @@ impl Borrowed {
         keeper.told(RETURNED);
         let health = healthy(&service, true);
         let ended = match &health {
-            Ok(()) => open.end(End::Undone, "it was started again", None),
-            Err(why) => open.end(
-                End::Uncertain,
+            Ok(()) => open.done(Effect::Undone, "it was started again", None),
+            Err(why) => open.done(
+                Effect::Uncertain,
                 &format!("it was started and is not healthy: {why}"),
                 None,
             ),

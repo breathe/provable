@@ -12,7 +12,7 @@ use provable_cli::nix::{Nix, NixCli};
 use provable_cli::{eprintln, println};
 use provable_judgement::Requirement;
 use provable_records::Name;
-use provable_steps::attempt::Came;
+use provable_steps::admission::Came;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -387,7 +387,7 @@ pub fn move_with_input(checkout: &Path, words: &[String], commit: &str) -> Resul
 }
 
 pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions) -> Done {
-    use provable_cli::take::{TakeEnded, Took};
+    use provable_cli::take::{Came, Took};
     warn_if_stale(&NixCli);
     options.interrupted = interrupts()?;
     // The commit that moves the lock is admitted as `provable admit` admits one, in the
@@ -436,24 +436,28 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
                 "provable take: {} is held at {}: {} was tried at {} from this commit of {} ({}) and ended {}: {}. \
                          It is tried again when the channel names another commit or {} moves",
                 taking.input,
-                before.from,
-                before.commit,
-                before.at,
-                before.branch,
-                before.branch_at,
-                before.ended.name(),
-                before.said,
-                before.branch
+                before.began.work.from,
+                before.began.work.commit,
+                before.began.began,
+                before.began.work.branch,
+                before.began.work.branch_at,
+                before.ended.found.came.name(),
+                before.ended.said,
+                before.began.work.branch
             );
             Ok(ExitCode::from(1))
         }
         Took::Tried(record) => {
-            println!("provable take: {}: {}", record.ended.name(), record.said);
+            println!(
+                "provable take: {}: {}",
+                record.ended.found.came.name(),
+                record.ended.said
+            );
             // What it brought, one commit that claims something to a line.
-            for line in record.span.iter().flat_map(|span| span.said()) {
+            for line in record.began.work.span.iter().flat_map(|span| span.said()) {
                 println!("  {line}");
             }
-            if let Some(why) = &record.span_unread {
+            if let Some(why) = &record.began.work.span_unread {
                 println!("  what it brings could not be read: {why}");
             }
             // The input's repository, where one here admitted the commit, is told.
@@ -492,7 +496,7 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
                 // What the take did stands; that it was not said is said.
                 Err(why) => println!("  not said where its channel is published: {why}"),
             }
-            Ok(zero_if(matches!(record.ended, TakeEnded::Admitted { .. })))
+            Ok(zero_if(record.ended.found.came == Came::ADMITTED))
         }
     }
 }
@@ -541,7 +545,7 @@ pub fn admit_due(looking: &provable_cli::landed::Options, mut options: AdmitOpti
             say_step(step, &options.state);
         };
         let ended = provable_cli::attempt::admit(&NixCli, &there, None, None, &mut said)?;
-        let again = match ended.came {
+        let again = match ended.found.came {
             Came::Error => return Err(ended.said),
             // Off its line until the branch or the channel moves, which a new look sees.
             Came::OffLine => false,
@@ -550,7 +554,7 @@ pub fn admit_due(looking: &provable_cli::landed::Options, mut options: AdmitOpti
             Came::Refused => elsewhere,
         };
         Ok(provable_cli::landed::Judged {
-            came: ended.came,
+            came: ended.found.came,
             again,
         })
     };
@@ -658,7 +662,7 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
     provable_cli::check::publish_status(&options.cache.root, &options.state);
     if ended
         .as_ref()
-        .is_ok_and(|ended| !matches!(ended.came, Came::OffLine | Came::Interrupted | Came::Error))
+        .is_ok_and(|ended| !matches!(ended.found.came, Came::OffLine | Came::Interrupted | Came::Error))
         && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
     {
         let checked = Options {
@@ -678,7 +682,7 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
         recheck_behind(&checked, worked);
     }
     let ended = ended?;
-    match ended.came {
+    match ended.found.came {
         Came::Admitted => Ok(ExitCode::SUCCESS),
         Came::Interrupted => Ok(ExitCode::from(130)),
         Came::Error => Err(ended.said),

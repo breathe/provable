@@ -1107,30 +1107,28 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord
 }
 
 fn takes(state: &Path) -> Vec<Take> {
-    files::names(&state.join("takes"))
+    crate::take::inputs(state)
         .into_iter()
         .filter_map(|input| {
             let mut records = crate::take::takes(state, &input);
             let record = records.pop()?;
-            let level = match &record.ended {
-                crate::take::TakeEnded::Admitted { .. } => Level::Ok,
+            let came = record.ended.found.came;
+            let before = records.pop().map(|before| before.ended.found.came);
+            let level = match came {
+                crate::take::Came::ADMITTED => Level::Ok,
                 // It learnt nothing and is tried again unasked. Twice running, it does not
                 // get past what stopped it by itself.
-                ended
-                    if ended.learnt_nothing() && !records.pop().is_some_and(|before| before.ended.learnt_nothing()) =>
-                {
-                    Level::Ok
-                }
+                _ if came.learnt_nothing() && !before.is_some_and(|before| before.learnt_nothing()) => Level::Ok,
                 _ => Level::Attention,
             };
             Some(Take {
                 input,
                 level,
-                commit: record.commit.clone(),
-                ended: record.ended.name().to_owned(),
-                at: record.at.clone(),
-                said: record.said.clone(),
-                brings: record.span.as_ref().map(|span| span.summary()),
+                commit: record.began.work.commit,
+                ended: came.name(),
+                at: record.began.began,
+                said: record.ended.said,
+                brings: record.began.work.span.as_ref().map(|span| span.summary()),
             })
         })
         .collect()

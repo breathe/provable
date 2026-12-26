@@ -7,16 +7,17 @@
 //! rules, and a record that breaks them is never written.
 //!
 //! The sequence runner that declares steps and writes these records comes next; this crate
-//! starts with the record it writes. An effect is recorded as a [`transaction`], and what was
+//! starts with the record it writes. An effect is recorded as an [`attempt`], and what was
 //! read of a step as a [`measurement`]. The [`runs`] a state folder keeps are read there.
 
+pub mod admission;
 pub mod attempt;
 pub mod events;
 pub mod held;
 pub mod measurement;
 pub mod output;
 pub mod runs;
-pub mod transaction;
+pub mod service;
 
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};

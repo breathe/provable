@@ -4,7 +4,8 @@ use super::attempt::{Attempt, Called, InHand, call};
 use super::{Deployment, NOT_YET};
 use provable_effect::service::{self, Away, Registered};
 use provable_judgement::{MayDeploy, MayNotStop, MayStop, judge_going_back, judge_putting_back};
-use provable_steps::transaction::{End, Open};
+use provable_steps::attempt::Effect;
+use provable_steps::service::Open;
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -64,7 +65,7 @@ pub(super) fn replace(
         ended(
             open,
             name,
-            Ok(End::Kept),
+            Ok(Effect::Kept),
             format!("it runs {}, and is healthy", wanted.path),
         );
         let line = format!(
@@ -96,13 +97,13 @@ fn say(called: &mut Called, line: &str) {
 
 /// Record how the replacement ended, once that was seen. A service that is not back yet
 /// leaves it open, and the next run starts it.
-fn ended(open: Open, name: &str, back: Result<End, &Away>, said: String) {
-    let end = match back {
+fn ended(open: Open, name: &str, back: Result<Effect, &Away>, said: String) {
+    let effect = match back {
         Ok(end) => end,
-        Err(Away::Unhealthy(_)) => End::Uncertain,
+        Err(Away::Unhealthy(_)) => Effect::Uncertain,
         Err(Away::NotStarted(_)) => return,
     };
-    if let Err(why) = open.end(end, &said, None) {
+    if let Err(why) = open.done(effect, &said, None) {
         eprintln!("provable: how the service {name} was left could not be recorded: {why}");
     }
 }
@@ -182,8 +183,8 @@ impl Around<'_> {
         let may = self.may_stop(&service)?;
         // On record before the service is touched, so that a run killed from here on is settled
         // by the next: this deployment's own, or whoever has the turn before it.
-        let open = service::transactions(name)
-            .and_then(|on| on.begin(service::REPLACED, &by))
+        let open = service::acts(name)
+            .and_then(|on| on.act(service::REPLACED, &by))
             .map_err(|why| {
                 refused(format!(
                     "the service {name} was not stopped, since that could not be recorded: {why}"
@@ -200,7 +201,7 @@ impl Around<'_> {
         let now = service::runs_again(&service);
         let seen = now.as_ref().map_or_else(Away::to_string, |seen| (*seen).to_owned());
         let said = format!("it could not be stopped, so nothing was replaced; {seen}");
-        ended(open, name, now.as_ref().map(|_| End::Undone), said);
+        ended(open, name, now.as_ref().map(|_| Effect::Undone), said);
         Err(refused(format!(
             "the service {name} could not be stopped, so nothing was replaced: {why}; now {seen}"
         )))
@@ -260,7 +261,7 @@ impl Around<'_> {
                 format!("the service {name} did not come back as it was: {why}{}", self.times()),
             ),
         };
-        ended(open, name, back.as_ref().map(|()| End::Undone), said);
+        ended(open, name, back.as_ref().map(|()| Effect::Undone), said);
         say(called, &line);
     }
 
@@ -301,7 +302,7 @@ impl Around<'_> {
                 format!("it could not go back to {before}: {why}"),
             ),
         };
-        ended(open, self.name, went.as_ref().map(|()| End::Undone), said);
+        ended(open, self.name, went.as_ref().map(|()| Effect::Undone), said);
         say(called, &line);
     }
 }

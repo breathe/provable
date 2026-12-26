@@ -26,7 +26,7 @@
 use crate::git::{Checkout, git, is_after};
 use crate::nix::Nix;
 use provable_records::files;
-use provable_steps::attempt::Came;
+use provable_steps::admission::Came;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;

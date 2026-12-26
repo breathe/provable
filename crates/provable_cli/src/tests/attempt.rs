@@ -4,7 +4,8 @@ use super::*;
 use crate::admit::AdmitOptions;
 use crate::attempt::{RunStands, Shown, Stands, StepShown, admit, show};
 use crate::nix::{Land, Offered, Target};
-use provable_steps::attempt::{Attempt, Began, Branch, Came, Channel, Ended, Has, all, lock, read, record};
+use provable_steps::admission::{Admission, Attempt, Branch, Came, Channel, Ended, Has, attempts};
+use provable_steps::attempt::{Attempts, Effect};
 use provable_steps::runs::OfAttempt;
 
 /// A repository with commits `one`, `two` and `three`, whose channel is published to one
@@ -95,12 +96,8 @@ impl Place {
 
     /// An attempt whose process was killed: it began, and nobody holds its lock.
     fn killed(&self, name: &str, at: usize, channels: &str) {
-        let began = Began {
-            target: "main".into(),
-            name: name.into(),
+        let work = Admission {
             commit: self.commits[at].clone(),
-            pid: 1,
-            began: "2026-01-01T00:00:00.000Z".into(),
             channel: Some(Channel {
                 remote: Some(channels.into()),
                 keys: vec![],
@@ -110,9 +107,12 @@ impl Place {
                 branch: "main".into(),
             }),
         };
-        let recorded = record("main", name, "began.json").unwrap();
-        provable_records::create(&DirectoryStore::new(&self.state), &recorded, &began).unwrap();
-        File::create(lock(&self.state, "main", name)).unwrap();
+        let early = std::time::UNIX_EPOCH;
+        drop(self.attempts().begin_locked(name, early, work).unwrap());
+    }
+
+    fn attempts(&self) -> Attempts<Admission> {
+        attempts(&self.state, "main").unwrap()
     }
 
     fn show(&self, name: Option<&str>) -> Option<Shown> {
@@ -120,7 +120,7 @@ impl Place {
     }
 
     fn read(&self, name: &str) -> Attempt {
-        read(&self.state, "main", name).unwrap().unwrap()
+        self.attempts().read(name).unwrap().unwrap()
     }
 }
 
@@ -131,13 +131,17 @@ fn how_an_attempt_to_admit_ended_is_read_by_its_name() {
     let place = Place::new();
     assert_eq!(place.show(None), None);
     let ended = place.admit("first", 0).unwrap();
-    assert_eq!(ended.came, Came::Admitted, "{ended:#?}");
-    assert_eq!((ended.channel, ended.branch), (Some(Has::Yes), Some(Has::Yes)));
-    assert!(place.state.join(ended.admission.as_ref().unwrap()).exists());
-    assert!(!ended.runs.is_empty());
+    assert_eq!(ended.found.came, Came::Admitted, "{ended:#?}");
+    assert_eq!(
+        (ended.found.channel, ended.found.branch),
+        (Some(Has::Yes), Some(Has::Yes))
+    );
+    assert_eq!(ended.effect, Some(Effect::Kept));
+    assert!(place.state.join(ended.found.admission.as_ref().unwrap()).exists());
+    assert!(!ended.found.runs.is_empty());
     let shown = place.show(Some("first")).unwrap();
     assert_eq!((shown.state, shown.end.as_ref()), (Stands::Ended, Some(&ended)));
-    assert_eq!(shown.began.commit, place.commits[0]);
+    assert_eq!(shown.began.work.commit, place.commits[0]);
 
     // The name is had: the refusal says of which commit, and how that ended.
     let again = place.admit("first", 0).unwrap_err();
@@ -147,7 +151,7 @@ fn how_an_attempt_to_admit_ended_is_read_by_its_name() {
         other.contains(&format!("for {}, and this is {}", place.commits[0], place.commits[1])),
         "{other}"
     );
-    assert_eq!(all(&place.state, "main").unwrap().len(), 1);
+    assert_eq!(place.attempts().all().unwrap().len(), 1);
 
     // A target that is not there is no attempt.
     let mut unknown = Place::new();
@@ -161,8 +165,12 @@ fn how_an_attempt_to_admit_ended_is_read_by_its_name() {
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let ended = place.admit("half", 1).unwrap();
-    assert_eq!(ended.came, Came::NotPublished);
-    assert_eq!((ended.channel, ended.branch), (Some(Has::Yes), Some(Has::No)));
+    assert_eq!(ended.found.came, Came::NotPublished);
+    assert_eq!(
+        (ended.found.channel, ended.found.branch),
+        (Some(Has::Yes), Some(Has::No))
+    );
+    assert_eq!(ended.effect, Some(Effect::Uncertain));
     assert!(ended.said.contains("could not be pushed"), "{}", ended.said);
 }
 
@@ -183,7 +191,7 @@ fn an_admitted_commit_lands_on_the_branch_it_was_asked_to() {
     };
     let ended = admit(&place.nix, &place.options, Some(&onto), Some("asked"), &mut |_| {}).unwrap();
     assert_eq!(
-        (ended.came, ended.channel, ended.branch),
+        (ended.found.came, ended.found.channel, ended.found.branch),
         (Came::Admitted, None, Some(Has::Yes))
     );
     let at = run_in(&place.remotes[1], "git", &["rev-parse", "main"]);
@@ -210,7 +218,7 @@ fn a_commit_its_branch_has_gone_past_has_landed() {
     };
     let ended = admit(&place.nix, &place.options, Some(&onto), Some("late"), &mut |_| {}).unwrap();
     assert_eq!(
-        (ended.came, ended.branch),
+        (ended.found.came, ended.found.branch),
         (Came::Admitted, Some(Has::Yes)),
         "{}",
         ended.said
@@ -234,7 +242,12 @@ fn an_attempt_told_to_stop_ends_as_interrupted() {
         .interrupted
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let ended = place.admit("told", 0).unwrap();
-    assert_eq!((ended.came, ended.channel), (Came::Interrupted, None), "{ended:#?}");
+    assert_eq!(
+        (ended.found.came, ended.found.channel),
+        (Came::Interrupted, None),
+        "{ended:#?}"
+    );
+    assert_eq!(ended.effect, None);
 }
 
 /// The runs of an attempt are known by its name while it goes on, each from its beginning,
@@ -261,7 +274,7 @@ fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
         seen.push(shown.runs);
     });
     let ended = ended.unwrap();
-    assert_eq!(ended.came, Came::Admitted, "{ended:#?}");
+    assert_eq!(ended.found.came, Came::Admitted, "{ended:#?}");
     // The checks had ended, though the process went on; then the builds had too.
     let step = |step: &str, state| StepShown {
         step: step.into(),
@@ -279,7 +292,7 @@ fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
     let shown = place.show(Some("live")).unwrap();
     assert_eq!(&shown.runs, seen.last().unwrap());
     let runs: Vec<&String> = shown.runs.iter().map(|part| &part.run).collect();
-    assert_eq!(ended.runs.iter().collect::<Vec<_>>(), runs);
+    assert_eq!(ended.found.runs.iter().collect::<Vec<_>>(), runs);
 }
 
 /// An attempt that was killed, or whose run stopped with no report, has the runs it began:
@@ -309,12 +322,12 @@ fn an_attempt_that_was_cut_short_keeps_its_runs() {
     // Whoever settles it says so. That attempt's own run stops: its builds cannot be had.
     *place.nix.builds.borrow_mut() = None;
     let ended = place.admit("next", 0).unwrap();
-    assert_eq!(ended.came, Came::Error, "{ended:#?}");
-    assert_eq!(place.read("cut").ended.unwrap().runs, [run]);
+    assert_eq!(ended.found.came, Came::Error, "{ended:#?}");
+    assert_eq!(place.read("cut").ended.unwrap().found.runs, [run]);
     let shown = place.show(Some("next")).unwrap();
     assert_eq!((shown.runs.len(), shown.runs[0].state), (1, RunStands::Stopped));
     assert!(shown.runs[0].why.is_some());
-    assert_eq!(ended.runs, [shown.runs[0].run.clone()]);
+    assert_eq!(ended.found.runs, [shown.runs[0].run.clone()]);
 }
 
 /// A killed attempt says nothing of its end, so its remotes are asked. Whether it had moved
@@ -326,8 +339,9 @@ fn an_attempt_that_was_cut_short_is_settled_by_what_its_remotes_say() {
     place.killed("early", 1, "channels");
     let shown = place.show(Some("early")).unwrap();
     let end = shown.end.unwrap();
-    assert_eq!((shown.state, end.came), (Stands::CutShort, Came::CutShort));
-    assert_eq!((end.channel, end.branch), (Some(Has::No), Some(Has::No)));
+    assert_eq!((shown.state, end.found.came), (Stands::CutShort, Came::CutShort));
+    assert_eq!((end.found.channel, end.found.branch), (Some(Has::No), Some(Has::No)));
+    assert_eq!(end.effect, Some(Effect::Undone));
     // Looking recorded nothing.
     assert_eq!(place.read("early").ended, None);
 
@@ -336,31 +350,40 @@ fn an_attempt_that_was_cut_short_is_settled_by_what_its_remotes_say() {
     run_in(&place.repo, "git", &["push", "-q", "code", &main]);
     place.killed("between", 0, "channels");
     let end = place.show(Some("between")).unwrap().end.unwrap();
-    assert_eq!((end.channel, end.branch), (Some(Has::No), Some(Has::Yes)));
+    assert_eq!((end.found.channel, end.found.branch), (Some(Has::No), Some(Has::Yes)));
 
     // One whose channel's remote cannot be asked, and one that goes on.
     place.killed("unknown", 0, "/no/such/remote");
     place.killed("going", 0, "channels");
-    let going = File::create(lock(&place.state, "main", "going")).unwrap();
+    let going = File::create(place.attempts().lock("going")).unwrap();
     going.lock().unwrap();
     assert_eq!(place.show(Some("going")).unwrap().state, Stands::Running);
 
     // The next attempt settles what can be, before it moves anything itself.
-    assert_eq!(place.admit("next", 0).unwrap().came, Came::Admitted);
+    assert_eq!(place.admit("next", 0).unwrap().found.came, Came::Admitted);
     let settled = place.read("between").ended.unwrap();
-    assert_eq!((settled.channel, settled.branch), (Some(Has::No), Some(Has::Yes)));
+    assert_eq!(
+        (settled.found.channel, settled.found.branch),
+        (Some(Has::No), Some(Has::Yes))
+    );
     assert_eq!(settled.settled_by.as_deref(), Some("next"));
-    assert_eq!(place.read("early").ended.unwrap().channel, Some(Has::No));
+    assert_eq!(place.read("early").ended.unwrap().found.channel, Some(Has::No));
     assert_eq!(place.read("unknown").ended, None);
     assert_eq!(place.read("going").ended, None);
     let end = place.show(Some("unknown")).unwrap().end.unwrap();
-    assert_eq!((end.channel, end.branch), (Some(Has::Unknown), Some(Has::Yes)));
+    assert_eq!(
+        (end.found.channel, end.found.branch),
+        (Some(Has::Unknown), Some(Has::Yes))
+    );
 
     // Killed once both had moved, and a later commit has moved them on since: they have it.
     place.killed("late", 0, "channels");
-    assert_eq!(place.admit("after", 2).unwrap().came, Came::Admitted);
+    assert_eq!(place.admit("after", 2).unwrap().found.came, Came::Admitted);
     let settled = place.read("late").ended.unwrap();
-    assert_eq!((settled.channel, settled.branch), (Some(Has::Yes), Some(Has::Yes)));
+    assert_eq!(
+        (settled.found.channel, settled.found.branch),
+        (Some(Has::Yes), Some(Has::Yes))
+    );
     assert_eq!(place.show(None).unwrap().began.name, "after");
 }
 
@@ -398,16 +421,19 @@ fn an_attempt_whose_branch_moved_as_it_was_read_is_settled_by_a_later_look() {
 
     place.killed("raced", 0, "channels");
     let end = place.show(Some("raced")).unwrap().end.unwrap();
-    assert_eq!((end.channel, end.branch), (Some(Has::No), Some(Has::Unknown)));
+    assert_eq!(
+        (end.found.channel, end.found.branch),
+        (Some(Has::No), Some(Has::Unknown))
+    );
     let end = place.show(Some("raced")).unwrap().end.unwrap();
-    assert_eq!(end.branch, Some(Has::Yes));
+    assert_eq!(end.found.branch, Some(Has::Yes));
 
     // The same, seen by the next attempt: it leaves that one open.
     run_in(code, "git", &["update-ref", "refs/heads/main", &ahead]);
     place.admit("next", 2).unwrap();
     assert_eq!(place.read("raced").ended, None);
     place.admit("later", 2).unwrap();
-    assert_eq!(place.read("raced").ended.unwrap().branch, Some(Has::Yes));
+    assert_eq!(place.read("raced").ended.unwrap().found.branch, Some(Has::Yes));
 }
 
 /// Only a lock that was had says that nobody holds it. An attempt whose lock is gone or cannot
@@ -418,23 +444,23 @@ fn an_attempt_whose_lock_cannot_be_asked_is_given_no_end() {
     for name in ["shut", "gone", "free"] {
         place.killed(name, 0, "channels");
     }
-    let shut = lock(&place.state, "main", "shut");
+    let shut = place.attempts().lock("shut");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
-    fs::remove_file(lock(&place.state, "main", "gone")).unwrap();
+    fs::remove_file(place.attempts().lock("gone")).unwrap();
     for name in ["shut", "gone"] {
         let why = show(&place.repo, &place.state, "main", Some(name)).unwrap_err();
         assert!(why.contains("is held cannot be told"), "{why}");
         // Nor is its name free.
         assert!(place.admit(name, 0).unwrap_err().contains("has no end on record"));
     }
-    assert_eq!(place.admit("next", 0).unwrap().came, Came::Admitted);
+    assert_eq!(place.admit("next", 0).unwrap().found.came, Came::Admitted);
     assert_eq!(place.read("shut").ended, None);
     assert_eq!(place.read("gone").ended, None);
-    assert_eq!(place.read("free").ended.unwrap().came, Came::CutShort);
+    assert_eq!(place.read("free").ended.unwrap().found.came, Came::CutShort);
     // Once it can be asked, it is settled.
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
     place.admit("later", 0).unwrap();
-    assert_eq!(place.read("shut").ended.unwrap().came, Came::CutShort);
+    assert_eq!(place.read("shut").ended.unwrap().found.came, Came::CutShort);
 }
 
 /// A shallow clone lacks history without a sign of it in what is asked of a commit, so there a
