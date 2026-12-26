@@ -11,11 +11,13 @@
 //! when all of it is written: one that cannot be decoded is damaged, never still arriving.
 
 use crate::StepRecord;
-use crate::attempt::{self, Ended, NotBegun, Place, Work};
+use crate::attempt::{self, Effect, Ended, NotBegun, Place, Work};
+use crate::held::Held;
 use provable_records::files::{listed, read};
 use provable_records::{Error, Name, Schema, Store, decode};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -143,7 +145,7 @@ pub struct Going {
     pub run: Run,
     open: attempt::Open<Making>,
     /// Held for as long as it goes on.
-    _lock: File,
+    lock: Held,
 }
 
 impl Going {
@@ -155,7 +157,11 @@ impl Going {
             attempt: attempt.cloned(),
         };
         match run.place().begin_locked(command, &run.id, now, work) {
-            Ok((open, lock)) => Ok(Going { run, open, _lock: lock }),
+            Ok((open, lock)) => Ok(Going {
+                run,
+                open,
+                lock: Held::new(lock),
+            }),
             Err(NotBegun::Failed(why)) => Err(why),
             Err(NotBegun::Beginning) => Err(format!("run {} is another process's", run.id)),
         }
@@ -164,17 +170,27 @@ impl Going {
     /// Say how it ended: with a report, or with none and why. That it could not be said
     /// changes nothing but what a reader makes of it: the run looks cut short.
     pub fn end<T>(self, came: &Result<T, String>) {
-        let (came, said) = match came {
-            Ok(_) => (Came::Reported, String::new()),
-            Err(why) => (Came::Stopped, why.clone()),
-        };
+        match came {
+            Ok(_) => self.ended(None, Came::Reported, String::new()),
+            Err(why) => self.ended(None, Came::Stopped, why.clone()),
+        }
+    }
+
+    /// As [`Going::end`], for a run that is to change something: what became of that.
+    pub fn ended(self, effect: Option<Effect>, came: Came, said: String) {
         let _ = self.open.end(&Ended {
-            effect: None,
+            effect,
             said,
             ended: crate::timestamp(SystemTime::now()),
             settled_by: None,
             found: Found { came },
         });
+    }
+
+    /// Its lock, to lend to a command it starts: the run goes on until that has ended too,
+    /// were this process killed.
+    pub fn lent(&self) -> std::io::Result<OwnedFd> {
+        self.lock.lent()
     }
 }
 
@@ -423,6 +439,19 @@ impl Run {
     /// Whether it is known to be over, however it ended.
     pub fn is_over(&self) -> bool {
         !matches!(self.standing(), Ok(Some(Standing::GoingOn)) | Ok(None) | Err(_))
+    }
+
+    /// Say of a run that was cut short, and whose effect is not known, that `by` has seen to
+    /// it. Whoever says so has the turn on what the run changed.
+    pub fn settle(&self, by: &str) -> Result<(), Error> {
+        let Some(began) = self.began()? else { return Ok(()) };
+        self.place().opened(began).end(&Ended {
+            effect: Some(Effect::Uncertain),
+            said: "it was cut short".into(),
+            ended: crate::timestamp(SystemTime::now()),
+            settled_by: Some(by.to_owned()),
+            found: Found { came: Came::Stopped },
+        })
     }
 }
 

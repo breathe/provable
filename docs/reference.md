@@ -446,7 +446,7 @@ A channel's ref is a flake that others take as an input
 | `undos/<run id>.json` | Each undo | `provable.deploy_undo` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `held.json` | What the command holds until it is approved; replaced | | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `approvals/`, `confirmations/`, `revocations/` | What was approved or blessed, confirmed, and revoked | `provable.deploy_approval`, `provable.deploy_confirmation`, `provable.deploy_revocation` | [hold.rs](../crates/provable_cli/src/hold.rs) |
-| `runs/<run>/`, `samples/<run>/` | Each attempt, laid out as a check's run; the newest 20 that succeeded and 10 that did not are kept | `provable.deploy_step` | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
+| `runs/<run>/`, `samples/<run>/` | Each attempt, recorded as a check's run is, with one step, `deploy` or `verify`; the newest 20 that succeeded and 10 that did not are kept | `provable.attempt`, `provable.attempt_end`, `provable.run`, `provable.step` | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs), [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `report.json` | The command's report, while it runs | | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
 | `lock` | Held while a command runs | | [attempt.rs](../crates/provable_cli/src/deploy/attempt.rs) |
 

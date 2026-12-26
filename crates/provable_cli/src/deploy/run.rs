@@ -1,6 +1,6 @@
 //! `provable deploy run`: put the wanted path into place, when it is due.
 
-use super::attempt::{Attempt, Called, InHand, bound_log, kept, left_open, tail};
+use super::attempt::{Attempt, Called, bound_log, kept, left_open, tail, turn};
 use super::replace::replace;
 use super::store::{Fetch, held_here};
 use super::{
@@ -114,20 +114,21 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
 pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch) -> Result<Ran, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let turn = InHand::take(&dir, name)?;
+    let turn = turn(&dir, name)?;
 
     let Some(wanted) = read_wanted(&dir)? else {
         let _ = fs::remove_file(dir.join("pending"));
         return Ok(Ran::NothingWanted);
     };
     settle_service(name, &wanted);
-    // An earlier run of this deployment that was killed half way: whatever is recorded as
+    // Earlier runs of this deployment that were killed half way: whatever is recorded as
     // deployed, what is in place is not known until the command has been called again.
-    let left = left_open(&dir);
-    if let Some(left) = &left {
+    let left = left_open(&dir)?;
+    let cut_short = left.first().map(|(run, ..)| run.id.as_str());
+    for (run, began) in &left {
         eprintln!(
             "provable deploy {name}: run {} began at {} and was cut short; what is in place is settled by this one",
-            left.run, left.started
+            run.id, began.began
         );
     }
     // A log that cannot be cut is no reason not to deploy.
@@ -149,7 +150,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         wanted: &wanted.path,
         deployed,
         pending: dir.join("pending").exists(),
-        cut_short: left.as_ref().map(|left| left.run.as_str()),
+        cut_short,
         held: holding.as_ref().map(|held| held.hold.id.as_str()),
         authorized: authorized.is_some(),
         by_machine: options.agent,
@@ -170,10 +171,13 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     };
 
     // The attempt, as a run of one step that can be read while it lasts.
-    let attempt = Attempt::begin(&dir, name, "deploy");
+    let attempt = Attempt::begin(&dir, name, "deploy")?;
     attempt.say(serde_json::json!({ "kind": "due", "why": because }));
-    if let Some(left) = &left {
-        attempt.say(serde_json::json!({ "kind": "settles", "run": left.run }));
+    // Until this one has ended, it is the one that says that what is in place is not known.
+    for (run, ..) in &left {
+        attempt.say(serde_json::json!({ "kind": "settles", "run": run.id }));
+        run.settle(&format!("run {}", attempt.run()))
+            .map_err(|e| format!("run {} was cut short, and that could not be recorded: {e}", run.id))?;
     }
     let fetched = fetched(&attempt, &wanted, &dir, fetch);
     let came = match &fetched {
@@ -188,7 +192,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         Err(MayNotDeploy::Another(why)) => Called::refused(1, &why),
     };
     let (outcome, held) = answer(&mut called, &wanted.command, approved.as_deref());
-    attempt.end(outcome.state(), &outcome, called.exit);
+    attempt.end(outcome.state(), &outcome, &called);
 
     let ended = Ended {
         outcome,

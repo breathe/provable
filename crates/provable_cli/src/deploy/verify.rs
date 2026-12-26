@@ -1,13 +1,13 @@
 //! `provable deploy verify`: look whether each place runs what was deployed.
 
-use super::attempt::{Attempt, Called, InHand, call, kept, left_open, tail};
+use super::attempt::{Attempt, Called, call, kept, left_open, tail, turn};
 use super::store::hold_verified;
 use super::{Deployed, Deployment, NOT_YET, folder, machine_routes, read_json, read_told, read_wanted, undone};
 use crate::channel::{self, VerifiedRef};
 use provable_judgement::{Before, count_attempt};
 use provable_records::Schema;
 use provable_records::files::replace_json;
-use provable_steps::timestamp;
+use provable_steps::{State, timestamp};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -33,12 +33,12 @@ impl Proof {
         }
     }
 
-    /// The state of the step that came to it.
-    fn state(self) -> &'static str {
+    /// The state of the step that came to it, and the code of its cause.
+    fn state(self) -> (State, &'static str) {
         match self {
-            Proof::Verified => "Succeeded",
-            Proof::NotYet => "NotYet",
-            Proof::Failed => "Failed",
+            Proof::Verified => (State::Succeeded, ""),
+            Proof::NotYet => (State::NotStarted, "not_now"),
+            Proof::Failed => (State::Failed, "not_verified"),
         }
     }
 }
@@ -118,7 +118,7 @@ pub enum Verified {
 pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let _turn = InHand::take(&dir, name)?;
+    let _turn = turn(&dir, name)?;
 
     let Some(wanted) = read_wanted(&dir)? else {
         return Ok(Verified::Nothing("nothing is wanted yet".into()));
@@ -127,15 +127,15 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
         return Ok(Verified::Nothing("the deployment declares no verify command".into()));
     };
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
-    let settled = !dir.join("pending").exists() && left_open(&dir).is_none();
+    let settled = !dir.join("pending").exists() && left_open(&dir)?.is_empty();
     let Some(deployed) = deployed.filter(|d| d.path == wanted.path && settled) else {
         return Ok(Verified::Nothing("the wanted path is not deployed yet".into()));
     };
 
-    let attempt = Attempt::begin(&dir, name, "verify");
+    let attempt = Attempt::begin(&dir, name, "verify")?;
     let called = call(&attempt, None, verify, &wanted, None);
     let outcome = Proof::of(&called);
-    attempt.end(outcome.state(), &outcome, called.exit);
+    attempt.end(outcome.state(), &outcome, &called);
 
     let (record, holds) = recorded(&dir, &wanted, verify, &deployed, (outcome, &called), agent)?;
     if outcome == Proof::Verified

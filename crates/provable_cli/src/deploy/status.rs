@@ -80,11 +80,12 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     };
     // Asked before whether anybody has the turn: one that nobody has then was cut short, and
     // is under way otherwise.
-    let left = left_open(&dir).map(|left| CutShort {
+    let newest = || Ok::<_, String>(left_open(&dir)?.into_iter().next());
+    let left = newest()?.map(|(run, began)| CutShort {
         of: format!("deployment {name}"),
         act: "deployed".into(),
-        by: format!("run {}", left.run),
-        began: left.started,
+        by: format!("run {}", run.id),
+        began: began.began,
     });
     // A command that holds says the places are not as the path would have them, and one that
     // has not ended may have them half way.
@@ -120,14 +121,16 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
                     error: Some(why),
                 }),
             });
-    let cut_short = open_before
-        .filter(|began| turn.is_none() && open().as_ref() == Some(began))
-        .or_else(|| {
+    let cut_short = match open_before.filter(|began| turn.is_none() && open().as_ref() == Some(began)) {
+        Some(service) => Some(service),
+        None => {
             // The command of a deployment that replaces a service holds that service's turn.
             let free = File::open(dir.join("lock")).is_ok_and(|lock| lock.try_lock_shared().is_ok());
             // And still open once the turn was seen free: no run ended it in between.
-            left.filter(|_| turn.is_none() && free && left_open(&dir).is_some())
-        });
+            left.filter(|_| turn.is_none() && free)
+                .filter(|_| matches!(newest(), Ok(Some(_))))
+        }
+    };
     Ok(Status {
         undone: read_told(&dir)?.map_or(Ok(None), |told| undone(&dir, &told))?,
         turn,

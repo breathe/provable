@@ -41,9 +41,9 @@ mod status;
 mod store;
 mod verify;
 
+pub use attempt::bound_log;
 #[cfg(test)]
 pub(crate) use attempt::tail;
-pub use attempt::{AttemptProcess, AttemptStep, bound_log};
 pub use run::{Ran, RunOptions, await_retry, run, run_fetching};
 pub use status::{HeldStatus, NotDeployed, Status, WaitOptions, said_held, status, wait};
 #[cfg(test)]
@@ -55,7 +55,7 @@ use crate::said::cut;
 use provable_judgement::{Because, Proven, judge_undo};
 use provable_records::files::{self, replace_json};
 use provable_records::{DirectoryStore, Name, Schema};
-use provable_steps::timestamp;
+use provable_steps::{State, timestamp};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -254,13 +254,13 @@ impl Outcome {
         }
     }
 
-    /// The state of the step that came to it.
-    fn state(self) -> &'static str {
+    /// The state of the step that came to it, and the code of its cause.
+    fn state(self) -> (State, &'static str) {
         match self {
-            Outcome::Deployed => "Succeeded",
-            Outcome::NotYet => "NotYet",
-            Outcome::Held => "Held",
-            Outcome::Failed => "Failed",
+            Outcome::Deployed => (State::Succeeded, ""),
+            Outcome::NotYet => (State::Uncertain, "not_yet"),
+            Outcome::Held => (State::NotStarted, "held"),
+            Outcome::Failed => (State::Failed, "command_failed"),
         }
     }
 }
@@ -470,7 +470,7 @@ pub fn undo(root: &Path, name: &str, by: &str) -> Result<Undone, String> {
     if !dir.is_dir() {
         return Err(format!("nothing is wanted for {name} yet, so there is nothing to undo"));
     }
-    let _turn = attempt::InHand::take(&dir, name)?;
+    let _turn = attempt::turn(&dir, name)?;
     let told = read_told(&dir)?.ok_or(format!("nothing is wanted for {name} yet, so there is nothing to undo"))?;
     if let Some(undone) = undone(&dir, &told)? {
         return Err(format!(

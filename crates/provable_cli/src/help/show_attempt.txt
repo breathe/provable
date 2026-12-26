@@ -16,8 +16,7 @@ cannot be read), `why` for one that stopped or cannot be read, the `checks` it m
 run, and the `steps` that have begun, each with the `state` its record says, null until it
 has ended. `provable sample --state FOLDER --run RUN STEP` reads one, with the `folder`
 given here. `unread` is said when a run in the folder could not be read, which may be one of
-them. The run of a fix's test on its parent's code is not among them. An attempt made before
-runs named theirs has those its end names.
+them. The run of a fix's test on its parent's code is not among them.
 
 An attempt whose process was killed says nothing of its end. The remotes of its channel and
 its branch are then asked whether they have the commit, which says whether it was published

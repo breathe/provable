@@ -1,17 +1,18 @@
 //! Calling the deploy command, and replacing a running service around it.
 
-use super::attempt::{Attempt, Called, InHand, call};
+use super::attempt::{Attempt, Called, call};
 use super::{Deployment, NOT_YET};
 use provable_effect::service::{self, Away, Registered};
 use provable_judgement::{MayDeploy, MayNotStop, MayStop, judge_going_back, judge_putting_back};
 use provable_steps::attempt::Effect;
+use provable_steps::held::Held;
 use provable_steps::service::Open;
 use std::cell::RefCell;
 use std::time::Instant;
 
 /// Call the deploy command with what it was judged that it may deploy, and only that: a
 /// second call needs a second judgement.
-fn deploy(attempt: &Attempt, turn: &InHand, wanted: &Deployment, may: MayDeploy) -> Called {
+fn deploy(attempt: &Attempt, turn: &Held, wanted: &Deployment, may: MayDeploy) -> Called {
     let judged = Deployment {
         path: may.path().to_owned(),
         ..wanted.clone()
@@ -36,7 +37,7 @@ fn deploy(attempt: &Attempt, turn: &InHand, wanted: &Deployment, may: MayDeploy)
 /// later run of the deployment waits for that too.
 pub(super) fn replace(
     attempt: &Attempt,
-    own: &InHand,
+    own: &Held,
     wanted: &Deployment,
     may_deploy: MayDeploy,
     before: Option<&str>,
@@ -154,7 +155,7 @@ impl Around<'_> {
 
     /// Stop the service, once this deployment has its turn and it may be stopped, with that
     /// on record: the service, its turn, and the record to be ended.
-    fn stopped(&self) -> Result<(Registered, InHand, Open), Refused> {
+    fn stopped(&self) -> Result<(Registered, Held, Open), Refused> {
         let (name, by) = (self.name, format!("deployment {}", self.wanted.name));
         let refused = |why: String| (1, why);
         let service = service::registered(name).map_err(refused)?.ok_or_else(|| {
@@ -172,7 +173,7 @@ impl Around<'_> {
                 "holder": holder,
             }))
         };
-        let turn = InHand(service::locked(&service.label, &by, &mut waiting).map_err(refused)?);
+        let turn = Held::new(service::locked(&service.label, &by, &mut waiting).map_err(refused)?);
         // What was cut short is settled first. That it cannot be is no reason not to deploy: a
         // service that does not start may be what the deployment puts right.
         match service::settle(&service, &by) {
@@ -270,7 +271,7 @@ impl Around<'_> {
     fn goes_back(
         &self,
         service: &Registered,
-        turn: &InHand,
+        turn: &Held,
         open: Open,
         unhealthy: &Away,
         may: MayDeploy,

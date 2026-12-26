@@ -2750,6 +2750,7 @@ fn a_steps_record_describes_every_output_it_holds() {
         include_str!("build.rs"),
         include_str!("step.rs"),
         include_str!("collect.rs"),
+        include_str!("deploy/attempt.rs"),
         include_str!("../../provable_judgement/src/recheck.rs"),
     ]
     .concat()
@@ -16270,7 +16271,9 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
         .collect();
     runs.sort();
     let killed = runs.last().unwrap();
-    fs::remove_file(killed.join("steps/01_deploy.json")).unwrap();
+    for end in ["steps/01_deploy.json", "ended.json"] {
+        fs::remove_file(killed.join(end)).unwrap();
+    }
     let id = killed.file_name().unwrap().to_str().unwrap();
 
     let left = status(&root, "app").unwrap();
@@ -16314,6 +16317,45 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
     assert!(now.done && now.cut_short.is_none());
     assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
     assert_eq!(called(), 3);
+}
+
+/// A deployment's run ends by saying what became of what was in place: it is as wanted, or
+/// that is not known. One that was killed is given that end by the next, which names itself.
+#[test]
+fn a_deployments_run_says_what_became_of_what_was_in_place() {
+    use crate::deploy::{RunOptions, run};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("provable-deploy");
+    let fails = home.path().join("fails");
+    let command = format!("[ ! -e '{}' ]", fails.display());
+    deploys(&root, "app", None, "main", "one", &command);
+    let again = || {
+        let forced = RunOptions {
+            agent: false,
+            force: true,
+        };
+        run(&root, "app", &forced).unwrap();
+        provable_steps::runs::newest(&root.join("app")).unwrap().remove(0)
+    };
+    let ended = |run: &provable_steps::runs::Run| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(run.folder.join("ended.json")).unwrap()).unwrap()
+    };
+    let killed = again();
+    assert_eq!(ended(&killed)["effect"], "kept");
+    fs::remove_file(killed.folder.join("ended.json")).unwrap();
+
+    fs::write(&fails, "").unwrap();
+    let failed = again();
+    assert_eq!(ended(&failed)["effect"], "uncertain");
+    let settled = ended(&killed);
+    assert_eq!(
+        (&settled["effect"], &settled["settled_by"]),
+        (&"uncertain".into(), &format!("run {}", failed.id).into())
+    );
+    assert_eq!(
+        failed.step("deploy").unwrap().unwrap().read().unwrap().state,
+        State::Failed
+    );
 }
 
 /// Real commands and Git: a deployment converges by calling its command with the wanted path.
@@ -23437,7 +23479,11 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
     let run_dir = fs::read_dir(&runs).unwrap().next().unwrap().unwrap().path();
     let step: serde_json::Value =
         serde_json::from_slice(&fs::read(run_dir.join("steps/01_deploy.json")).unwrap()).unwrap();
-    assert_eq!(step["schema"], "provable.deploy_step.v1", "{step}");
+    assert_eq!(
+        (&step["schema"], &step["output"]["outcome"]),
+        (&"provable.step.v2".into(), &"deployed".into()),
+        "{step}"
+    );
     assert_eq!(step["processes"][0]["exit_code"], 0, "{step}");
     assert!(step["output"]["quiet_seconds"].as_f64().unwrap() >= 1.0, "{step}");
     assert!(!run_dir.join(".provable").exists() && !runs.with_file_name("output.log").exists());

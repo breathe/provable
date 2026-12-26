@@ -5,11 +5,15 @@ use crate::said::cut;
 use provable_judgement::Attempted;
 use provable_records::files;
 use provable_records::{DirectoryStore, Name, Schema};
-use provable_steps::runs::{self, RunRecord};
-use provable_steps::timestamp;
-use serde::{Deserialize, Serialize};
+use provable_steps::attempt::Effect;
+use provable_steps::held::Held;
+use provable_steps::runs::{self, Began, Came, Going, Run, RunRecord, Standing};
+use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,55 +24,48 @@ const OUTPUT_LINE_BYTES: usize = 400;
 const OUTPUT_TAIL_BYTES: usize = 8 * 1024;
 /// The largest per-place report a record keeps.
 const PLACES_BYTES: u64 = 16 * 1024;
-/// The turn to change what a deployment or a service has in place: a locked file. A deploy
-/// command is given it as its standard input, where there is nothing to read, so the turn
-/// is held while the command runs though the run that called it was killed: nobody settles
-/// what is still being done, or does it a second time beside it. It is let go when the
-/// run ends, whatever the command left running.
-pub(super) struct InHand(pub(super) File);
 
-impl InHand {
-    /// The turn of the deployment kept in `dir`, waited for, saying so.
-    pub(super) fn take(dir: &Path, name: &str) -> Result<InHand, String> {
-        let failed = |error: std::io::Error| format!("lock {}: {error}", dir.display());
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("lock"))
-            .map_err(failed)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                eprintln!(
-                    "provable deploy {name}: waiting for another run of it to end, or for the command of one that was killed"
-                );
-                lock.lock().map_err(failed)?;
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
+/// The turn to change what the deployment kept in `dir` has in place: a locked file, waited
+/// for, saying so. A deploy command is lent it, so the turn is held while the command runs
+/// though the run that called it was killed: nobody settles what is still being done, or does
+/// it a second time beside it. It is let go when the run ends, whatever the command left
+/// running.
+pub(super) fn turn(dir: &Path, name: &str) -> Result<Held, String> {
+    let failed = |error: std::io::Error| format!("lock {}: {error}", dir.display());
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .map_err(failed)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!(
+                "provable deploy {name}: waiting for another run of it to end, or for the command of one that was killed"
+            );
+            lock.lock().map_err(failed)?;
         }
-        Ok(InHand(lock))
+        Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
     }
+    Ok(Held::new(lock))
 }
 
-impl Drop for InHand {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
+/// The runs of the deploy command kept in `dir` that have no end, the newest first. To
+/// whoever has the deployment's turn, each of them was cut short.
+pub(super) fn left_open(dir: &Path) -> Result<Vec<(Run, Began)>, String> {
+    let mut open = vec![];
+    for run in runs::newest(dir).map_err(|e| e.to_string())? {
+        let failed = |e: provable_records::Error| format!("run {} of the deployment: {e}", run.id);
+        let Some(began) = run.began().map_err(failed)?.filter(|began| began.of == "deploy") else {
+            continue;
+        };
+        if let Some(Standing::GoingOn | Standing::CutShort) = run.standing().map_err(failed)? {
+            open.push((run, began));
+        }
     }
-}
-
-/// The newest run of the deploy command kept in `dir`, when it has no end: an attempt is a
-/// transaction, whose beginning is its `run.json` and whose end is its step's record. Read
-/// by whoever holds the deployment's lock, so it is not under way: it was cut short. A
-/// later run that ended settled it, so only the newest is looked at.
-pub(super) fn left_open(dir: &Path) -> Option<RunRecord> {
-    let runs = runs::newest(dir).ok()?;
-    let (run, record) = runs.iter().find_map(|run| {
-        let record = run.record().ok()??;
-        (record.checks == ["deploy"]).then_some((run, record))
-    })?;
-    run.step("deploy").ok()?.is_none().then_some(record)
+    Ok(open)
 }
 
 /// What calling a deployment's command gave.
@@ -105,117 +102,70 @@ impl Called {
 const KEPT_SUCCEEDED: usize = 20;
 const KEPT_OTHER: usize = 10;
 
-/// One call of a command within an attempt.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AttemptProcess {
-    pub command: String,
-    pub path: String,
-    pub started: String,
-    pub ended: String,
-    pub exit_code: Option<i32>,
-}
-
-/// What an attempt's run says of its one step when it ends
-/// (`runs/<run>/steps/01_<step>.json`), in the fields a check's step record has for the
-/// same things, so that a sample reads either.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AttemptStep {
-    /// `deploy` or `verify`.
-    pub name: String,
-    pub deployment: String,
-    /// `Succeeded` (deployed, or verified), `NotStarted` (no command was called), `NotYet`,
-    /// `Held` or `Failed`.
-    pub state: String,
-    /// The outcome as the deployment's own records say it.
-    pub outcome: String,
-    pub exit: Option<i32>,
-    pub started: String,
-    pub ended: String,
-    /// Each call of a command, in order: the first is the wanted path's.
-    pub processes: Vec<AttemptProcess>,
-    /// `quiet_seconds`: the longest the first command went without adding to the log;
-    /// `usage`: what it used of the machine;
-    /// `log_cut`: the log was over its limit and keeps only its end; `stderr`: what a
-    /// verify command wrote to its standard error, when it wrote any.
-    pub output: serde_json::Map<String, serde_json::Value>,
-}
-
-impl Schema for AttemptStep {
-    const SCHEMA: &'static str = "provable.deploy_step.v1";
-}
-
-impl AttemptStep {
-    /// What the step `ended`, of a deployment's own runs, recorded.
-    pub(crate) fn read(ended: &runs::Step) -> Option<AttemptStep> {
-        files::record(&ended.path)
-    }
-}
-
-/// An attempt of a deployment as a run of one step, in the deployment's own folder, laid
-/// out as a check's run is (`runs/<run>/`: `run.json`, `logs/<step>.log`,
-/// `events/<step>.jsonl`, `steps/01_<step>.json`), so that what reads a check's step while
-/// it runs reads a deployment's (`provable sample --deployment`). Nothing here decides an
-/// attempt: what cannot be written is left unwritten, and the deployment goes on.
+/// An attempt of a deployment as a run of one step, `deploy` or `verify`, in the deployment's
+/// own folder: what reads a check's run while it goes on, and after, reads a deployment's
+/// (`provable sample --deployment`).
 pub(super) struct Attempt {
     pub(super) dir: PathBuf,
-    pub(super) run: String,
+    going: Going,
     pub(super) step: &'static str,
-    pub(super) deployment: String,
-    pub(super) started: SystemTime,
-    pub(super) began: Instant,
-    pub(super) processes: std::cell::RefCell<Vec<AttemptProcess>>,
-    pub(super) quiet: std::cell::Cell<Option<f64>>,
-    /// What the first command used of the machine.
-    pub(super) usage: std::cell::RefCell<Option<provable_steps::output::Usage>>,
-    /// What the first command wrote to its standard error, for a verify step.
-    pub(super) wrote: std::cell::RefCell<Option<crate::stderr::Wrote>>,
+    deployment: String,
+    started: SystemTime,
+    began: Instant,
+    processes: std::cell::RefCell<Vec<Process>>,
+    /// What was seen of the first command.
+    seen: std::cell::RefCell<BTreeMap<String, serde_json::Value>>,
 }
 
 impl Attempt {
-    /// Begin the run of `step` (`deploy` or `verify`) for the deployment kept in `dir`: it
-    /// says what it is before anything is done, so a reader finds it while it runs.
-    pub(super) fn begin(dir: &Path, deployment: &str, step: &'static str) -> Attempt {
+    /// Begin the run of `step` (`deploy` or `verify`) for the deployment kept in `dir`. It is
+    /// on record before anything is done, so a run that is killed is found.
+    pub(super) fn begin(dir: &Path, deployment: &str, step: &'static str) -> Result<Attempt, String> {
         let started = SystemTime::now();
-        let run = provable_steps::runs::run_id(started);
-        // A deployment goes on without the record: it is for a reader, and decides nothing.
+        let going = Going::begin(dir, step, None)?;
         let checks = vec![step.to_owned()];
-        let _ = RunRecord::begin(&DirectoryStore::new(dir), &run, started, "deploy", checks, None);
-        Attempt {
+        RunRecord::begin(&DirectoryStore::new(dir), &going.run.id, started, step, checks, None)?;
+        Ok(Attempt {
             dir: dir.to_path_buf(),
-            run,
+            going,
             step,
             deployment: deployment.to_owned(),
             started,
             began: Instant::now(),
             processes: Default::default(),
-            quiet: Default::default(),
-            usage: Default::default(),
-            wrote: Default::default(),
-        }
+            seen: Default::default(),
+        })
     }
 
-    fn run_dir(&self) -> PathBuf {
-        self.dir.join("runs").join(&self.run)
+    /// The run's id.
+    pub(super) fn run(&self) -> &str {
+        &self.going.run.id
+    }
+
+    fn run_dir(&self) -> &Path {
+        &self.going.run.folder
     }
 
     fn log(&self) -> PathBuf {
-        crate::events::log(&self.run_dir(), self.step)
+        self.going.run.log(self.step)
     }
 
     /// Say what provable itself did, among the step's events.
     pub(super) fn say(&self, event: serde_json::Value) {
-        let _ = crate::events::say(&self.run_dir(), self.step, event);
+        let _ = crate::events::say(self.run_dir(), self.step, event);
     }
 
-    /// The step's end: its event, then its record, with the `outcome` as the deployment's
-    /// own records say it; the log held to its limit; and the attempts before it held to how
-    /// many are kept.
-    pub(super) fn end(self, state: &str, outcome: &impl Serialize, exit: Option<i32>) {
+    /// The step's end: its event, its record, then the run's end. `came` is the state its
+    /// command's answer means and the code of its cause, and `outcome` is the answer as the
+    /// deployment's own records say it. The log is held to its limit, and the attempts before
+    /// it to how many are kept.
+    pub(super) fn end(self, came: (State, &str), outcome: &impl Serialize, called: &Called) {
         let outcome = serde_json::to_value(outcome).expect("plain data");
-        let outcome = outcome.as_str().unwrap_or_default();
-        let state = match self.processes.borrow().is_empty() {
-            true if state != "Succeeded" => "NotStarted",
-            _ => state,
+        let was_called = !self.processes.borrow().is_empty();
+        let (state, code) = match came {
+            (State::Succeeded, _) => (State::Succeeded, None),
+            _ if !was_called => (State::NotStarted, Some("not_called")),
+            (state, code) => (state, Some(called.stopped.as_deref().unwrap_or(code))),
         };
         self.say(serde_json::json!({
             "kind": "step",
@@ -223,36 +173,56 @@ impl Attempt {
             "phase": "ended",
             "state": state,
             "outcome": outcome,
-            "exit": exit,
+            "exit": called.exit,
             "seconds": self.began.elapsed().as_secs_f64(),
         }));
-        let mut output = serde_json::Map::new();
-        if let Some(quiet) = self.quiet.get() {
-            output.insert("quiet_seconds".into(), quiet.into());
-            output.insert("usage".into(), crate::usage::recorded(self.usage.take().as_ref()));
-        }
-        if let Some(wrote) = self.wrote.take() {
-            output.insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
-        }
+        let said = called.output.lines().rfind(|line| !line.trim().is_empty());
+        let mut record = StepRecord {
+            run: self.run().to_owned(),
+            position: 1,
+            step: self.step.to_owned(),
+            attempt: 1,
+            kind: match self.step {
+                "verify" => Kind::Observation,
+                _ => Kind::Effect,
+            },
+            acts_as: ActsAs::Nobody,
+            state,
+            cause: code.map(|code| Cause {
+                code: code.to_owned(),
+                summary: said.map_or_else(
+                    || "its command said nothing".to_owned(),
+                    |said| cut(said, OUTPUT_LINE_BYTES),
+                ),
+                details: serde_json::json!({ "exit": called.exit }),
+                see: vec![],
+            }),
+            key: None,
+            reused_from: None,
+            output: self.seen.take(),
+            processes: self.processes.take(),
+            trust: vec![],
+            started: Some(timestamp(self.started)),
+            ended: Some(timestamp(SystemTime::now())),
+        };
+        record.observe("deployment", self.deployment.as_str());
+        record.observe("outcome", outcome);
         let log = self.log();
         if fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_LIMIT) && bound_log(&log, LOG_LIMIT).is_ok() {
-            output.insert("log_cut".into(), true.into());
+            record.observe("log_cut", true);
         }
-        let record = AttemptStep {
-            name: self.step.to_owned(),
-            deployment: self.deployment.clone(),
-            state: state.to_owned(),
-            outcome: outcome.to_owned(),
-            exit,
-            started: timestamp(self.started),
-            ended: timestamp(SystemTime::now()),
-            processes: self.processes.take(),
-            output,
-        };
-        if let Ok(name) = Name::new(format!("runs/{}/steps/01_{}.json", self.run, self.step)) {
+        if let Ok(name) = Name::new(format!("runs/{}/steps/01_{}.json", self.run(), self.step)) {
             let _ = provable_records::create(&DirectoryStore::new(&self.dir), &name, &record);
         }
         let _ = fs::remove_dir_all(self.run_dir().join(".provable"));
+        // A verify command changes nothing; nor did a deploy command that was not called.
+        let effect = match state {
+            _ if self.step == "verify" || !was_called => None,
+            State::Succeeded => Some(Effect::Kept),
+            _ => Some(Effect::Uncertain),
+        };
+        let said = record.cause.map(|cause| cause.summary).unwrap_or_default();
+        self.going.ended(effect, Came::Reported, said);
         forget_attempts(&self.dir, self.step);
     }
 }
@@ -288,8 +258,8 @@ fn forget_attempts(dir: &Path, step: &str) {
             continue;
         }
         let passed = ended
-            .and_then(|ended| AttemptStep::read(&ended))
-            .is_some_and(|record| record.state == "Succeeded");
+            .and_then(|ended| ended.read().ok())
+            .is_some_and(|record| record.state == State::Succeeded);
         let (kept, limit) = match passed {
             true => (&mut succeeded, KEPT_SUCCEEDED),
             false => (&mut other, KEPT_OTHER),
@@ -310,7 +280,7 @@ fn forget_attempts(dir: &Path, step: &str) {
 /// as long as it runs.
 pub(super) fn call(
     attempt: &Attempt,
-    turn: Option<&InHand>,
+    turn: Option<&Held>,
     command: &str,
     wanted: &Deployment,
     approved: Option<&str>,
@@ -323,19 +293,25 @@ pub(super) fn call(
     let started = SystemTime::now();
     let supervised = supervised(attempt, turn, command, wanted, approved, &report);
     let finished = SystemTime::now();
-    let (exit, stopped) = match &supervised {
+    let (exit, signal, stopped) = match &supervised {
         Ok(s) => (
             s.status.and_then(|status| status.code()),
+            s.status.and_then(|status| status.signal()),
             (s.reason == provable_supervise::Reason::TimedOut).then(|| "timed_out".to_owned()),
         ),
-        Err(_) => (None, None),
+        Err(_) => (None, None, None),
     };
-    attempt.processes.borrow_mut().push(AttemptProcess {
-        command: command.to_owned(),
-        path: wanted.path.clone(),
+    attempt.processes.borrow_mut().push(Process {
+        program: command.to_owned(),
+        arguments: vec![wanted.path.clone()],
+        directory: std::env::current_dir()
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_default(),
         started: timestamp(started),
-        ended: timestamp(finished),
+        ended: Some(timestamp(finished)),
         exit_code: exit,
+        signal,
+        logs: vec![log.display().to_string()],
     });
     attempt.say(serde_json::json!({
         "kind": "command",
@@ -378,7 +354,7 @@ fn reported(report: &Path) -> (Option<serde_json::Value>, bool) {
 /// Run `command` to its end, its output going to the attempt's log.
 fn supervised(
     attempt: &Attempt,
-    turn: Option<&InHand>,
+    turn: Option<&Held>,
     command: &str,
     wanted: &Deployment,
     approved: Option<&str>,
@@ -403,13 +379,16 @@ fn supervised(
         .env_remove(crate::hold::APPROVED_VARIABLE)
         .env_remove(provable_events::VARIABLE)
         .stdin(match turn {
-            Some(turn) => turn.0.try_clone()?.into(),
+            Some(turn) => turn.lent()?.into(),
             None => std::process::Stdio::null(),
         });
+    // And the run's own lock: it goes on until its command has ended, which nothing stops
+    // when this process is killed.
+    provable_supervise::lend(&mut program, vec![attempt.going.lent()?]);
     if let Some(id) = approved {
         program.env(crate::hold::APPROVED_VARIABLE, id);
     }
-    let channel = crate::events::open(&run_dir).ok();
+    let channel = crate::events::open(run_dir).ok();
     if let Some(channel) = &channel {
         program.env(provable_events::VARIABLE, channel);
     }
@@ -419,7 +398,7 @@ fn supervised(
     };
     let following = channel
         .as_deref()
-        .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
+        .and_then(|channel| crate::events::Follow::start(channel, run_dir, attempt.step).ok());
     // A verify may be a job of the service manager's. The job's environment is then the
     // verify's own variables and what launchd gives every job of the user's, never the
     // caller's: it does not differ with who asked.
@@ -431,7 +410,7 @@ fn supervised(
         .collect();
     let scratch = run_dir.join("detached");
     let detached = (verify && wanted.verify_detached).then(|| crate::detached::Job {
-        label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
+        label: format!("provable.deploy.{}.{}", wanted.name, attempt.run()),
         program: command,
         arguments: std::slice::from_ref(&wanted.path),
         directory: &attempt.dir,
@@ -440,7 +419,7 @@ fn supervised(
         scratch: &scratch,
     });
     let watched = crate::command::Watched {
-        run_dir: &run_dir,
+        run_dir,
         step: attempt.step,
         log_path: &log_path,
         log,
@@ -455,10 +434,13 @@ fn supervised(
     };
     let seen = crate::command::run(program, watched)?;
     if first {
-        attempt.quiet.set(Some(seen.quiet));
-        let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.clone());
-        attempt.usage.replace(used);
-        *attempt.wrote.borrow_mut() = seen.wrote;
+        let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.as_ref());
+        let mut output = attempt.seen.borrow_mut();
+        output.insert("quiet_seconds".into(), seen.quiet.into());
+        output.insert("usage".into(), crate::usage::recorded(used));
+        if let Some(wrote) = &seen.wrote {
+            output.insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
+        }
     }
     seen.supervised
 }

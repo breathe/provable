@@ -826,16 +826,13 @@ fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
                 let Some(ended) = run.step("verify").ok().flatten() else {
                     continue;
                 };
-                let Some(record) = crate::deploy::AttemptStep::read(&ended) else {
+                // Nor one that an earlier provable wrote, in a form of its own.
+                let Ok(record) = ended.read() else {
                     continue;
-                };
-                let state = match record.state.as_str() {
-                    "Succeeded" => State::Succeeded,
-                    _ => State::Failed,
                 };
                 let wrote = record.output.get("stderr").and_then(Wrote::of);
                 let log = || run.log("verify").display().to_string();
-                if !trail(&mut noise, state, wrote, Some(record.ended), log) {
+                if !trail(&mut noise, record.state, wrote, record.ended, log) {
                     break;
                 }
             }

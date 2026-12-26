@@ -4,9 +4,11 @@
 //! It is two records of one form, whatever is attempted: one written before anything is done,
 //! which says what is attempted, and one once it ended, which says what came of it. What only
 //! one kind of attempt says is a type of its own beside the rest ([`Work`]): an
-//! [admission](crate::admission), an act on a [service](crate::service).
+//! [admission](crate::admission), a [run](crate::runs::Making), an act on a
+//! [service](crate::service).
 //!
-//! An attempt holds a lock while it goes on, and what it starts shares that lock. One with no
+//! An attempt holds a lock while it goes on, and lends it to what it starts that may go on
+//! without it (a push, a deployment's command). One with no
 //! end is **running** while its lock is held, and was **cut short** when it is not. The lock
 //! is its own ([`Attempts::begin_locked`]), or the turn on what it changes, which only one
 //! attempt has at a time ([`Attempts::begin`]).

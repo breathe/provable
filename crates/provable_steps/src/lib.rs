@@ -248,6 +248,12 @@ pub struct StepRecord {
     ///   cache held; `signed_in_place`: that signing what it held put that right.
     /// - `machine` and `quiet_seconds`, as a check's.
     ///
+    /// A deployment's step says:
+    /// - `deployment`: which; `outcome`: its command's answer, as the deployment's own records
+    ///   say it.
+    /// - `log_cut`: that its log was over its limit and keeps only its end.
+    /// - `quiet_seconds`, `usage` and `stderr`, as a check's, of the first call of its command.
+    ///
     /// And a collection of the store: `collection` (`provable_cli::collect::Collection`),
     /// or the runs that kept it from starting (`held_by`); and `store`.
     #[serde(default)]
