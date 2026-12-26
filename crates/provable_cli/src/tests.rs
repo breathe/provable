@@ -10098,6 +10098,61 @@ fn a_build_the_interrupt_stopped_is_no_failure_to_build() {
     assert_eq!(report.outcomes[0].record.cause.as_ref().unwrap().code, "realise_failed");
 }
 
+#[test]
+fn a_manual_run_holds_the_host_shared_with_a_device_or_alone() {
+    use crate::roots::{ExclusiveError, exclusive, machine};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tool = acts(store.path(), "tool", &[]);
+    let options = RunOptions {
+        flake: flake.path().into(),
+        check: "measure".into(),
+        command: vec![],
+        state: flake.path().join("state"),
+        cache: cache_in(cache.path()),
+    };
+    // An interrupted contender can take a free lock but never waits for a held one.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let host = |alone| machine(cache.path(), alone, "other check", Some(&stop));
+    let device = || exclusive(cache.path(), &["phone".into()], "other check", Some(&stop));
+    for alone in [false, true] {
+        let nix = FakeNix::new(
+            store.path(),
+            vec![Spec {
+                alone,
+                exclusive: if alone { vec![] } else { vec!["phone".into()] },
+                ..spec("measure", &tool, &src)
+            }],
+        );
+        let prepared = prepare_run(&nix, &options).unwrap();
+        assert!(matches!(host(true), Err(ExclusiveError::Interrupted(_))));
+        if alone {
+            assert!(matches!(host(false), Err(ExclusiveError::Interrupted(_))));
+        } else {
+            drop(host(false).unwrap());
+            assert!(matches!(device(), Err(ExclusiveError::Interrupted(_))));
+        }
+        drop(prepared);
+        drop(host(true).unwrap());
+        drop(device().unwrap());
+    }
+    // Failure partway through acquisition must release both the host and the first lock.
+    fs::create_dir(cache.path().join("locks/exclusive-screen")).unwrap();
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            exclusive: vec!["phone".into(), "screen".into()],
+            ..spec("measure", &tool, &src)
+        }],
+    );
+    assert!(prepare_run(&nix, &options).unwrap_err().contains("screen"));
+    drop(host(true).unwrap());
+    drop(device().unwrap());
+}
+
 /// A check that names a machine-wide lock holds it while its command runs: a second check
 /// naming it, in any checkout, waits, and its record says how long and for whom. The wait
 /// is no part of the command's timeout, and an interrupt ends it.

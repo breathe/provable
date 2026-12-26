@@ -131,8 +131,12 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
             format!("{} ({}){details}", refused.summary, refused.code)
         })
         .and_then(|mut prepared| {
-            // The machine-wide locks the check names, held while the command runs here too.
+            // Take the host before any named resource, in the same order as a recorded step.
             let holder = format!("provable run of check {}, in {}", spec.name, flake.display());
+            prepared.machine = Some(
+                crate::roots::machine(&options.cache.root, spec.alone, &holder, None)
+                    .map_err(|error| format!("{}: the machine could not be held: {error:?}", spec.name))?,
+            );
             prepared.exclusive = crate::roots::exclusive(&options.cache.root, &spec.exclusive, &holder, None)
                 .map_err(|error| format!("{}: its locks could not be taken: {error:?}", spec.name))?;
             Ok(prepared)
