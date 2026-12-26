@@ -182,7 +182,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     // channel is published: on its taken ref, one commit a take, in commits and the names
     // of its checks. Whoever can read that repository reads it from there, wherever the
     // take ran.
-    use crate::channel::{Took, publish_taken, taken_commits, taken_reference};
+    use crate::taken::{self, Took};
     let elsewhere = tempfile::tempdir().unwrap();
     let taker = elsewhere.path().join("consumer");
     fs::create_dir(&taker).unwrap();
@@ -202,16 +202,16 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         differed: vec![],
     };
     let held = took("checks_failed", &["unit", "lint"], "2026-01-01T00:00:00.000Z");
-    let said_once = publish_taken(&taker, &held, &Default::default()).unwrap();
+    let said_once = taken::publish(&taker, &held, &Default::default()).unwrap();
     assert_eq!(said_once.reference, "refs/provable/taken/tool");
     assert!(!said_once.signed && said_once.pushed.is_none());
     // The same take said again is said once.
     assert_eq!(
-        publish_taken(&taker, &held, &Default::default()).unwrap().at,
+        taken::publish(&taker, &held, &Default::default()).unwrap().at,
         said_once.at
     );
     assert_eq!(
-        taken_commits(&taker, &taken_reference("tool")),
+        taken::commits(&taker, &taken::reference("tool")),
         [(said_once.at.clone(), held.clone())]
     );
     // What is published is the record and nothing else of the repository's.
@@ -249,7 +249,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     );
     assert_eq!(found.stands, State::Held);
     // It takes the commit again and admits it: its newest word for that commit is read.
-    publish_taken(
+    taken::publish(
         &taker,
         &took("admitted", &[], "2026-01-02T00:00:00.000Z"),
         &Default::default(),
@@ -297,11 +297,11 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     );
     // It says a take signed with that key: that word is read, and the unsigned
     // "admitted" before it, which anyone could have written, is not.
-    let signing = crate::channel::Publication {
+    let signing = crate::refs::Publication {
         key: Some(&key),
         ..Default::default()
     };
-    let said = publish_taken(
+    let said = taken::publish(
         &taker,
         &took("checks_failed", &["unit"], "2026-01-03T00:00:00.000Z"),
         &signing,
@@ -340,11 +340,11 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     // Someone who can push to the repository, and has not its key, says the commit was
     // admitted, signed with a key of their own. It is not read: the word that stands is
     // still the one the remembered key signed.
-    let forging = crate::channel::Publication {
+    let forging = crate::refs::Publication {
         key: Some(&another_key),
         ..Default::default()
     };
-    publish_taken(&taker, &took("admitted", &[], "2026-01-04T00:00:00.000Z"), &forging).unwrap();
+    taken::publish(&taker, &took("admitted", &[], "2026-01-04T00:00:00.000Z"), &forging).unwrap();
     let again = stage(&with_takers(&asked_of[..1]), "taken");
     assert_eq!(
         (again.state, again.parts[0].who.as_str(), again.parts[0].said.as_str()),

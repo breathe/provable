@@ -10,11 +10,13 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Publication, Published, ask};
+use crate::channel::{Channel, Offer, Published};
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, Spec, at_commit};
 use crate::order::order;
 use crate::publish::{ToPublish, publish};
+use crate::refs::Publication;
+use crate::request::ask;
 use crate::shared::{Place, Runs, Shared, Sharing, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Consumed, Found, HeldBuild, Item, Manifest, Missing, Refusal, Requirement,
@@ -408,7 +410,7 @@ pub(crate) fn names(named: &[String], name: &str) -> bool {
 /// for all the target requires. And the checks it named.
 fn about(options: &GateOptions, commit: &str, request: Option<&str>) -> Result<(String, Vec<String>), String> {
     let named = match request {
-        Some(at) => crate::channel::named_checks(&options.flake, at)?,
+        Some(at) => crate::request::named_checks(&options.flake, at)?,
         None => vec![],
     };
     Ok(match (request, named.is_empty()) {
@@ -856,13 +858,13 @@ pub fn ask_ahead(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
         if lacked.is_empty() {
             return Ok(false);
         }
-        let standing = || crate::channel::standing(&options.flake, &options.target, gate.commit, &[]);
+        let standing = || crate::request::standing(&options.flake, &options.target, gate.commit, &[]);
         let before = standing();
         let at = gate.ask(&lacked)?;
         eprintln!(
             "provable admit: asked for what {} has no pass of yet ({} at {at})",
             lacked.join(" and "),
-            crate::channel::request_reference(&options.target, gate.commit)
+            crate::request::reference(&options.target, gate.commit)
         );
         Ok(before != Some(at))
     })
@@ -1254,7 +1256,7 @@ impl Gate<'_> {
         let asked = match asked {
             Ok(at) => format!(
                 "asked for it ({} at {at})",
-                crate::channel::request_reference(&self.options.target, self.commit)
+                crate::request::reference(&self.options.target, self.commit)
             ),
             Err(why) => format!("no machine was asked ({why})"),
         };
@@ -1637,8 +1639,7 @@ impl Gate<'_> {
             let lock = crate::git::given(flake, &[], &["show", &format!("{revision}:{LOCK}")])?;
             Lock::parse(lock.as_bytes()).map_err(|e| format!("{LOCK} at {revision}: {e}"))
         };
-        let parent = format!("{commit}^");
-        let parent = crate::git::git(flake, &["rev-parse", "--verify", "--quiet", &parent]).ok();
+        let parent = crate::git::tip(flake, &format!("{commit}^"));
         let judged = lock_at(commit).and_then(|at_commit| {
             let at_parent = match &parent {
                 Some(parent) => lock_at(parent)?,
@@ -1851,7 +1852,7 @@ fn says(
 /// unsealed until this value goes), and the co-signer the target names.
 pub(crate) struct Signers {
     /// The channel's authority; a sealed key stays unsealed for as long as this is.
-    held: Option<crate::channel::Held>,
+    held: Option<crate::signing::Held>,
     cosign: Option<Key>,
 }
 
@@ -1873,7 +1874,7 @@ impl Signers {
 pub(crate) fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
     let routes = &options.cache.routes;
     let held = match &target.channel_authority {
-        Some(authority) => Some(crate::channel::Held::of(routes, authority, "the channel's authority")?),
+        Some(authority) => Some(crate::signing::Held::of(routes, authority, "the channel's authority")?),
         None => None,
     };
     // The co-signer the target names, as this machine has it: a key its hardware holds.
@@ -1897,13 +1898,13 @@ fn pass_signer(options: &GateOptions, authority: &str) -> Result<Key, String> {
 }
 
 /// Say how a take ended where the repository's channel is published: on its taken ref for
-/// the input, signed as its channel is (`crate::channel::publish_taken`). Nothing is said
+/// the input, signed as its channel is (`crate::taken::publish`). Nothing is said
 /// by a repository whose target names no `channelRemote`, which publishes nowhere: none.
 pub fn say_taken(
     nix: &dyn Nix,
     options: &GateOptions,
-    took: &crate::channel::Took,
-) -> Result<Option<crate::channel::TookSaid>, String> {
+    took: &crate::taken::Took,
+) -> Result<Option<crate::taken::TookSaid>, String> {
     // The flake as the take's commit has it, when the gate was given one, and not as the
     // checkout has become.
     let resolved = nix.resolve(&options.flake)?;
@@ -1919,5 +1920,5 @@ pub fn say_taken(
         return Ok(None);
     };
     let signers = signers(options, target)?;
-    crate::channel::publish_taken(&options.flake, took, &signers.publication(target)).map(Some)
+    crate::taken::publish(&options.flake, took, &signers.publication(target)).map(Some)
 }

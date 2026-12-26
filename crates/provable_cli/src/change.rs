@@ -661,7 +661,7 @@ impl<'a> Look<'a> {
         let repository = self.asked.repository;
         let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
         let name = name.trim_end_matches(".git");
-        let refs = match crate::channel::taken_of(repository, address) {
+        let refs = match crate::taken::of(repository, address) {
             Ok(refs) => refs,
             Err(why) => {
                 return Part {
@@ -672,9 +672,9 @@ impl<'a> Look<'a> {
                 };
             }
         };
-        let words: Vec<(String, crate::channel::Took)> = refs
+        let words: Vec<(String, crate::taken::Took)> = refs
             .iter()
-            .flat_map(|(_, reference)| crate::channel::taken_commits(repository, reference))
+            .flat_map(|(_, reference)| crate::taken::commits(repository, reference))
             .collect();
         let heard = self.heard_by(address, &words);
         let who = format!("{name}, as it says, {}", heard.how);
@@ -687,7 +687,7 @@ impl<'a> Look<'a> {
         let mut unsigned = 0;
         let newest = of_it.chain(of_ours).find(|(at, _)| {
             let keys = &heard.keys;
-            let signed = keys.is_empty() || crate::channel::signed_by(repository, at, keys).unwrap_or(false);
+            let signed = keys.is_empty() || crate::signing::signed_by(repository, at, keys).unwrap_or(false);
             unsigned += usize::from(!signed);
             signed
         });
@@ -707,7 +707,7 @@ impl<'a> Look<'a> {
                 state,
                 at: Some(took.at.clone()),
                 said,
-                record: Some(format!("{} of {address}", crate::channel::taken_reference(&took.input))),
+                record: Some(format!("{} of {address}", crate::taken::reference(&took.input))),
                 ..Default::default()
             };
         }
@@ -739,7 +739,7 @@ impl<'a> Look<'a> {
     /// the key that signed its newest word, which is remembered from now on. Whoever can push
     /// to a repository can write its taken ref; only who holds the key can sign what is on
     /// it, and after the first reading only that key's word is taken.
-    fn heard_by(&self, address: &str, words: &[(String, crate::channel::Took)]) -> Heard {
+    fn heard_by(&self, address: &str, words: &[(String, crate::taken::Took)]) -> Heard {
         let asked = self.asked;
         let by = |keys: Vec<String>, how: &'static str| Heard {
             keys,
@@ -764,8 +764,8 @@ impl<'a> Look<'a> {
             };
         }
         let first = words.iter().find_map(|(at, _)| {
-            let key = crate::channel::signer_of(asked.repository, at)?;
-            let signed = crate::channel::signed_by(asked.repository, at, std::slice::from_ref(&key));
+            let key = crate::signing::signer_of(asked.repository, at)?;
+            let signed = crate::signing::signed_by(asked.repository, at, std::slice::from_ref(&key));
             signed.unwrap_or(false).then_some(key)
         });
         let Some(key) = first else {

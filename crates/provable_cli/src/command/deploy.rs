@@ -2,8 +2,8 @@
 
 use crate::{Done, or_user, zero_if};
 use provable_cli::asked::DeployRequest;
-use provable_cli::channel::VerifiedRef;
 use provable_cli::deploy::{self, Ran, RunOptions as DeployRunOptions};
+use provable_cli::verified::VerifiedRef;
 use provable_cli::{eprintln, offered, print, println};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

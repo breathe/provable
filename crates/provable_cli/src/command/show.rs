@@ -144,9 +144,8 @@ fn show_change(asked: ChangeAsked) -> Done {
     use provable_cli::brought::Fetched;
     use provable_cli::change::{Asked, Change, Published, State, board, change, moved, published, recent, said};
     let flake = &asked.flake;
-    let named = format!("{}^{{commit}}", asked.commit);
-    let whole = provable_cli::git::git(flake, &["rev-parse", "--verify", "--quiet", &named])
-        .map_err(|_| format!("{:?} names no commit of {}", asked.commit, flake.display()))?;
+    let whole = provable_cli::git::tip(flake, &format!("{}^{{commit}}", asked.commit))
+        .ok_or_else(|| format!("{:?} names no commit of {}", asked.commit, flake.display()))?;
     let mut channels = published(flake);
     let target = match &asked.target {
         Some(target) => target.clone(),

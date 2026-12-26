@@ -90,13 +90,12 @@ pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
 /// nothing to observe (no fix, no test named, no parent).
 pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<RedRecord>, String> {
     let repository = &options.flake;
-    let message = given(repository, &[], &["log", "-1", "--format=%B", commit])?;
+    let message = crate::git::message(repository, commit)?;
     let claims = crate::claims::claims(&message);
     if !claims.changes.iter().any(|kind| kind == "fix") || claims.tests.is_empty() {
         return Ok(None);
     }
-    let named = format!("{commit}^");
-    let Ok(parent) = given(repository, &[], &["rev-parse", "--verify", "--quiet", &named]) else {
+    let Some(parent) = crate::git::tip(repository, &format!("{commit}^")) else {
         return Ok(None);
     };
     let run = provable_steps::runs::run_id(std::time::SystemTime::now());

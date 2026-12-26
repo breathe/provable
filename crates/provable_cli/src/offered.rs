@@ -16,8 +16,9 @@
 //! What was accepted is kept in a small repository in the deployment's folder
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
-use crate::channel::Channel;
-use crate::git::{git, has, is_after};
+use crate::channel::{Channel, FILE};
+use crate::git::{git, has, is_after, tip};
+use crate::refs::record_at;
 use std::path::Path;
 
 /// The channel a deployment reads what it wants from.
@@ -65,15 +66,10 @@ pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
     if commit.len() < 7 || !holding.is_dir() {
         return Ok(false);
     }
-    let names = |at: &str| -> Result<String, String> {
-        let record = git(&holding, &["show", &format!("{at}:channel.json")])?;
-        Channel::decode(record.as_bytes())
-            .map(|channel| channel.commit)
-            .map_err(|e| format!("{} at {at}: {e}", holding.display()))
-    };
+    let names = |at: &str| record_at::<Channel>(&holding, at, FILE).map(|channel| channel.commit);
     // A move is accepted a moment before what it offers is wanted: until then what is wanted
     // is an earlier commit, of which this channel's end says nothing.
-    if git(&holding, &["rev-parse", "--verify", "--quiet", ACCEPTED]).is_err() || names(ACCEPTED)? != wanted {
+    if tip(&holding, ACCEPTED).is_none() || names(ACCEPTED)? != wanted {
         return Ok(false);
     }
     // The moves whose record gained or lost the name, of which one that names it is enough.
@@ -125,7 +121,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
         return Err(format!("{names}, which {why} (signedBy); not deploying it"));
     }
     // Forward only, as the gate moves it.
-    let accepted = git(&holding, &["rev-parse", "--verify", "--quiet", ACCEPTED]).ok();
+    let accepted = tip(&holding, ACCEPTED);
     if let Some(accepted) = accepted.as_deref().filter(|accepted| *accepted != at) {
         if !is_after(&holding, accepted, &at) {
             return Err(format!(
@@ -146,8 +142,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
             ));
         }
     }
-    let record = git(&holding, &["show", &format!("{at}:channel.json")])?;
-    let channel = Channel::decode(record.as_bytes()).map_err(|e| format!("{reference} at {at}: {e}"))?;
+    let channel: Channel = record_at(&holding, &at, FILE).map_err(|e| format!("{reference}: {e}"))?;
     if let Some(why) = crate::project::refused(&from.project, channel.project.as_deref()) {
         return Err(format!("{names}, which {why} (project); not deploying it"));
     }

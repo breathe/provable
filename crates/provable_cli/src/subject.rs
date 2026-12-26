@@ -118,7 +118,7 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
         }
         crate::nix::at_commit(&url, commit)
     };
-    let head = git(&top, None, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok();
+    let head = crate::git::tip(&top, "HEAD^{commit}");
     // A commit named: its tree, and whether it is a snapshot's own, which is no commit of
     // the history however it was named (a recheck names its run's by its id).
     let committed = |commit: String, asked: Asked| -> Result<Subject, String> {

@@ -118,7 +118,7 @@ pub fn unread(message: &str) -> Option<&str> {
 
 /// `unread` of a commit's message, in words for a person.
 pub fn unread_of(repository: &Path, commit: &str) -> Result<Option<String>, String> {
-    let message = git(repository, &["log", "-1", "--format=%B", commit])?;
+    let message = crate::git::message(repository, commit)?;
     Ok(unread(&message).map(|line| {
         format!(
             "\"{line}\" is not read as a claim: trailers are the message's last paragraph, every line of it `Name: value`, with no blank line between them"
@@ -523,12 +523,9 @@ pub fn judge_with(
     commit: &str,
     given: Option<(String, serde_json::Value)>,
 ) -> Result<Judgement, String> {
-    let message = git(repository, &["log", "-1", "--format=%B", commit])?;
+    let message = crate::git::message(repository, commit)?;
     let claims = claims(&message);
-    let parent = git(repository, &["rev-parse", "--verify", "--quiet", &format!("{commit}^")])
-        .ok()
-        .map(|parent| parent.trim().to_owned())
-        .filter(|parent| !parent.is_empty());
+    let parent = crate::git::tip(repository, &format!("{commit}^"));
     let (admitted, record) = match given {
         Some(given) => given,
         None => {

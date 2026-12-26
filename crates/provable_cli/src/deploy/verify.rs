@@ -3,7 +3,8 @@
 use super::attempt::{Attempt, Called, call, kept, left_open, tail, turn};
 use super::store::hold_verified;
 use super::{Deployed, Deployment, NOT_YET, folder, machine_routes, read_json, read_told, read_wanted, undone};
-use crate::channel::{self, VerifiedRef};
+use crate::verified::{self, VerifiedRef};
+use crate::{refs, signing};
 use provable_judgement::{Before, count_attempt};
 use provable_records::Schema;
 use provable_records::files::replace_json;
@@ -107,7 +108,7 @@ pub enum Verified {
         output: String,
         /// What publishing the proof did, or why it could not be published, when the path
         /// is verified and the deployment has a key to sign with.
-        published: Option<Result<crate::channel::VerifiedRef, String>>,
+        published: Option<Result<crate::verified::VerifiedRef, String>>,
     },
 }
 
@@ -226,17 +227,17 @@ fn publish(wanted: &Deployment, authority: &str, record: &str) -> Result<Verifie
         .as_ref()
         .ok_or("the channel's repository is not on this machine, and what is verified is published to a ref of it")?;
     let routes = machine_routes(wanted.routes.as_deref())?;
-    let held = channel::Held::of(&routes, authority, "the deployment's verified authority")?;
-    channel::publish_verified(
+    let held = signing::Held::of(&routes, authority, "the deployment's verified authority")?;
+    verified::publish(
         Path::new(repository),
-        &channel::Proved {
+        &verified::Proved {
             target: &wanted.target,
             commit: &wanted.commit,
             path: &wanted.path,
             deployment: &wanted.name,
             record,
         },
-        &channel::Publication {
+        &refs::Publication {
             remote: wanted.verified_remote.as_deref(),
             key: held.key.as_deref(),
             hardware: held.hardware.as_ref(),

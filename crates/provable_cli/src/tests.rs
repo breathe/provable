@@ -699,7 +699,7 @@ fn publish(
     cache: &Path,
     channel: &crate::channel::Channel,
     message: &str,
-    to: &crate::channel::Publication,
+    to: &crate::refs::Publication,
 ) -> Result<crate::channel::Published, String> {
     let may = provable_judgement::judge_landing(&channel.commit, &[]).unwrap();
     crate::channel::publish(nix, flake, cache, may, channel, message, to)
@@ -1035,7 +1035,7 @@ fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
         "ssh-keygen",
         &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key.to_str().unwrap()],
     );
-    let public = crate::channel::public_of(&key).unwrap();
+    let public = crate::signing::public_of(&key).unwrap();
     (key, public)
 }
 

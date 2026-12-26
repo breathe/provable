@@ -762,7 +762,9 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
 /// it, since none could tell whose the request is.
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
-    use crate::channel::{Channel, Offer, Publication, Published, System, ask, requested};
+    use crate::channel::{Channel, Offer, Published, System};
+    use crate::refs::Publication;
+    use crate::request::{ask, requested};
     use crate::shared::{Place, answer, working};
     use provable_trust::hardware::{Helper, Key};
     let store = tempfile::tempdir().unwrap();
@@ -943,9 +945,10 @@ fn a_channel_is_published_again_when_its_project_gets_a_name() {
 /// published again, signed; and Git itself tells whose signature a commit has.
 #[test]
 fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
-    use crate::channel::{Published, signed_by};
+    use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
     use crate::nix::{Offered, Target};
+    use crate::signing::signed_by;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1080,9 +1083,10 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
 /// with only the new one pinned, nothing more.
 #[test]
 fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
-    use crate::channel::{Published, public_of, signed_by};
+    use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
     use crate::nix::{CacheOverride, Offered, Target};
+    use crate::signing::{public_of, signed_by};
     use provable_trust::algorithms::SSH_POST_QUANTUM;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1214,7 +1218,8 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
 /// target.
 #[test]
 fn a_request_to_prove_is_co_signed_as_its_channel_is() {
-    use crate::channel::{Publication, ask, requested};
+    use crate::refs::Publication;
+    use crate::request::{ask, requested};
     let repo = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -1404,7 +1409,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         (signed.as_deref(), by.as_deref()),
         (Some(public.as_str()), Some(cosigner.as_str()))
     );
-    assert!(crate::channel::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
+    assert!(crate::signing::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
     // A reader is told which of the keys it pins signed, and that one it does not pin did not.
     let read = |pinned: &[&String]| {
         let pinned: Vec<String> = pinned.iter().map(|key| (*key).clone()).collect();

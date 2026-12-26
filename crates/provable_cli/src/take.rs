@@ -1017,11 +1017,11 @@ pub fn take(
 
 impl TakeRecord {
     /// How the take ended, as its repository says it where others read it
-    /// ([`crate::channel::Took`]): the commits and the names of its checks, and none of
+    /// ([`crate::taken::Took`]): the commits and the names of its checks, and none of
     /// the words said of it.
-    pub fn took(&self) -> crate::channel::Took {
+    pub fn took(&self) -> crate::taken::Took {
         let (work, found) = (&self.began.work, &self.ended.found);
-        crate::channel::Took {
+        crate::taken::Took {
             // Who took is said where it is published, by the repository that does.
             project: None,
             input: self.began.of.clone(),

@@ -394,7 +394,7 @@ pub fn admit(
         unawaited: AtomicBool::new(false),
         judged: Mutex::new(None),
     };
-    let message = crate::git::git(&options.flake, &["log", "-1", "--format=%B", commit]).unwrap_or_default();
+    let message = crate::git::message(&options.flake, commit).unwrap_or_default();
     let claims = crate::claims::claims(&message);
     let stages = stages(
         crate::gate::may_ask(&admitting.gate_options(true), target, &system),

@@ -207,7 +207,7 @@ fn say_waits(report: &GateReport) {
             match &waited.asked {
                 Ok(at) => format!(
                     " (asked by {} at {at})",
-                    provable_cli::channel::request_reference(&admission.target, &admission.commit)
+                    provable_cli::request::reference(&admission.target, &admission.commit)
                 ),
                 Err(why) => format!(" (no machine was asked: {why})"),
             }

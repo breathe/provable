@@ -3,9 +3,10 @@
 //! gate judges and this acts, and it acts only on what the gate handed it
 //! ([`ToPublish`]), which there is of an admitted commit and of no other.
 
-use crate::channel::{Channel, Publication, Published, Source, source_reference, source_url};
+use crate::channel::{Channel, Published, Source, source_reference, source_url};
 use crate::gate::{Caller, GateOptions, GateReport, signers};
 use crate::nix::{Builds, Nix, Target};
+use crate::refs::Publication;
 use provable_judgement::{MayLand, judge_landing};
 use provable_records::{DirectoryStore, Name};
 
@@ -72,7 +73,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     // Nobody waits any more for what this admission answers. A request left standing asks
     // for what is already answered, so not withdrawing one is said and undoes nothing.
     if let Some(remote) = to.target.channel_remote.as_deref()
-        && let Err(why) = crate::channel::withdraw(&options.flake, &options.target, &commit, remote)
+        && let Err(why) = crate::request::withdraw(&options.flake, &options.target, &commit, remote)
     {
         eprintln!("provable admit: {why}");
     }

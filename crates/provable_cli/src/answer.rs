@@ -2,7 +2,7 @@
 //! (docs/design.md, Executors).
 //!
 //! A gate that needs the checks and builds of a system it is not asks where its channel is
-//! published, by a signed request for each commit ([`crate::channel::ask`]). Each time the
+//! published, by a signed request for each commit ([`crate::request::ask`]). Each time the
 //! machine looks, this reads which requests stand and takes the first it has not answered:
 //! it checks that a key it was given signed it, checks the commit out by itself (nobody
 //! pushes to this machine), and there makes the builds, runs the checks the target requires
@@ -152,7 +152,7 @@ impl Proves {
         if self.git(&["rev-parse", held])? != request.at {
             return Err(format!("{} moved while it was read", request.reference));
         }
-        Ok(crate::channel::requested(
+        Ok(crate::request::requested(
             &self.file("git"),
             &self.project,
             &self.target,
@@ -306,7 +306,7 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
         }
         Ok(Ok(commit)) => commit,
     };
-    let named = crate::channel::named_checks(&proves.file("git"), &request.at)?;
+    let named = crate::request::named_checks(&proves.file("git"), &request.at)?;
     if named.is_empty() == request.names_checks() {
         return refuse(format!("{} is not where such a request stands", request.reference));
     }

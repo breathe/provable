@@ -47,6 +47,42 @@ pub fn bytes(repository: &Path, environment: &[(&str, &OsStr)], arguments: &[&st
     finish(&mut command, &arguments.join(" "), None)
 }
 
+/// The same, given `input`.
+pub fn told(repository: &Path, arguments: &[&str], input: &[u8]) -> Result<String, String> {
+    let mut command = command();
+    command.arg("-C").arg(repository).args(arguments).stdin(Stdio::piped());
+    let said = finish(&mut command, &arguments.join(" "), Some(input))?;
+    Ok(String::from_utf8_lossy(&said).trim().to_owned())
+}
+
+/// What `name` (a ref, or a commit as Git names one) is in `repository`; none when there is no
+/// such thing.
+pub fn tip(repository: &Path, name: &str) -> Option<String> {
+    git(repository, &["rev-parse", "--verify", "--quiet", name]).ok()
+}
+
+/// What `reference` is at `remote` (a remote's name or a URL), asked of it; none when it has no
+/// such ref.
+pub fn tip_at(repository: &Path, remote: &str, reference: &str) -> Result<Option<String>, String> {
+    let listed = git(repository, &["ls-remote", remote, reference])?;
+    Ok(listed.split_whitespace().next().map(str::to_owned))
+}
+
+/// The message of `commit`.
+pub fn message(repository: &Path, commit: &str) -> Result<String, String> {
+    git(repository, &["log", "-1", "--format=%B", commit])
+}
+
+/// The commits before `commit`, the nearest first, at most `count`.
+pub fn before(repository: &Path, commit: &str, count: usize) -> Vec<String> {
+    let count = format!("--max-count={count}");
+    git(repository, &["rev-list", &count, "--skip=1", commit])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What `command` prints, given `input` where its standard input is a pipe. `what` names it in
 /// the error.
 pub fn finish(command: &mut Command, what: &str, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
@@ -138,20 +174,19 @@ impl Drop for Checkout {
 /// this repository is shallow.
 pub fn branch_has(repository: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
     let reference = format!("refs/heads/{branch}");
-    let listed = git(repository, &["ls-remote", remote, &reference])?;
-    let Some(tip) = listed.split_whitespace().next() else {
+    let Some(tip) = tip_at(repository, remote, &reference)? else {
         return Ok(false);
     };
-    if !has(repository, tip) {
+    if !has(repository, &tip) {
         git(repository, &["fetch", "--quiet", remote, &reference])?;
     }
     let unread = || format!("{reference} of {remote} was at {tip}, which could not be read here");
-    if !has(repository, tip) {
+    if !has(repository, &tip) {
         return Err(unread());
     }
     // A commit the branch had would have come with its tip.
     let found = match has(repository, commit) {
-        true => comes_after(repository, commit, tip).ok_or_else(unread)?,
+        true => comes_after(repository, commit, &tip).ok_or_else(unread)?,
         false => false,
     };
     in_whole_history(repository, found)

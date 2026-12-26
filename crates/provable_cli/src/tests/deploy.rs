@@ -8,8 +8,10 @@ use super::*;
 /// offered, or without a key.
 #[test]
 fn what_a_deployment_verified_is_published_signed() {
-    use crate::channel::{Channel, Offer, System, Verified as Proven, VerifiedRef, signed_by};
+    use crate::channel::{Channel, Offer, System};
     use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, verify, want};
+    use crate::signing::signed_by;
+    use crate::verified::{Verified as Proven, VerifiedRef};
     let home = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

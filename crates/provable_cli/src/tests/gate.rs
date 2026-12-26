@@ -691,9 +691,10 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
 /// its record says it waited and for what. Without a wait it judges at once, as before.
 #[test]
 fn the_gate_asks_for_and_waits_for_another_systems_builds() {
-    use crate::channel::{Request, signed_by};
     use crate::gate::{GateOptions, gate};
     use crate::nix::Target;
+    use crate::request::Request;
+    use crate::signing::signed_by;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

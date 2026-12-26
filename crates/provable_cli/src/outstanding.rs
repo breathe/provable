@@ -7,9 +7,10 @@
 //! as the number of commits since the check was last met: by an admission the channel names
 //! or this machine recorded, or by a machine's answer to a request.
 
-use crate::channel::{self, Standing};
 use crate::gate::{GateOptions, Judging, names, place_of, target_at};
+use crate::git;
 use crate::nix::{Nix, Target};
+use crate::request::{self, Standing};
 use crate::shared::{Place, Shared};
 use provable_records::files;
 use std::collections::BTreeSet;
@@ -99,7 +100,7 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
     .checks()?;
     let requests = match (&target.project, &target.channel_remote) {
         (Some(project), Some(remote)) => {
-            let read = channel::requests(&options.flake, project, &options.target, remote, &target.channel_keys);
+            let read = request::requests(&options.flake, project, &options.target, remote, &target.channel_keys);
             read.unwrap_or_else(|why| {
                 unread.push(format!("what is asked for: {why}"));
                 vec![]
@@ -209,7 +210,7 @@ fn last_passed(
     if steps.iter().all(|step| step.state == State::Passed) {
         return;
     }
-    let before = channel::before(&options.flake, commit, BACK);
+    let before = git::before(&options.flake, commit, BACK);
     let published: BTreeSet<String> = crate::change::admitted(&options.flake, &options.target)
         .into_iter()
         .collect();

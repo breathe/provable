@@ -708,7 +708,7 @@ fn in_order(state: &Path, flake: &Path, commit: Option<&str>, specs: &[Spec]) ->
     let mut ranked = ranks(state, &names);
     let claimed: Vec<String> = match commit {
         Some(commit) => {
-            let message = crate::git::git(flake, &["log", "-1", "--format=%B", commit]).unwrap_or_default();
+            let message = crate::git::message(flake, commit).unwrap_or_default();
             let claims = crate::claims::claims(&message);
             // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.

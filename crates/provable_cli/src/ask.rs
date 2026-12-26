@@ -1,14 +1,14 @@
 //! `provable ask`: ask the machines of other systems for evidence of a commit, and go on
 //! (docs/design.md, Evidence gathered later).
 //!
-//! It makes the request an admission makes ([`crate::channel::ask`]) and does not wait for
+//! It makes the request an admission makes ([`crate::request::ask`]) and does not wait for
 //! what comes of it. A request may name checks, so that a costly one is asked for when it is
 //! worth asking and the others are not. The answer is each check's pass under its key, which
 //! serves every later commit whose key is the same.
 
-use crate::channel;
 use crate::gate::{GateOptions, place_of, signers, target_at};
 use crate::nix::{Nix, Target};
+use crate::request;
 use std::collections::BTreeMap;
 
 /// What was asked for.
@@ -63,7 +63,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
     let (commit, at, target) = target_at(nix, options)?;
     let of = elsewhere(&target, &nix.system()?, checks)?;
     let mut after = vec![];
-    if let Some(standing) = channel::standing(&options.flake, &options.target, &commit, checks)
+    if let Some(standing) = request::standing(&options.flake, &options.target, &commit, checks)
         && let Ok((place, _)) = place_of(nix, options, &at, &target)
     {
         let about = if checks.is_empty() { &commit } else { &standing };
@@ -79,7 +79,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
     }
     let signers = signers(options, &target)?;
     let to = signers.publication(&target);
-    let at = channel::ask(&options.flake, &options.target, &commit, checks, &after, &to)?;
+    let at = request::ask(&options.flake, &options.target, &commit, checks, &after, &to)?;
     Ok(Asked { commit, at, of })
 }
 
@@ -90,6 +90,6 @@ pub fn withdraw(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Resu
         .channel_remote
         .as_deref()
         .ok_or("the target names no channelRemote, so nothing is asked for")?;
-    let was = channel::unask(&options.flake, &options.target, &commit, checks, remote)?;
+    let was = request::unask(&options.flake, &options.target, &commit, checks, remote)?;
     Ok((commit, was))
 }
