@@ -13,7 +13,7 @@ use crate::step::Ended;
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::runs::{OfAttempt, RunRecord};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,17 +38,52 @@ pub struct BuildOptions {
 }
 
 /// For one commit and system, the exact store paths of every declared entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     pub commit: String,
     pub system: String,
     /// The source's store path, which the commit's tree is.
     pub source: String,
+    /// The cache the entries were first held in, as that run named it. It is no part of what
+    /// is locked: another run may name the same cache otherwise, or use another.
     pub binary_cache: String,
     pub entries: BTreeMap<String, LockedEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+impl Lock {
+    /// What is locked, each fact by its name: all the lock holds but its cache.
+    fn locked(&self) -> Vec<(String, &str)> {
+        let mut facts = vec![
+            ("commit".to_owned(), self.commit.as_str()),
+            ("system".to_owned(), self.system.as_str()),
+            ("source".to_owned(), self.source.as_str()),
+        ];
+        for (name, entry) in &self.entries {
+            facts.push((format!("derivation of {name}"), &entry.drv));
+            let outputs = entry.outputs.iter();
+            facts.extend(outputs.map(|(output, path)| (format!("output {output} of {name}"), path.as_str())));
+        }
+        facts
+    }
+
+    /// The first fact that is not the same in `there`, the lock already recorded.
+    fn differs(&self, there: &Lock) -> Option<String> {
+        let (now, before) = (self.locked(), there.locked());
+        let of = |facts: &[(String, &str)], name: &str| {
+            let found = facts.iter().find(|(named, _)| named == name);
+            found.map_or("absent".to_owned(), |(_, fact)| (*fact).to_owned())
+        };
+        let mut names = before.iter().chain(&now).map(|(name, _)| name);
+        let name = names.find(|name| of(&now, name) != of(&before, name))?;
+        Some(format!(
+            "the {name} is {} there and {} now",
+            of(&before, name),
+            of(&now, name)
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockedEntry {
     pub drv: String,
     pub outputs: BTreeMap<String, String>,
@@ -262,8 +297,8 @@ impl Making<'_> {
     }
 }
 
-/// Write the lock of `entries` for `commit` and `system`, or confirm the same one; another
-/// lock already there is a conflict, never overwritten.
+/// Write the lock of `entries` for `commit` and `system`, or confirm one of the same paths;
+/// one of other paths already there is a conflict, never overwritten.
 pub fn write_lock(
     store: &dyn Store,
     commit: &str,
@@ -292,9 +327,17 @@ pub fn write_lock(
     match provable_records::create(store, &name, &lock) {
         Ok(Created::New) => Ok(LockOutcome::Written(name)),
         Ok(Created::Confirmed) => Ok(LockOutcome::Confirmed(name)),
-        Err(provable_records::Error::Conflict { .. }) => Ok(LockOutcome::Conflict(format!(
-            "{name} already holds another lock for commit {commit}: the same commit evaluated to other paths"
-        ))),
+        Err(provable_records::Error::Conflict { .. }) => {
+            let there: Lock = provable_records::read(store, &name)
+                .map_err(|error| format!("{name}: {error}"))?
+                .ok_or_else(|| format!("{name} was there a moment ago and is gone"))?;
+            Ok(match lock.differs(&there) {
+                None => LockOutcome::Confirmed(name),
+                Some(how) => {
+                    LockOutcome::Conflict(format!("{name} already holds another lock for commit {commit}: {how}"))
+                }
+            })
+        }
         Err(error) => Err(format!("{name}: {error}")),
     }
 }

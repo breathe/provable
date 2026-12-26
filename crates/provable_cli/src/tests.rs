@@ -3457,11 +3457,55 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     assert_eq!(nix.built.borrow().len(), 1);
     assert!(matches!(second.lock, LockOutcome::Confirmed(_)), "{:?}", second.lock);
 
+    // A run that names the cache otherwise has the same lock, which is of paths: a person's
+    // shell and the machine's settings may each say how to reach one cache.
+    let mut otherwise = signing(&key);
+    otherwise.url = Some("file:///cache?compression=zstd".into());
+    let again = BuildOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: otherwise,
+        roots: None,
+        of: Default::default(),
+    };
+    let again = build(&nix, &again).unwrap();
+    assert!(matches!(again.lock, LockOutcome::Confirmed(_)), "{:?}", again.lock);
+
     // The same commit evaluating to other paths is refused, not overwritten.
-    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app2", false)]));
-    nix.cached.borrow_mut().insert("/nix/store/app2".into());
-    let third = build(&nix, &options).unwrap();
-    assert!(matches!(third.lock, LockOutcome::Conflict(_)), "{:?}", third.lock);
+    let refused = |commit: &str, entries: Vec<crate::nix::Entry>| {
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), entries));
+        match build(&nix, &options).unwrap().lock {
+            LockOutcome::Conflict(why) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    nix.cached
+        .borrow_mut()
+        .extend(["/nix/store/app2".into(), "/nix/store/app3".into()]);
+    let why = refused("c0ffee", vec![entry("app2", false)]);
+    assert!(
+        why.contains("the derivation of app is /nix/store/app.drv there and absent now"),
+        "{why}"
+    );
+    // So is one whose derivation is the same and whose output is not.
+    let mut moved = entry("app", false);
+    moved.outputs = [("out".to_owned(), "/nix/store/app3".to_owned())].into();
+    let why = refused("c0ffee", vec![moved, entry("tool", false)]);
+    assert!(
+        why.contains("the output out of app is /nix/store/app there and /nix/store/app3 now"),
+        "{why}"
+    );
+    // A lock under another commit's name is not that commit's, though its paths are the same.
+    let locks = state.path().join("locks");
+    fs::create_dir(locks.join("beef")).unwrap();
+    fs::copy(
+        locks.join("c0ffee/test-system.json"),
+        locks.join("beef/test-system.json"),
+    )
+    .unwrap();
+    let why = refused("beef", vec![entry("app", false), entry("tool", false)]);
+    assert!(why.contains("the commit is c0ffee there and beef now"), "{why}");
 }
 
 /// A flake may say which of its build entries do not compress (a model's weights, an
