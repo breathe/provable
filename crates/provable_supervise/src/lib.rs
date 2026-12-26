@@ -1,10 +1,10 @@
 //! Children as process groups, stopped and proven gone.
 //!
-//! [`run`] starts a command as the leader of a new process group and waits for it, until it
-//! exits, a timeout passes or an interrupt flag is raised. Every run ends by stopping the
-//! group: `SIGTERM`, a grace period, then `SIGKILL`, until the system reports no process left
-//! in it. A command that exits and leaves processes behind in its group (strays) has them
-//! stopped the same way.
+//! [`run`] starts a command as the leader of a new session, which has no terminal, and so of
+//! a new process group, and waits for it, until it exits, a timeout passes or an interrupt
+//! flag is raised. Every run ends by stopping the group: `SIGTERM`, a grace period, then
+//! `SIGKILL`, until the system reports no process left in it. A command that exits and leaves
+//! processes behind in its group (strays) has them stopped the same way.
 //!
 //! On macOS every process descending from the command is also followed with kqueue, in the
 //! group or not, so one that leaves it (`setsid`, `setpgid`, a job under job control) is
@@ -25,6 +25,7 @@ mod follow;
 
 mod guard;
 mod processor;
+mod session;
 mod usage;
 
 pub use guard::{Guard, Left, left, lend};
@@ -36,6 +37,7 @@ use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, test_kill_process_group, waitid,
 };
 use serde::Serialize;
+use session::Session;
 use std::collections::BTreeMap;
 use std::io;
 use std::process::{Child, Command, ExitStatus};
@@ -131,8 +133,9 @@ const POLL: Duration = Duration::from_millis(20);
 /// How long a group may take to be reported gone after `SIGKILL`.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 
-/// Start `command` as the leader of a new process group, wait as [`Limits`] and `interrupted`
-/// allow, then stop the group and report how it ended. The error is why it never started.
+/// Start `command` as the leader of a new session and process group, wait as [`Limits`] and
+/// `interrupted` allow, then stop the group and report how it ended. The error is why it
+/// never started.
 pub fn run(command: Command, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
     run_telling(command, limits, interrupted, &mut |_| ())
 }
@@ -145,10 +148,9 @@ pub fn run_telling(
     interrupted: &AtomicBool,
     told: &mut dyn FnMut(&Usage),
 ) -> io::Result<Supervision> {
-    use std::os::unix::process::CommandExt;
     let meter = Meter::ready()?;
-    let mut child = command.process_group(0).spawn()?;
-    let group = i32::try_from(child.id()).expect("a process id fits an i32");
+    let (mut child, session) = Session::start(&mut command)?;
+    let group = session.leader();
     let mut tracked = Tracked {
         meter,
         group,

@@ -85,9 +85,10 @@ impl Follower {
             .collect()
     }
 
-    /// Read each orphan that has ended and wait for it, so that it is gone. One that made a
-    /// session of its own is waited for and not counted: nothing here starts a session, so
-    /// it is no child that another part of this process waits for.
+    /// Read each orphan that has ended and wait for it, so that it is gone. One in another
+    /// session is waited for and not counted, unless that is the session of a command being
+    /// run: nothing else here starts a session, so it is no child that another part of this
+    /// process waits for.
     fn collect(&mut self) {
         let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
         let this = std::process::id() as i32;
@@ -96,7 +97,9 @@ impl Follower {
         for number in children(this) {
             let Some(pid) = Pid::from_raw(number) else { continue };
             let counted = orphans.contains(&number);
-            let apart = || belongs(number).is_some_and(|(_, session)| session != here);
+            let apart = || {
+                belongs(number).is_some_and(|(_, session)| session != here && !crate::session::is_a_commands(session))
+            };
             if (counted || apart()) && matches!(waitid(WaitId::Pid(pid), ended), Ok(Some(_))) {
                 if counted {
                     self.ended.extend(read(number).map(|counts| (number, counts)));

@@ -128,6 +128,11 @@ fn an_actor_plays_its_part() {
             start("works").wait().unwrap();
             says_its_id();
         }
+        // A command that says which session it is in.
+        "says_its_session" => {
+            let session = rustix::process::getsid(None).unwrap();
+            fs::write(&pid_file, session.as_raw_nonzero().to_string()).unwrap();
+        }
         // Work of a known size: memory held for longer than two readings are apart, a file
         // on the disk, and processor time.
         "works" => {
@@ -159,6 +164,35 @@ fn an_exit_is_reported_and_nothing_is_signalled() {
     assert_eq!(ended.reason, Reason::Exited);
     assert_eq!(ended.status.unwrap().code(), Some(3));
     assert!(!ended.strays && ended.gone && ended.signals.is_empty(), "{ended:?}");
+}
+
+/// A command leads a session of its own, which has no terminal, so it runs as it would
+/// anywhere else when its caller has one. A check that touched its caller's terminal was
+/// once suspended by it for two hours, and would have been for ever.
+#[test]
+fn a_command_does_not_have_its_callers_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = dir.path().join("session");
+    let never = AtomicBool::new(false);
+    let ended = run(actor("says_its_session", &said), limits(None, 1000), &never).unwrap();
+    assert_eq!(pid_in(&said), ended.group, "{ended:?}");
+}
+
+/// Commands run beside one another each keep their own exit. A thread that waits for the
+/// orphans of its command must not take the end of another's.
+#[test]
+fn commands_run_at_once_each_have_their_own_exit() {
+    std::thread::scope(|scope| {
+        for exit in 1..=8 {
+            scope.spawn(move || {
+                let never = AtomicBool::new(false);
+                for _ in 0..40 {
+                    let ended = run(sh(&format!("exit {exit}")), limits(None, 1000), &never).unwrap();
+                    assert_eq!(ended.status.unwrap().code(), Some(exit), "{ended:?}");
+                }
+            });
+        }
+    });
 }
 
 #[test]

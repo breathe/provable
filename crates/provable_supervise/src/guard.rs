@@ -36,6 +36,16 @@ pub fn lend(command: &mut Command, files: Vec<OwnedFd>) {
     unsafe { command.pre_exec(share) };
 }
 
+/// Have the process `command` starts lead a new session, and so a new process group.
+pub(crate) fn apart(command: &mut Command) {
+    let leave = || {
+        rustix::process::setsid()?;
+        Ok(())
+    };
+    // SAFETY: as in `lend`: one system call (`setsid`), and nothing allocated.
+    unsafe { command.pre_exec(leave) };
+}
+
 /// The process beside a command that stops it when this one is killed.
 pub struct Guard {
     process: Child,

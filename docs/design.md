@@ -491,6 +491,10 @@ and tests that need the Nix daemon could not run.
 
 ### Stopping a check
 
+A check has no terminal, whoever starts it and from where. A program that finds one may ask
+it a question, or be suspended for touching it, so a check with its caller's terminal could
+behave one way for a person and another for a machine.
+
 A run ends by stopping every process its command started and confirming that they are gone.
 Any process not confirmed gone makes the step uncertain, regardless of the command's exit
 status. Because a process can leave its process group, provable follows descendants too. On
