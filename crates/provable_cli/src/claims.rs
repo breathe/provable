@@ -4,14 +4,17 @@
 //! claims of each.
 
 use crate::git::git;
-use provable_judgement::{AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test};
+use provable_judgement::{
+    Admission, AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test,
+};
+use provable_observation::admissions::{self, newest_admitted};
 use provable_records::files;
 use provable_steps::claims::{Change, Claims, SPAN_COMMITS, Span, claims, unread};
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `unread` of a commit's message, in words for a person.
 pub fn unread_of(repository: &Path, commit: &str) -> Result<Option<String>, String> {
@@ -230,50 +233,31 @@ pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Resu
 /// check ran a test here is said by this system's part, which may be met while another
 /// system's is still awaited.
 pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Vec<(String, String)> {
-    let folder = state.join("admissions").join(target).join(commit);
-    let newest = files::within(&folder).iter().rev().find_map(|file| files::json(file));
-    let Some(record) = newest else { return vec![] };
-    let seen = seen(state, &record);
+    let Some((_, newest)) = admissions::of(state, target, commit).pop() else {
+        return vec![];
+    };
+    let seen = seen(state, &newest);
     seen.holders
         .into_iter()
         .filter(|(name, _)| named.iter().any(|test| names_test(name, test)))
         .collect()
 }
 
-/// The newest admission here that admitted `commit` for `target`: its record name and
-/// content.
-fn admission(state: &Path, target: &str, commit: &str) -> Option<(String, serde_json::Value)> {
-    let folder = state.join("admissions").join(target).join(commit);
-    let (file, record) = newest_admitted(&folder)?;
-    let name = file.strip_prefix(state).unwrap_or(&file).display().to_string();
-    Some((name, record))
-}
-
-/// Of the admissions of one commit in `folder`, the newest that admitted it: its file and
-/// what it says.
-pub(crate) fn newest_admitted(folder: &Path) -> Option<(PathBuf, serde_json::Value)> {
-    files::within(folder).into_iter().rev().find_map(|file| {
-        let record: serde_json::Value = files::json(&file)?;
-        (record["admitted"] == true).then_some((file, record))
-    })
-}
-
 /// What the passes an admission stands on saw: for each check it met, its pass, made here or
 /// taken from another machine (`crate::shared::held`), says each test's end. A pass made
 /// before passes said has it in the events of the run that made it, while that run is here.
-fn seen(state: &Path, admission: &serde_json::Value) -> TestsSeen {
+fn seen(state: &Path, admission: &Admission) -> TestsSeen {
     let mut seen = TestsSeen {
         complete: true,
         ..TestsSeen::default()
     };
-    let requirements = admission["requirements"].as_array().cloned().unwrap_or_default();
-    for requirement in requirements.iter().filter(|r| r["kind"] == "check" && r["met"] == true) {
-        let (Some(system), Some(check)) = (requirement["system"].as_str(), requirement["name"].as_str()) else {
-            continue;
-        };
+    let requirements = admission.requirements.iter();
+    for requirement in requirements.filter(|requirement| requirement.kind == "check" && requirement.met) {
+        let (system, check) = (&requirement.system, &requirement.name);
         seen.checks.insert(format!("{system}/{check}"));
-        let tests = requirement["pass"]
-            .as_str()
+        let tests = requirement
+            .pass
+            .as_deref()
             .and_then(|key| crate::shared::held(state, key).ok().flatten())
             .and_then(|pass| {
                 pass.tests.or_else(|| {
@@ -311,19 +295,20 @@ pub fn judge_with(
     repository: &Path,
     target: &str,
     commit: &str,
-    given: Option<(String, serde_json::Value)>,
+    given: Option<(String, Admission)>,
 ) -> Result<Judgement, String> {
     let message = crate::git::message(repository, commit)?;
     let claims = claims(&message);
     let parent = crate::git::tip(repository, &format!("{commit}^"));
     let (admitted, record) = match given {
         Some(given) => given,
-        None => {
-            admission(state, target, commit).ok_or_else(|| format!("{commit} is not admitted for {target} here"))?
-        }
+        None => newest_admitted(state, target, commit)
+            .ok_or_else(|| format!("{commit} is not admitted for {target} here"))?,
     };
     let at_commit = seen(state, &record);
-    let parent_admitted = parent.as_deref().and_then(|parent| admission(state, target, parent));
+    let parent_admitted = parent
+        .as_deref()
+        .and_then(|parent| newest_admitted(state, target, parent));
     let at_parent = parent_admitted.as_ref().map(|(_, record)| seen(state, record));
     // The commit's tests run against the parent's code (`crate::red`).
     let against_parent = crate::red::newest(state, commit).map(|red| AgainstParent {

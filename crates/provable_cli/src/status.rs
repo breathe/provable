@@ -14,6 +14,7 @@
 //! - one level for each repository and one for all: `ok`, `attention` or `failing`.
 
 use crate::stderr::Wrote;
+use provable_observation::admissions;
 use provable_records::files;
 use provable_steps::admission;
 use provable_steps::runs::{self, Run, Unread};
@@ -844,41 +845,23 @@ fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
         .collect()
 }
 
-/// Each target's newest admitted commit (`admissions/<target>/<commit>/<at>.json`): the
-/// commit folders newest first by when they last changed, the first that holds an
-/// admission that admitted.
+/// Each target's newest admitted commit.
 fn targets(state: &Path) -> Vec<Target> {
-    let Ok(names) = fs::read_dir(state.join("admissions")) else {
-        return vec![];
-    };
-    let mut targets: Vec<Target> = names
-        .flatten()
-        .filter_map(|target| {
-            let name = target.file_name().into_string().ok()?;
-            let mut commits: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(target.path())
-                .ok()?
-                .flatten()
-                .filter_map(|commit| Some((commit.metadata().ok()?.modified().ok()?, commit.path())))
-                .collect();
-            commits.sort_by_key(|commit| std::cmp::Reverse(commit.0));
-            commits.iter().take(20).find_map(|(_, folder)| {
-                let (_, record) = crate::claims::newest_admitted(folder)?;
-                Some(Target {
-                    target: name.clone(),
-                    level: Level::Ok,
-                    commit: record["commit"].as_str().unwrap_or_default().to_owned(),
-                    at: record["at"].as_str().unwrap_or_default().to_owned(),
-                    deployed_by: vec![],
-                    waiting: vec![],
-                    behind: vec![],
-                    refused_by: vec![],
-                    why: None,
-                })
-            })
+    let newest = |target: String| {
+        let admission = admissions::newest_of(state, &target)?;
+        Some(Target {
+            target,
+            level: Level::Ok,
+            commit: admission.commit,
+            at: admission.at,
+            deployed_by: vec![],
+            waiting: vec![],
+            behind: vec![],
+            refused_by: vec![],
+            why: None,
         })
-        .collect();
-    targets.sort_by(|a, b| a.target.cmp(&b.target));
-    targets
+    };
+    admissions::targets(state).into_iter().filter_map(newest).collect()
 }
 
 /// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
@@ -976,7 +959,7 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
     let state = Path::new(&repository.folder).join(".provable");
     let here = fs::canonicalize(&repository.folder).unwrap_or_else(|_| PathBuf::from(&repository.folder));
     for target in &mut repository.targets {
-        let admitted_here = |commit: &str| state.join("admissions").join(&target.target).join(commit).is_dir();
+        let admitted_here = |commit: &str| admissions::any(&state, &target.target, commit);
         let wanting: Vec<&Deploying> = deploying
             .iter()
             .filter(|d| {

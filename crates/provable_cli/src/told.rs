@@ -1,6 +1,7 @@
 //! What a repository is told of the takes of its commits: how each ended, by the repository
 //! that took, on the machine where both are.
 
+use provable_observation::admissions;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::admission;
 use provable_steps::take::{Came, TakeRecord, recorded_as};
@@ -66,7 +67,7 @@ pub fn tell_input(cache: &Path, consumer: &Path, target: &str, record: &TakeReco
     let mut written = vec![];
     for folder in crate::status::registered(cache) {
         let state = folder.join(".provable");
-        if folder == consumer || !state.join("admissions").join(target).join(commit).is_dir() {
+        if folder == consumer || !admissions::any(&state, target, commit) {
             continue;
         }
         let Ok(name) = Name::new(format!("taken_by/{target}/{commit}/{}-{from}.json", began.name)) else {

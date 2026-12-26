@@ -123,7 +123,7 @@ pub fn sample_there(machine: &str, words: &[String]) -> ExitCode {
 /// The target a change is read of when none is said: the one judged here, or published by a
 /// remote.
 fn only_target(state: &Path, channels: &[provable_cli::change::Published]) -> Result<String, String> {
-    let judged = provable_records::files::names(&state.join("admissions"));
+    let judged = provable_observation::admissions::targets(state);
     let published = channels
         .iter()
         .filter_map(|published| published.channels.as_ref().ok())

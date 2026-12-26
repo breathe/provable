@@ -408,14 +408,9 @@ fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_ad
     let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     // The gate admitted both, the newer last.
     let admit = |commit: &str, at: std::time::SystemTime| {
-        let folder = repository.join(".provable/admissions/main").join(commit);
-        fs::create_dir_all(&folder).unwrap();
         let when = provable_steps::timestamp(at);
-        fs::write(
-            folder.join(format!("{}.json", when.replace([':', '.'], ""))),
-            format!(r#"{{"admitted":true,"commit":"{commit}","at":"{when}"}}"#),
-        )
-        .unwrap();
+        let run = when.replace([':', '.'], "");
+        let folder = admitted(&repository.join(".provable"), commit, (&run, &when), vec![]);
         fs::File::open(&folder).unwrap().set_modified(at).unwrap();
     };
     let minute = std::time::Duration::from_secs(60);
@@ -504,14 +499,9 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
     let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let minute = std::time::Duration::from_secs(60);
     for (commit, at) in [(&earlier, now - 60 * minute), (&newer, now - minute)] {
-        let folder = repository.join(".provable/admissions/main").join(commit);
-        fs::create_dir_all(&folder).unwrap();
         let when = provable_steps::timestamp(at);
-        fs::write(
-            folder.join(format!("{}.json", when.replace([':', '.'], ""))),
-            format!(r#"{{"admitted":true,"commit":"{commit}","at":"{when}"}}"#),
-        )
-        .unwrap();
+        let run = when.replace([':', '.'], "");
+        let folder = admitted(&repository.join(".provable"), commit, (&run, &when), vec![]);
         fs::File::open(&folder).unwrap().set_modified(at).unwrap();
     }
     // The deployments, each with its own install command.

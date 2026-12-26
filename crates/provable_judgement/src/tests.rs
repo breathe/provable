@@ -715,7 +715,7 @@ fn a_found_pass_is_met_unless_what_was_seen_since_or_how_it_was_made_says_otherw
     );
     let key = found_pass.key.clone();
     let unmet = || Requirement {
-        kind: "check",
+        kind: "check".into(),
         system: "s".into(),
         name: "unit".into(),
         ..Default::default()
@@ -885,7 +885,7 @@ fn a_required_build_is_met_only_by_what_the_cache_holds() {
         Some("file:///c holds it, signed by one of k1, k2")
     );
     assert_eq!(
-        (held.kind, held.system.as_str(), held.name.as_str()),
+        (held.kind.as_str(), held.system.as_str(), held.name.as_str()),
         ("build", "s", "app")
     );
     let lacking = judge(Some(&Err("the cache lacks it".into())));
@@ -901,7 +901,7 @@ fn a_required_build_is_met_only_by_what_the_cache_holds() {
 
 fn offer() -> Requirement {
     Requirement {
-        kind: "channel",
+        kind: "channel".into(),
         system: "s".into(),
         name: "app".into(),
         ..Default::default()
@@ -943,7 +943,7 @@ fn a_check_s_outputs_are_offered_only_when_every_fact_holds() {
                     assert_eq!(judged.met, all, "{judged:?}");
                     assert_eq!(judged.why.is_none(), all, "{judged:?}");
                     assert_eq!(judged.evidence.is_some(), all, "{judged:?}");
-                    assert_eq!((judged.kind, judged.name.as_str()), ("channel", "app"));
+                    assert_eq!((judged.kind.as_str(), judged.name.as_str()), ("channel", "app"));
                 }
             }
         }
@@ -1025,7 +1025,7 @@ fn a_lock_is_met_by_its_record_and_refused_by_a_contradiction() {
     assert!(!conflict.met && conflict.evidence.is_none());
     assert_eq!(conflict.why.as_deref(), Some("another lock names other outputs"));
     assert_eq!(
-        (conflict.kind, conflict.system.as_str(), conflict.name.as_str()),
+        (conflict.kind.as_str(), conflict.system.as_str(), conflict.name.as_str()),
         ("lock", "s", "lock")
     );
 }
@@ -1112,7 +1112,10 @@ fn claims_are_met_by_their_bearings_as_the_target_requires() {
         let first = set.iter().position(|bearing| *bearing != Bearing::BorneOut);
         assert_eq!(borne_out.met, first.is_none(), "{set:?}");
         assert_eq!(borne_out.why, first.map(|at| format!("claim{at}: said")), "{set:?}");
-        assert_eq!((borne_out.kind, borne_out.name.as_str()), ("claims", "borne_out"));
+        assert_eq!(
+            (borne_out.kind.as_str(), borne_out.name.as_str()),
+            ("claims", "borne_out")
+        );
     }
     let unjudged = judge_claims(ClaimsRequired::Uncontradicted, Err("no parent"));
     assert!(!unjudged.met);

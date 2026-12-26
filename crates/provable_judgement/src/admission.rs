@@ -3,32 +3,32 @@
 //! finding the evidence a requirement stands on is the caller's.
 
 use provable_records::Schema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One thing a target requires, and whether the commit meets it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requirement {
     /// `check`, `build`, `channel` (an offer of the target's channel), or `lock`: that the
     /// commit's lock for a system contradicts none already written.
-    pub kind: &'static str,
+    pub kind: String,
     pub system: String,
     pub name: String,
     pub met: bool,
     /// What it stands on: a pass, or the binary cache holding the outputs, signed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
     /// Why it is not met.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// For a check met by a pass: the key the pass is under, so the record names the pass
     /// and whoever reads it later can read the pass too (see `evidence`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass: Option<String>,
     /// And the pinned key that signed that pass, when it was taken from another machine.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_by: Option<String>,
     /// Whether the check is a host check, whose pass says nothing of how it was confined.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host: bool,
 }
 
@@ -46,7 +46,7 @@ impl Admission {
 }
 
 /// The gate's answer for one target and commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Admission {
     pub target: String,
     pub commit: String,
@@ -57,28 +57,28 @@ pub struct Admission {
     pub admitted: bool,
     pub requirements: Vec<Requirement>,
     /// Whether the target takes only passes made under provable's own confinement.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_confined: bool,
     /// The keys the target pins for its channel, when it has one: what a move of the channel
     /// to this commit must be signed by.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_keys: Option<Vec<String>>,
     /// Where the passes other machines shared were looked for, and the keys one had to be
     /// signed by, when the target pins any: with these, whoever reads the admission later
     /// can read such a pass itself and check its signature (see `evidence`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedFrom>,
     /// What this gate waited for from machines of other systems before it answered: how
     /// long the answer took is part of the answer, and was only printed.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waited: Vec<WaitedFor>,
     /// Each refusal of this commit by a machine of another system, the first first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusals: Vec<Refusal>,
 }
 
 /// One wait, as an admission records it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitedFor {
     pub system: String,
     /// `passes` or `builds`.
@@ -101,7 +101,7 @@ pub struct WaitedFor {
 
 /// An answer by which a machine of another system refused the commit. One that is admitted
 /// with any was admitted on a later answer, which someone asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub system: String,
     pub at: String,
@@ -110,7 +110,7 @@ pub struct Refusal {
 }
 
 /// Where shared passes are, and whose are taken, as an admission records it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedFrom {
     /// The binary cache they are kept beside the builds of, by its URL.
     pub url: String,

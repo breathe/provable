@@ -14,7 +14,7 @@ use crate::nix::{Nix, Target};
 use crate::request::{self, Standing};
 use crate::shared::place_of;
 use crate::shared::{Place, Shared};
-use provable_records::files;
+use provable_observation::admissions;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -265,24 +265,11 @@ fn last_passed(
 
 /// The checks an admission recorded in `state` found met at `commit`, whatever it decided.
 fn here(state: &Path, target: &str, commit: &str) -> BTreeSet<(String, String)> {
-    let mut met = BTreeSet::new();
-    let folder = state.join("admissions").join(target).join(commit);
-    for file in files::within(&folder) {
-        let record: Option<serde_json::Value> = files::json(&file);
-        for requirement in record
-            .iter()
-            .flat_map(|record| record["requirements"].as_array())
-            .flatten()
-        {
-            if requirement["kind"] == "check"
-                && requirement["met"] == true
-                && let (Some(system), Some(name)) = (requirement["system"].as_str(), requirement["name"].as_str())
-            {
-                met.insert((system.to_owned(), name.to_owned()));
-            }
-        }
-    }
-    met
+    let requirements = admissions::of(state, target, commit)
+        .into_iter()
+        .flat_map(|(_, admission)| admission.requirements);
+    let met = requirements.filter(|requirement| requirement.kind == "check" && requirement.met);
+    met.map(|requirement| (requirement.system, requirement.name)).collect()
 }
 
 /// Whether every check has passed. None when none is known not to have, and one is unknown.

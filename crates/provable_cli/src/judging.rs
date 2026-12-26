@@ -40,7 +40,7 @@ type Units = (BTreeMap<String, Consumed>, Vec<(Spec, Option<Item>)>);
 /// The requirement of the check `name` before anything is known of it.
 fn unmet(system: &str, name: &str) -> Requirement {
     Requirement {
-        kind: "check",
+        kind: "check".into(),
         system: system.to_owned(),
         name: name.to_owned(),
         ..Default::default()

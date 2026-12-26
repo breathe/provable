@@ -114,15 +114,15 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
             };
             fs::create_dir_all(state.join("passes")).unwrap();
             fs::write(state.join("passes").join(format!("{key}.json")), written).unwrap();
-            let admitted = state.join("admissions/main").join(&id);
-            fs::create_dir_all(&admitted).unwrap();
-            fs::write(
-                admitted.join(format!("{run}.json")),
-                format!(
-                    r#"{{"admitted":true,"requirements":[{{"kind":"check","met":true,"system":"s","name":"tests","pass":"{key}"}}]}}"#
-                ),
-            )
-            .unwrap();
+            let check = provable_judgement::Requirement {
+                kind: "check".into(),
+                met: true,
+                system: "s".into(),
+                name: "tests".into(),
+                pass: Some(key.to_string()),
+                ..Default::default()
+            };
+            admitted(&state, &id, (&run, "2026-01-01T00:00:00.000Z"), vec![check]);
         }
         id
     };
@@ -247,9 +247,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     // Admitted, with nothing measured yet: what the gate records.
-    let admitted = state.path().join("admissions/main").join(&commit);
-    fs::create_dir_all(&admitted).unwrap();
-    fs::write(admitted.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+    admitted(state.path(), &commit, ("run0", "2026-01-01T00:00:00.000Z"), vec![]);
     let gated = judge(state.path(), repo.path(), "main", &commit).unwrap();
     assert_eq!(gated.judged[0].bearing, Bearing::Unobserved);
     assert_eq!(
@@ -399,13 +397,11 @@ fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
             check(&nix, &options_for(&["idle"])).unwrap();
         }
     };
-    let admitted = |commit: &str| {
-        let folder = state.join("admissions/main").join(commit);
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+    let admit = |commit: &str| {
+        admitted(&state, commit, ("run0", "2026-01-01T00:00:00.000Z"), vec![]);
         record(&state, &judge(&state, repo.path(), "main", commit).unwrap()).unwrap();
     };
-    admitted(&commit);
+    admit(&commit);
     // The commit's side reads, as its check runs at the commit; the parent's side, never.
     at_head();
     let newest = || crate::claims::newest(&state, &commit).unwrap().judged[0].clone();
@@ -463,7 +459,7 @@ fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         (unmeasured.clone(), vec![measuring("broken", &["exit 1"])]),
         (next.clone(), vec![measuring("more", &[&reads("20")])]),
     ]);
-    admitted(&next);
+    admit(&next);
     at_head();
     let mut runs = 0;
     while !parent_readings(&nix, &options).is_empty() {
@@ -497,9 +493,7 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
         "Wake less\n\nChange: performance\nMetric: wakeups down",
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
-    let admitted = state.path().join("admissions/main").join(&commit);
-    fs::create_dir_all(&admitted).unwrap();
-    fs::write(admitted.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+    admitted(state.path(), &commit, ("run0", "2026-01-01T00:00:00.000Z"), vec![]);
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     let measuring = |name: &str, wakeups: &str, alone: bool| Spec {
@@ -608,9 +602,7 @@ fn a_metrics_claim_is_judged_by_the_readings_on_either_side() {
     let commit = |message: &str| {
         git(&["commit", "-q", "--allow-empty", "-m", message]);
         let id = git(&["rev-parse", "HEAD"]);
-        let admitted = state.join("admissions/main").join(&id);
-        fs::create_dir_all(&admitted).unwrap();
-        fs::write(admitted.join("run.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+        admitted(&state, &id, ("run", "2026-01-01T00:00:00.000Z"), vec![]);
         id
     };
     // Steps of `check` under `key`, at `at` (none: no commit) and dirty or not, each reading
@@ -1204,7 +1196,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
                 .requirements
                 .iter()
                 .filter(|r| !r.met)
-                .map(|r| (r.kind, r.system.clone()))
+                .map(|r| (r.kind.clone(), r.system.clone()))
                 .collect();
         }
     })

@@ -1053,13 +1053,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // The publisher's repository, here, whose gate admitted the commit, is told: a
     // contradiction of its admission, which its status says until it no longer holds.
     let cache = tempfile::tempdir().unwrap();
-    let admitted = publisher.join(".provable/admissions/main").join(&second);
-    fs::create_dir_all(&admitted).unwrap();
-    fs::write(
-        admitted.join("run1.json"),
-        format!(r#"{{"admitted":true,"commit":"{second}","at":"2026-12-10T00:00:00.000Z"}}"#),
-    )
-    .unwrap();
+    let its_state = publisher.join(".provable");
+    admitted(&its_state, &second, ("run1", "2026-12-10T00:00:00.000Z"), vec![]);
     crate::status::publish(cache.path(), &publisher.join(".provable")).unwrap();
     let deploy = tempfile::tempdir().unwrap();
     let publisher_status = || {

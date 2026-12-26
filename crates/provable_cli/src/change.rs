@@ -15,8 +15,9 @@
 use crate::brought::{Brought, Fetched};
 use crate::detached::escaped;
 use crate::git::{git, is_after};
-use provable_judgement::differed_said;
-use provable_records::{DirectoryStore, Name, files};
+use provable_judgement::{Admission, differed_said};
+use provable_observation::admissions;
+use provable_records::{DirectoryStore, Name};
 use provable_steps::short;
 use provable_steps::take::Differed;
 use serde::Serialize;
@@ -357,11 +358,8 @@ pub fn change(asked: &Asked) -> Change {
         .ok()
         .map(|subject| subject.trim().to_owned())
         .filter(|subject| !subject.is_empty());
-    let admissions: Vec<serde_json::Value> =
-        files::within(&asked.state.join("admissions").join(asked.target).join(asked.commit))
-            .iter()
-            .filter_map(|file| files::json(file))
-            .collect();
+    let admissions = admissions::of(asked.state, asked.target, asked.commit);
+    let admissions: Vec<Admission> = admissions.into_iter().map(|(_, admission)| admission).collect();
     let read = furthest(asked.repository, asked.target, asked.channels);
     let moves = moves(asked.repository, asked.target, &read);
     let look = Look::new(asked, &moves);
@@ -441,7 +439,7 @@ impl<'a> Look<'a> {
 
     /// Proved: each system's checks, as the newest admission found them, with what any gate
     /// of this commit waited for from that system.
-    fn proved(&self, admissions: &[serde_json::Value]) -> Stage {
+    fn proved(&self, admissions: &[Admission]) -> Stage {
         let stage = |state: State, said: &str| Stage::whole("proved", state, said.to_owned());
         let Some(newest) = admissions.last() else {
             return stage(
@@ -453,19 +451,18 @@ impl<'a> Look<'a> {
             );
         };
         let mut systems: BTreeMap<&str, (usize, usize, usize, Option<String>)> = BTreeMap::new();
-        let requirements = newest["requirements"].as_array().into_iter().flatten();
-        for requirement in requirements.filter(|requirement| requirement["kind"] == "check") {
-            let system = requirement["system"].as_str().unwrap_or_default();
-            let (met, all, taken, why) = systems.entry(system).or_default();
+        for requirement in newest
+            .requirements
+            .iter()
+            .filter(|requirement| requirement.kind == "check")
+        {
+            let (met, all, taken, why) = systems.entry(&requirement.system).or_default();
             *all += 1;
-            *met += usize::from(requirement["met"] == true);
-            *taken += usize::from(requirement["signed_by"].is_string());
-            if requirement["met"] != true && why.is_none() {
-                *why = Some(format!(
-                    "{}: {}",
-                    requirement["name"].as_str().unwrap_or_default(),
-                    requirement["why"].as_str().unwrap_or("it does not say why")
-                ));
+            *met += usize::from(requirement.met);
+            *taken += usize::from(requirement.signed_by.is_some());
+            if !requirement.met && why.is_none() {
+                let said = requirement.why.as_deref().unwrap_or("it does not say why");
+                *why = Some(format!("{}: {said}", requirement.name));
             }
         }
         if systems.is_empty() {
@@ -493,7 +490,7 @@ impl<'a> Look<'a> {
     }
 
     /// Admitted: the newest gate's answer, and what the commit's claims came to.
-    fn admitted(&self, newest: Option<&serde_json::Value>) -> Stage {
+    fn admitted(&self, newest: Option<&Admission>) -> Stage {
         let (state, said) = match newest {
             // The channel names only what a gate admitted.
             None if self.named => (
@@ -509,8 +506,8 @@ impl<'a> Look<'a> {
                 ),
             ),
             Some(admission) => {
-                let at = admission["at"].as_str().unwrap_or("a time not said");
-                match admission["admitted"] == true {
+                let at = &admission.at;
+                match admission.admitted {
                     true => (State::Done, joined(format!("at {at}"), self.claims())),
                     false => (
                         State::Held,
@@ -1011,14 +1008,11 @@ impl Stage {
 }
 
 /// What the last gate of a commit that waited for `system`'s part says of the wait.
-fn waited(admissions: &[serde_json::Value], system: &str) -> Option<String> {
-    let waits = admissions
-        .iter()
-        .flat_map(|admission| admission["waited"].as_array().into_iter().flatten());
-    let wait = waits.rev().find(|wait| wait["system"] == system)?;
-    let seconds = wait["seconds"].as_u64().unwrap_or(0);
-    let what = wait["what"].as_str().unwrap_or("its part");
-    Some(match (wait["met"] == true, wait["said"].as_str()) {
+fn waited(admissions: &[Admission], system: &str) -> Option<String> {
+    let mut waits = admissions.iter().flat_map(|admission| &admission.waited);
+    let wait = waits.rfind(|wait| wait.system == system)?;
+    let (seconds, what) = (wait.seconds, &wait.what);
+    Some(match (wait.met, &wait.said) {
         (true, _) => format!("after waiting {seconds}s for its {what}"),
         (false, Some(said)) => format!("waited {seconds}s for its {what}, and it said: {said}"),
         (false, None) => format!("waited {seconds}s for its {what}, which did not come"),
@@ -1026,14 +1020,11 @@ fn waited(admissions: &[serde_json::Value], system: &str) -> Option<String> {
 }
 
 /// How many of an admission's requirements are unmet, and the first of them.
-fn unmet(admission: &serde_json::Value) -> String {
-    let requirements = admission["requirements"].as_array().into_iter().flatten();
+fn unmet(admission: &Admission) -> String {
+    let requirements = admission.requirements.iter();
     let unmet: Vec<String> = requirements
-        .filter(|requirement| requirement["met"] != true)
-        .map(|requirement| {
-            let said = |field: &str| requirement[field].as_str().unwrap_or_default().to_owned();
-            format!("{} {}", said("kind"), said("name"))
-        })
+        .filter(|requirement| !requirement.met)
+        .map(|requirement| format!("{} {}", requirement.kind, requirement.name))
         .collect();
     format!(
         "{} unmet ({}{})",

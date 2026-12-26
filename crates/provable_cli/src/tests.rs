@@ -633,6 +633,35 @@ fn step_record(given: serde_json::Value) -> Vec<u8> {
     provable_records::encode(&record).unwrap()
 }
 
+/// On record in `state`: the run `run` of a gate admitted `commit` for `main`, `at` a time,
+/// on `requirements`.
+fn admitted(
+    state: &Path,
+    commit: &str,
+    (run, at): (&str, &str),
+    requirements: Vec<provable_judgement::Requirement>,
+) -> PathBuf {
+    let folder = state.join("admissions/main").join(commit);
+    let admission = provable_judgement::Admission {
+        target: "main".into(),
+        commit: commit.into(),
+        evaluated: String::new(),
+        run: run.into(),
+        at: at.into(),
+        admitted: true,
+        requirements,
+        require_confined: false,
+        channel_keys: None,
+        shared: None,
+        waited: vec![],
+        refusals: vec![],
+    };
+    fs::create_dir_all(&folder).unwrap();
+    let encoded = provable_records::encode(&admission).unwrap();
+    fs::write(folder.join(format!("{run}.json")), encoded).unwrap();
+    folder
+}
+
 /// For checks that declare no cache, which never touch it.
 fn no_cache() -> CacheConfig {
     CacheConfig {

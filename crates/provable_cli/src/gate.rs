@@ -282,7 +282,7 @@ impl Deciding<'_> {
 
     /// What the commit claims, judged from the passes it and its parent stand on.
     fn claims(&self, requirements: &[Requirement]) -> Claimed {
-        let given = serde_json::to_value(self.admission(requirements.to_vec())).map_err(|e| e.to_string())?;
+        let given = self.admission(requirements.to_vec());
         crate::claims::judge_with(
             self.state,
             &self.options.flake,
@@ -662,7 +662,7 @@ impl Gate<'_> {
                         .entries
                         .extend(entries.map(|entry| (of(&entry.name), Err(why.clone()))));
                     built.requirements.extend(names.iter().map(|name| Requirement {
-                        kind: "build",
+                        kind: "build".into(),
                         system: system.clone(),
                         name: name.clone(),
                         why: Some(why.clone()),
@@ -747,7 +747,7 @@ impl Gate<'_> {
         for (system, offers) in &self.target.channel {
             for (name, offered) in offers {
                 let unmet = Requirement {
-                    kind: "channel",
+                    kind: "channel".into(),
                     system: system.clone(),
                     name: name.clone(),
                     ..Default::default()
@@ -976,11 +976,14 @@ impl Gate<'_> {
                 .iter()
                 .filter(|r| !r.met && r.system == self.local_system && r.kind != "channel" && asked_for(r))
                 .map(|r| crate::shared::Unmet {
-                    kind: r.kind.into(),
+                    kind: r.kind.clone(),
                     name: r.name.clone(),
                     // Why there is no pass, and for a check, how its newest run here ended:
                     // the gate that asked cannot read this machine's records.
-                    why: match (r.kind, provable_observation::failed::failed(self.state, &r.name)) {
+                    why: match (
+                        r.kind.as_str(),
+                        provable_observation::failed::failed(self.state, &r.name),
+                    ) {
                         ("check", Some(failed)) => {
                             format!("{failed}. The gate there: {}", r.why.clone().unwrap_or_default())
                         }

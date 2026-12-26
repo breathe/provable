@@ -297,7 +297,7 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
         matches!(report.channel, Some(Ok(Published::Moved { .. }))),
         "{report:#?}"
     );
-    let kinds: Vec<_> = report.admission.requirements.iter().map(|r| r.kind).collect();
+    let kinds: Vec<_> = report.admission.requirements.iter().map(|r| r.kind.as_str()).collect();
     assert_eq!(kinds, ["channel", "build"]);
     let (_, named) = current(repo.path(), "main").unwrap().unwrap();
     assert_eq!(

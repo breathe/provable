@@ -13,7 +13,7 @@ use crate::request::ask;
 use crate::shared::Place;
 use crate::signing::signers;
 use provable_judgement::{Refusal, Requirement, WaitedFor};
-use provable_records::files;
+use provable_observation::admissions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -113,19 +113,14 @@ fn under_other_keys(answer: &crate::shared::Answer) -> String {
 /// here ended a wait on what the answer says, and lists it by its time (two refusals can
 /// say the same words).
 fn refused_here(state: &Path, target: &str, commit: &str, answer: &crate::shared::Answer) -> bool {
-    let said = answer.said();
-    let any = |admission: &serde_json::Value, field: &str, key: &str, value: &str| {
-        admission[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|entry| entry["system"] == answer.system.as_str() && entry[key] == value)
-    };
+    let said = Some(answer.said());
     !answer.unmet.is_empty()
-        && files::within(&state.join("admissions").join(target).join(commit))
-            .iter()
-            .filter_map(|record| files::json::<serde_json::Value>(record))
-            .any(|admission| any(&admission, "waited", "said", &said) && any(&admission, "refusals", "at", &answer.at))
+        && admissions::of(state, target, commit).iter().any(|(_, admission)| {
+            let mut waited = admission.waited.iter();
+            let mut refusals = admission.refusals.iter();
+            waited.any(|waited| waited.system == answer.system && waited.said == said)
+                && refusals.any(|refusal| refusal.system == answer.system && refusal.at == answer.at)
+        })
 }
 
 /// Wait `long` before the next look for what `system` makes, unless told to stop.

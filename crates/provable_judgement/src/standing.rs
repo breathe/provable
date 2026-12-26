@@ -88,7 +88,7 @@ pub fn judge_build(
         Some(Err(why)) => (false, None, Some(why.clone())),
     };
     Requirement {
-        kind: "build",
+        kind: "build".into(),
         system: system.to_owned(),
         name: name.to_owned(),
         met,

@@ -119,7 +119,7 @@ pub fn judge_build_offer(mut unmet: Requirement, found: &BuildOffer) -> Requirem
 /// now or there already and the same, or how it contradicts one written before.
 pub fn judge_lock(system: &str, written: Result<&str, &str>) -> Requirement {
     Requirement {
-        kind: "lock",
+        kind: "lock".into(),
         system: system.to_owned(),
         name: "lock".into(),
         met: written.is_ok(),
@@ -181,7 +181,7 @@ pub fn endorsed(
 pub fn judge_authorities(lock: &str, judged: Result<Option<String>, String>) -> Requirement {
     let why = judged.unwrap_or_else(Some);
     Requirement {
-        kind: "authorities",
+        kind: "authorities".into(),
         system: String::new(),
         name: lock.to_owned(),
         met: why.is_none(),
@@ -238,7 +238,7 @@ pub fn judge_claims(required: ClaimsRequired, judged: Result<&[(&str, &str, Bear
         Err(why) => Some(format!("the claims could not be judged: {why}")),
     };
     Requirement {
-        kind: "claims",
+        kind: "claims".into(),
         system: String::new(),
         name: match required {
             ClaimsRequired::Uncontradicted => "uncontradicted",

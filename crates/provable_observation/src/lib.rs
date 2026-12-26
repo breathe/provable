@@ -1,5 +1,6 @@
 //! Readings of named resources (docs/design.md, Crates): each reads one, and changes none.
 //!
+//! - `admissions`: what the gates here answered of a commit, read from a state folder.
 //! - `audit`: what this machine can act as, against what a flake declares and what was used.
 //! - `costs`: where checks' time and resources go, read from recorded runs.
 //! - `earlier`: an earlier run of the same tree, read from a state folder's runs.
@@ -15,6 +16,7 @@
 //! - `sample`: reading a running or finished step, waiting on its events, and waking on silence.
 //! - `signal`: when runs signal failure and where their time goes, read from recorded runs.
 
+pub mod admissions;
 pub mod audit;
 pub mod costs;
 pub mod differed;

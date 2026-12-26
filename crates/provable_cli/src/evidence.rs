@@ -19,10 +19,11 @@
 
 use crate::channel;
 use crate::shared::{Place, Runs, Taken};
-use provable_judgement::{Admission, Pass};
-use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_judgement::{Admission, Pass, Requirement};
+use provable_observation::admissions;
+use provable_records::{DirectoryStore, Name};
 use provable_steps::short;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::PathBuf;
 
 pub struct Options {
@@ -243,44 +244,6 @@ pub fn gaps(chain: &Chain) -> Vec<String> {
     gaps
 }
 
-/// An admission, as it is read back.
-#[derive(Deserialize)]
-struct Admitted {
-    target: String,
-    commit: String,
-    admitted: bool,
-    requirements: Vec<Required>,
-    #[serde(default)]
-    require_confined: bool,
-    #[serde(default)]
-    channel_keys: Option<Vec<String>>,
-    #[serde(default)]
-    shared: Option<provable_judgement::SharedFrom>,
-}
-
-impl Schema for Admitted {
-    const SCHEMA: &'static str = Admission::SCHEMA;
-    const BEFORE: &'static [&'static str] = Admission::BEFORE;
-}
-
-#[derive(Deserialize)]
-struct Required {
-    kind: String,
-    system: String,
-    name: String,
-    met: bool,
-    #[serde(default)]
-    evidence: Option<String>,
-    #[serde(default)]
-    why: Option<String>,
-    #[serde(default)]
-    pass: Option<String>,
-    #[serde(default)]
-    signed_by: Option<String>,
-    #[serde(default)]
-    host: bool,
-}
-
 /// The chain behind `target` at a commit, from this machine's records and the repository's
 /// channel ref: the newest admission that admitted the commit, or with none the newest.
 pub fn gather(options: &Options) -> Result<Chain, String> {
@@ -291,12 +254,12 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
 /// As [`gather`], of the commit `commit` as an admission names it.
 pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     let store = DirectoryStore::new(&options.state);
-    let (name, admission) = admission(&store, options, &commit)?;
+    let (name, admission) = admission(options, &commit)?;
     let place = match (options.shared, &admission.shared) {
         (true, Some(shared)) => Some(place(shared)?),
         _ => None,
     };
-    let requirement = |mut required: Required| RequirementLink {
+    let requirement = |mut required: Requirement| RequirementLink {
         name: format!("{} {}/{}", required.kind, required.system, required.name),
         met: required.met,
         pass: required
@@ -325,7 +288,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     Ok(Chain {
         target: options.target.clone(),
         commit,
-        admission: name.to_string(),
+        admission: name,
         admitted: admission.admitted,
         admission_target: admission.target,
         admission_commit: admission.commit,
@@ -336,27 +299,23 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
 }
 
 /// The newest admission of `commit` that admitted it, else the newest.
-fn admission(store: &DirectoryStore, options: &Options, commit: &str) -> Result<(Name, Admitted), String> {
+fn admission(options: &Options, commit: &str) -> Result<(String, Admission), String> {
     let target = &options.target;
-    let prefix = Name::new(format!("admissions/{target}/{commit}")).map_err(|e| e.to_string())?;
-    let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
-    names.sort_by_key(Name::to_string);
     let again = format!(
         "run provable admit --only-judge {target} --rev {commit}, which judges from the passes there are and runs nothing"
     );
-    if names.is_empty() {
+    let all = admissions::read(&options.state, target, commit);
+    if all.is_empty() {
         return Err(format!(
             "no admission of {target} at {commit} is in {}; {again}",
             options.state.display()
         ));
     }
-    // Run ids sort as time does.
-    let mut read: Vec<(Name, Admitted)> = vec![];
+    let mut read: Vec<(String, Admission)> = vec![];
     let mut unread = vec![];
-    for name in names {
-        match provable_records::read::<Admitted>(store, &name) {
-            Ok(Some(admission)) => read.push((name, admission)),
-            Ok(None) => {}
+    for (name, admission) in all {
+        match admission {
+            Ok(admission) => read.push((name, admission)),
             Err(error) => unread.push(format!("{name}: {error}")),
         }
     }
@@ -397,7 +356,7 @@ fn place(shared: &provable_judgement::SharedFrom) -> Result<Place, String> {
 }
 
 /// The pass under `key` that a requirement rests on, as it is now.
-fn pass(store: &DirectoryStore, key: String, required: &Required, place: Option<&Place>) -> PassLink {
+fn pass(store: &DirectoryStore, key: String, required: &Requirement, place: Option<&Place>) -> PassLink {
     let name = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string());
     let read = |name: &Name| provable_records::read::<Pass>(store, name).map_err(|e| e.to_string());
     let (mut held, mut unread) = match name.as_ref().map_err(Clone::clone).and_then(read) {
