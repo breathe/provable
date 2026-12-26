@@ -1654,6 +1654,29 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     assert!(refused.contains("is not co-signed"), "{refused}");
     run_in(repo.path(), "git", &["update-ref", &channel_ref, &at]);
 
+    // One whose co-signature only names the pinned key is not co-signed, whoever signed its
+    // commit: no follower would take it, so the commit it names is published again, and the
+    // moves are not counted from what it says.
+    let mut forged = cosignature(repo.path(), &at).unwrap();
+    (forged.moves, forged.signature) = (u64::MAX, provable_trust::base64::base64(&[7; 3309]));
+    let shown = |file: &str| crate::refs::file_at(repo.path(), &at, file).unwrap();
+    let files: [(&str, &[u8]); 3] = [
+        ("channel.json", &shown("channel.json")),
+        ("flake.nix", &shown("flake.nix")),
+        ("channel.sig", &provable_records::encode(&forged).unwrap()),
+    ];
+    let tree = crate::refs::tree_of(repo.path(), "", &files).unwrap();
+    let signer = Some((crate::signing::Signer::Key(key.clone()), public.clone()));
+    let bad = crate::signing::commit_signed(repo.path(), &tree, "forged", &[&at], &signer).unwrap();
+    run_in(repo.path(), "git", &["update-ref", &channel_ref, &bad]);
+    let Some(Ok(Published::Moved { at: mended, .. })) = gated(&next, &[&public, &cosigner], Some("channel-pq")).channel
+    else {
+        panic!("a co-signature that does not verify was left on the channel")
+    };
+    let pinned = [public.clone(), cosigner.clone()];
+    let refused = crate::channel::not_signed(repo.path(), "main", &mended, &pinned).unwrap();
+    assert_eq!((refused, held(&mended).0.moves), (None, 5));
+
     // A co-signer whose key the target does not pin does not co-sign.
     let third = commits_more(repo.path(), "three");
     let unpinned = gated(&third, &[&public], Some("channel-pq"));

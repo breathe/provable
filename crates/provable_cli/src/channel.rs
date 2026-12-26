@@ -512,18 +512,20 @@ fn named_in(
         names: commit.to_owned(),
         at: at.to_owned(),
         signed: signer.is_some() && (cosigner.is_some() || pinned.cosign.is_empty()),
-        signed_by: signer.into_iter().chain(cosigner).collect(),
+        signed_by: signer.into_iter().chain(cosigner.map(|(key, _)| key)).collect(),
     })
 }
 
 /// Which of the co-signing keys among `pinned` made the co-signature the channel's commit
-/// `at` holds, over that commit's own record and flake; none when none did.
-fn cosigned_by(flake: &Path, target: &str, at: &str, pinned: &Pinned) -> Result<Option<String>, String> {
+/// `at` holds, over that commit's own record and flake, and how many moves it counts; none
+/// when none did.
+fn cosigned_by(flake: &Path, target: &str, at: &str, pinned: &Pinned) -> Result<Option<(String, u64)>, String> {
     let Some(held) = cosignature(flake, at) else {
         return Ok(None);
     };
     let (record, gives) = (file_at(flake, at, FILE)?, file_at(flake, at, "flake.nix")?);
-    pinned.cosigner(&held, &cosigned(target, held.moves, &record, &gives))
+    let by = pinned.cosigner(&held, &cosigned(target, held.moves, &record, &gives))?;
+    Ok(by.map(|key| (key, held.moves)))
 }
 
 /// Why the channel's commit `at` is not signed as `keys` pin it, or `None` when it is: by
@@ -753,6 +755,7 @@ pub fn publish(
     }
     let signing = signer_for(to, &reference)?;
     let cosigner = cosigner_for(to, &reference)?;
+    let pinned = Pinned::of(to.keys);
     // Another machine that gates may have moved the channel where it is published since
     // this checkout last looked: what the remote names is taken first.
     if let Some(remote) = remote {
@@ -766,7 +769,8 @@ pub fn publish(
             commit: &named.commit,
             before: is_after(flake, &named.commit, &channel.commit),
             same: named.admits_as(channel),
-            signed: signed_for(flake, at, to, &signing)? && cosigned_for(flake, at, to, cosigner.as_ref()),
+            signed: signed_for(flake, at, &pinned, &signing)?
+                && (cosigner.is_none() || cosigned_by(flake, &channel.target, at, &pinned)?.is_some()),
         }),
     };
     let may = match (judge_move(may, names), &before) {
@@ -791,7 +795,7 @@ pub fn publish(
         (Move::Stands | Move::NotAfter, None) => unreachable!("a channel that names nothing is moved"),
     };
     let at_before = before.as_ref().map(|(at, _)| at.as_str());
-    let tree = contents(flake, channel, at_before, cosigner.as_ref())?;
+    let tree = contents(flake, channel, at_before, cosigner.as_ref(), &pinned)?;
     // Before anything is signed: where the branch is now may already rule the move out.
     let landing = match to.onto {
         Some(land) => to_land(flake, land, &channel.commit)?.then_some(land),
@@ -824,19 +828,12 @@ pub fn publish(
 /// Whether the channel's commit `at` is signed by a key the target pins, whichever
 /// machine's: a target may pin the keys of several machines that gate, and what one of them
 /// published the others leave.
-fn signed_for(flake: &Path, at: &str, to: &Publication, signing: &Option<(Signer, String)>) -> Result<bool, String> {
-    let pinned = Pinned::of(to.keys);
+fn signed_for(flake: &Path, at: &str, pinned: &Pinned, signing: &Option<(Signer, String)>) -> Result<bool, String> {
     match signing {
         Some(_) if !pinned.commit.is_empty() => Ok(pinned.signer(flake, at)?.is_some()),
         Some((_, public)) => signed_by(flake, at, std::slice::from_ref(public)),
         None => Ok(true),
     }
-}
-
-/// Whether the channel's commit `at` is co-signed by a key the target pins, where it is to be
-/// co-signed at all.
-fn cosigned_for(flake: &Path, at: &str, to: &Publication, cosigner: Option<&Cosigner>) -> bool {
-    cosigner.is_none() || cosignature(flake, at).is_some_and(|held| Pinned::of(to.keys).cosign.contains(&held.key()))
 }
 
 /// The tree a move of the channel commits: its record, the flake that gives it, and the
@@ -846,21 +843,24 @@ fn contents(
     channel: &Channel,
     before: Option<&str>,
     cosigner: Option<&Cosigner>,
+    pinned: &Pinned,
 ) -> Result<String, String> {
     let record = channel.encode()?;
     let mut files = vec![(FILE, record.as_slice()), ("flake.nix", FLAKE.as_bytes())];
     let Some(cosigner) = cosigner else {
         return tree_of(flake, "", &files);
     };
-    // One more than the channel's last move said, or than its commits number when it was not
-    // co-signed before.
-    let moves = match before.map(|at| (at, cosignature(flake, at))) {
+    // One more than the channel's last move said, or than its commits number when that one was
+    // not co-signed: a count nobody vouches for is not counted from.
+    let moves = match before {
         None => 1,
-        Some((_, Some(held))) => held.moves + 1,
-        Some((at, None)) => {
-            let count = git(flake, &["rev-list", "--count", at])?.parse::<u64>();
-            count.map_err(|e| format!("git rev-list --count {at}: {e}"))? + 1
-        }
+        Some(at) => match cosigned_by(flake, &channel.target, at, pinned)? {
+            Some((_, moves)) => moves + 1,
+            None => {
+                let count = git(flake, &["rev-list", "--count", at])?.parse::<u64>();
+                count.map_err(|e| format!("git rev-list --count {at}: {e}"))? + 1
+            }
+        },
     };
     let signature = cosigner.sign(&cosigned(&channel.target, moves, &record, FLAKE.as_bytes()), moves)?;
     files.push(("channel.sig", &signature));
