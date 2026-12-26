@@ -13,6 +13,7 @@
 //!
 //! Nothing is run and nothing is measured anew: this reads and adds up.
 
+use provable_judgement::Recheck;
 use provable_records::files;
 use provable_steps::State;
 use provable_steps::output::Said;
@@ -37,7 +38,7 @@ pub struct Keys {
     pub all: Seen,
     /// Each check the records say something of, by name.
     pub checks: Vec<CheckKeys>,
-    /// The records of those runs that could not be read, and are in no count here.
+    /// The records that could not be read, and are in no count here.
     #[serde(skip_serializing_if = "Unread::is_none")]
     pub unread: Unread,
 }
@@ -140,15 +141,12 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
     }
     for key in files::within(&state.join("rechecks")) {
         for run in files::within(&key) {
-            let Some(record) = files::json::<serde_json::Value>(&run) else {
+            let Some(recheck) = unread.or_count(&run, files::read::<Recheck>(&run)).flatten() else {
                 continue;
             };
-            let Some(check) = record["check"].as_str() else {
-                continue;
-            };
-            let seen = checks.entry(check.to_owned()).or_default();
+            let seen = checks.entry(recheck.check).or_default();
             seen.again += 1;
-            seen.ended_otherwise += usize::from(record["agreed"] != true);
+            seen.ended_otherwise += usize::from(!recheck.agreed);
         }
     }
     let mut all = Seen::default();

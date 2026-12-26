@@ -75,6 +75,14 @@ pub fn records<T: DeserializeOwned + Schema>(folder: &Path) -> Vec<(String, T)> 
         .collect()
 }
 
+/// The newest record in `folder` that can be read, of records named by when they were made.
+pub fn newest<T: DeserializeOwned + Schema>(folder: &Path) -> Option<T> {
+    names(folder)
+        .into_iter()
+        .rev()
+        .find_map(|name| record(&folder.join(name)))
+}
+
 /// Every record in `folder`, or why one cannot be read: for records that forbid something,
 /// where passing one over would allow it. A folder that is not there holds none.
 pub fn every<T: DeserializeOwned + Schema>(folder: &Path) -> Result<Vec<T>, String> {

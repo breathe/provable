@@ -588,8 +588,7 @@ fn a_shell_whose_derivation_is_gone_says_what_let_it_go() {
     // A collection of provable's deleted it: the step says when, and which process.
     crate::roots::note(
         &cache.path().join("collections/collected.jsonl"),
-        &serde_json::json!({ "at": "2026-12-20T08:23:54.467Z", "path": drv.display().to_string(), "pid": 17499 })
-            .to_string(),
+        &serde_json::json!({ "at": "2026-12-20T08:23:54.467Z", "path": drv.display().to_string(), "pid": 17499 }),
         1 << 20,
     )
     .unwrap();

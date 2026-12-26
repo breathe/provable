@@ -133,10 +133,7 @@ fn gone(cache: &Path, path: &Path) -> Option<(String, serde_json::Value)> {
     let mut said = match releases.last() {
         Some(release) => format!(
             "; the store no longer has {path}, which process {} ({}) released at {} ({})",
-            release["pid"],
-            release["command"].as_str().unwrap_or("?"),
-            release["at"].as_str().unwrap_or("?"),
-            release["why"].as_str().unwrap_or("?"),
+            release.pid, release.command, release.at, release.why,
         ),
         None if collections.is_empty() => format!(
             "; the store no longer has {path}, and no root of provable's on this machine released it, so something else deleted it"
@@ -147,8 +144,7 @@ fn gone(cache: &Path, path: &Path) -> Option<(String, serde_json::Value)> {
     if let Some(collected) = collections.last() {
         said.push_str(&format!(
             ", and provable's garbage collection at {} (process {}) deleted it",
-            collected["at"].as_str().unwrap_or("?"),
-            collected["pid"],
+            collected.at, collected.pid,
         ));
     }
     Some((

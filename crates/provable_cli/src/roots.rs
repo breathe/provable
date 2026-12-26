@@ -13,7 +13,7 @@
 use crate::nix::{Nix, ShellRef};
 use provable_records::digest;
 use provable_steps::held::{Held, since_left};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -166,6 +166,38 @@ pub struct Released {
     pub error: Option<String>,
 }
 
+/// A line of [`RELEASED`]: a store path let go (`path`), or a root folder (`root`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub at: String,
+    /// The process that let it go, and its command.
+    pub pid: u32,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    pub why: String,
+    /// For a path: whether the store deleted it, and why not when that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Release {
+    /// One made now, by this process.
+    fn now(why: &str) -> Release {
+        Release {
+            at: provable_steps::timestamp(SystemTime::now()),
+            pid: std::process::id(),
+            command: std::env::args().collect::<Vec<_>>().join(" "),
+            why: why.to_owned(),
+            ..Release::default()
+        }
+    }
+}
+
 /// The file, in the roots folder, of every release: what a store path that vanished was
 /// let go by, and when.
 const RELEASED: &str = "released.jsonl";
@@ -181,23 +213,20 @@ pub(crate) fn release(nix: &dyn Nix, roots: &Path, path: &Path, why: &str) -> Re
         Ok(deleted) => (deleted, None),
         Err(error) => (false, Some(error)),
     };
-    let line = serde_json::json!({
-        "at": provable_steps::timestamp(SystemTime::now()),
-        "pid": std::process::id(),
-        "command": std::env::args().collect::<Vec<_>>().join(" "),
-        "path": path,
-        "why": why,
-        "deleted": deleted,
-        "error": error,
-    });
+    let line = Release {
+        path: Some(path.clone()),
+        deleted: Some(deleted),
+        error: error.clone(),
+        ..Release::now(why)
+    };
     // What is said of a release is evidence, never a reason the release fails.
-    let _ = note(&roots.join(RELEASED), &line.to_string(), RELEASED_LIMIT);
+    let _ = note(&roots.join(RELEASED), &line, RELEASED_LIMIT);
     Released { path, deleted, error }
 }
 
 /// Add `line` to `file` under its lock, first cutting its older half when it is over
 /// `limit` bytes: the release log ([`RELEASED_LIMIT`]), and the collections' log.
-pub(crate) fn note(file: &Path, line: &str, limit: u64) -> io::Result<()> {
+pub(crate) fn note(file: &Path, line: &impl Serialize, limit: u64) -> io::Result<()> {
     use std::io::{Seek, Write};
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
@@ -212,25 +241,28 @@ pub(crate) fn note(file: &Path, line: &str, limit: u64) -> io::Result<()> {
         notes.rewind()?;
         notes.write_all(kept.as_bytes())?;
     }
-    writeln!(notes, "{line}")
+    writeln!(notes, "{}", serde_json::to_string(line)?)
 }
 
-/// Every release the roots folder under `cache` recorded, oldest first, as it was written:
-/// a store path's (`path`), or a root folder's (`root`).
-pub fn releases(cache: &Path) -> Vec<serde_json::Value> {
-    fs::read_to_string(cache.join(ROOTS).join(RELEASED))
+/// The lines of `file`, a log that [`note`] writes, oldest first.
+pub(crate) fn noted<T: serde::de::DeserializeOwned>(file: &Path) -> Vec<T> {
+    fs::read_to_string(file)
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
 
-/// What the roots folder under `cache` says let go of `path`: each release of it, oldest
-/// first, as it was written.
-pub fn releases_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
+/// Every release the roots folder under `cache` recorded, oldest first.
+pub fn releases(cache: &Path) -> Vec<Release> {
+    noted(&cache.join(ROOTS).join(RELEASED))
+}
+
+/// What the roots folder under `cache` says let go of `path`: each release of it, oldest first.
+pub fn releases_of(cache: &Path, path: &str) -> Vec<Release> {
     releases(cache)
         .into_iter()
-        .filter(|release| release["path"] == path)
+        .filter(|release| release.path.as_deref() == Some(path))
         .collect()
 }
 
@@ -281,14 +313,11 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
             }
             // The folder's release, said as a path's is: what it held is the store's to
             // collect now, so a collection is due.
-            let line = serde_json::json!({
-                "at": provable_steps::timestamp(SystemTime::now()),
-                "pid": std::process::id(),
-                "command": std::env::args().collect::<Vec<_>>().join(" "),
-                "root": root.display().to_string(),
-                "why": "expired",
-            });
-            let _ = note(&dir.join(RELEASED), &line.to_string(), RELEASED_LIMIT);
+            let line = Release {
+                root: Some(root.display().to_string()),
+                ..Release::now("expired")
+            };
+            let _ = note(&dir.join(RELEASED), &line, RELEASED_LIMIT);
             expired.push(Expired {
                 root: root.display().to_string(),
                 last_used,

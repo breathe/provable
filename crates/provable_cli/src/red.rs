@@ -82,8 +82,7 @@ pub struct RedOptions {
 
 /// The newest red record of `commit` in `state`.
 pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
-    let files = files::within(&state.join("red").join(commit));
-    files.iter().rev().find_map(|file| files::record(file))
+    files::newest(&state.join("red").join(commit))
 }
 
 /// Run red for `commit`, an admitted commit that claims a fix whose named tests the

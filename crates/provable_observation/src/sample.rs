@@ -11,6 +11,7 @@
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_steps::millis;
 use provable_steps::runs::{self, Began, Going, OfAttempt, Run, RunRecord, Standing};
+use provable_steps::{State, StepRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -112,7 +113,7 @@ struct SampleRecord {
     pub returned: Vec<usize>,
     /// The step's state from its record, or none while no record of its end exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_state: Option<String>,
+    pub step_state: Option<State>,
     /// Why the sample returned: `now` (no wait), `reused` (the step said nothing runs in this
     /// run), `event`, `end`, `gone` (the run's process ended and the step never did),
     /// `silence` (it is past what its recorded runs make normal: see `wake`), or `time`.
@@ -185,22 +186,22 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
         let Ok(located) = locate(state, check, Some(&run.id)) else {
             continue;
         };
-        let Some(record) = located.step.as_deref().and_then(files::json::<Value>) else {
+        let Some(record) = located.step.as_ref().and_then(|step| step.read().ok()) else {
             continue;
         };
         // Only a run whose command ran and passed says what is normal: a reused step ran
         // nothing, and a failed one may be the hang a wait is there to notice.
-        let process = &record["processes"][0];
-        let took = match (
-            process["started"].as_str().and_then(millis),
-            process["ended"].as_str().and_then(millis),
-        ) {
-            (Some(started), Some(ended)) if record["state"] == "Succeeded" => (ended - started) as f64 / 1000.0,
+        let took = record.processes.first().and_then(|process| {
+            let ended = millis(process.ended.as_deref()?)?;
+            Some((ended - millis(&process.started)?) as f64 / 1000.0)
+        });
+        let took = match took {
+            Some(took) if record.state == State::Succeeded => took,
             _ => continue,
         };
         found.runs += 1;
         found.longest_seconds = longer(found.longest_seconds, took);
-        if let Some(quiet) = record["output"]["quiet_seconds"].as_f64() {
+        if let Some(quiet) = record.observed("quiet_seconds").as_f64() {
             found.longest_quiet_seconds = longer(found.longest_quiet_seconds, quiet);
         }
         // The times of what the step and its command said, in order: the longest stretch
@@ -460,7 +461,7 @@ struct Located {
     pub log: PathBuf,
     /// Where its events are recorded.
     pub events: PathBuf,
-    pub step: Option<PathBuf>,
+    pub step: Option<runs::Step>,
 }
 
 /// The step of `check` in `run`, or in the newest run that recorded anything of it.
@@ -520,7 +521,7 @@ fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, Strin
         log: run.log(check),
         events: run.events(check),
         run: run.id,
-        step: step.map(|step| step.path),
+        step,
     })
 }
 
@@ -591,25 +592,36 @@ fn nothing_yet(state: &Path, check: &str) -> String {
     )
 }
 
-/// The state a step record ended in.
-fn step_state(step: &Path) -> Option<String> {
-    let record: Value = files::json(step)?;
-    record.get("state")?.as_str().map(str::to_owned)
-}
-
 /// What one read of a step found.
 struct Read {
     log: String,
     events: Vec<Event>,
     /// What its command said of its tests, when it said anything of any.
     tests: Option<crate::events::Tests>,
-    step_state: Option<String>,
+    /// The step's record, once it has ended.
+    step: Option<StepRecord>,
+}
+
+impl Read {
+    fn state(&self) -> Option<State> {
+        self.step.as_ref().map(|step| step.state)
+    }
+
+    fn ended(&self) -> Option<&str> {
+        self.step.as_ref()?.ended.as_deref()
+    }
 }
 
 fn read(located: &Located) -> Result<Read, String> {
     // The record first: a step whose record exists has said its end, so a read that sees
     // the record never sees fewer events than the step's.
-    let step_state = located.step.as_deref().and_then(step_state);
+    let step = match &located.step {
+        Some(step) => Some(
+            step.read()
+                .map_err(|error| format!("{}: {error}", step.path.display()))?,
+        ),
+        None => None,
+    };
     // A run that means to run the check may not have reached it, and a step whose command
     // never ran has no log: neither is there to read.
     let bytes = match fs::read(&located.log) {
@@ -624,7 +636,7 @@ fn read(located: &Located) -> Result<Read, String> {
         log,
         tests: crate::events::tests(&entries),
         events: told(entries),
-        step_state,
+        step,
     })
 }
 
@@ -665,13 +677,11 @@ fn reused(events: &[Event]) -> Option<Reused> {
 /// What a reader is told of a reused step: that nothing ran, where its evidence is, when that
 /// run's step ended, and that run's events, each said to be of that run and not this one.
 fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
-    let there = locate(state, check, Some(&stands.run)).ok();
-    let ended = there
-        .as_ref()
-        .and_then(|there| there.step.as_deref())
-        .and_then(files::json::<Value>)
-        .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
-    let events = there.as_ref().and_then(|there| read(there).ok()).map(|read| {
+    let there = locate(state, check, Some(&stands.run))
+        .and_then(|there| read(&there))
+        .ok();
+    let ended = there.as_ref().and_then(Read::ended);
+    let events = there.as_ref().map(|read| {
         read.events
             .iter()
             .map(|event| match &event.value {
@@ -687,7 +697,7 @@ fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
         "said": format!(
             "nothing ran in this run and nothing will: its evidence is the pass made in run {}{}",
             stands.run,
-            match &ended {
+            match ended {
                 Some(ended) => format!(", which ended {ended}"),
                 None => String::new(),
             }
@@ -701,9 +711,9 @@ fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
 /// (its record is written), `running` (it has an event, as each has from when it began, or
 /// a log), or `not started`.
 fn step_word(found: &Read, stands: Option<&Reused>) -> &'static str {
-    match (stands, &found.step_state) {
+    match (stands, found.state()) {
         (Some(_), _) => "reused",
-        (None, Some(state)) if state == "Reused" => "reused",
+        (None, Some(State::Reused)) => "reused",
         (None, Some(_)) => "ended",
         (None, None) if found.log.is_empty() && found.events.is_empty() => "not started",
         (None, None) => "running",
@@ -715,7 +725,7 @@ fn step_word(found: &Read, stands: Option<&Reused>) -> &'static str {
 /// from the file's time, against what its recorded runs make normal. A step whose command
 /// has not started, or that has ended, has no silence to judge.
 fn silence(located: &Located, found: &Read, read_at: &str, normal: &History, earlier: u32) -> Option<Wake> {
-    if found.step_state.is_some() {
+    if found.step.is_some() {
         return None;
     }
     let started = found.events.iter().find_map(|event| {
@@ -868,10 +878,9 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         Some(_) => history(&asked.state, &asked.check, &first.run),
         None => History::default(),
     };
-    let earlier = files::within(&asked.state.join("samples").join(&first.run).join(&asked.check))
+    let earlier = files::records::<SampleRecord>(&asked.state.join("samples").join(&first.run).join(&asked.check))
         .iter()
-        .filter_map(|sample| files::json::<Value>(sample))
-        .filter(|sample| sample["woke"] == "silence")
+        .filter(|(_, sample)| sample.woke == "silence")
         .count() as u32;
     let (located, found, woke, wake) = loop {
         let read_at = provable_steps::timestamp(SystemTime::now());
@@ -900,7 +909,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             .iter()
             .map(|event| event.index)
             .collect(),
-        step_state: found.step_state.clone(),
+        step_state: found.state(),
         woke: woke.to_owned(),
         waited_ms: started.elapsed().as_millis() as u64,
         run_awaited_ms: deadline.map(|_| run_awaited_ms),
@@ -969,7 +978,7 @@ fn looked(
         // word that nothing runs here, and is not left to the step's record.
         Some(_) if reused(&found.events).is_some() => Some("reused"),
         Some(_) if !selected(&found.events, &asked.selector).is_empty() => Some("event"),
-        Some(_) if found.step_state.is_some() => Some("end"),
+        Some(_) if found.step.is_some() => Some("end"),
         // The run's process is gone and the step never ended: it will not end now. A slow
         // step and a dead one are told apart here, not at the timeout.
         Some(_) if gone => Some("gone"),
@@ -984,18 +993,10 @@ fn looked(
 fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord, name: &Name) -> Value {
     let run = Run::of(&asked.state, &located.run);
     let stands = reused(&found.events);
-    // When the step ended, from its record: a step that ended long before the read is an
-    // earlier run's, which a reader waiting for a run of its own must not take for it.
-    let step: Option<Value> = located.step.as_deref().and_then(files::json);
-    let ended_at = step
-        .as_ref()
-        .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
     // What its processes used of the machine: all of it once the step is over, from its
     // record, and so far while its command runs.
-    let usage = match &found.step_state {
-        Some(_) => step
-            .map(|mut record| record["output"]["usage"].take())
-            .filter(|usage| !usage.is_null()),
+    let usage = match &found.step {
+        Some(step) => step.output.get("usage").cloned(),
         None => provable_steps::output::newest(&run.folder, &asked.check)
             .and_then(|reading| serde_json::to_value(reading).ok()),
     };
@@ -1008,8 +1009,8 @@ fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord
         "tests": tests_told(found, &record.at),
         "step": step_word(found, stands.as_ref()),
         "reused": stands.as_ref().map(|stands| evidence(&asked.state, &asked.check, stands)),
-        "running": found.step_state.is_none() && stands.is_none(),
-        "state": found.step_state,
+        "running": found.step.is_none() && stands.is_none(),
+        "state": found.state(),
         "woke": record.woke,
         "wake": record.wake,
         "policy": record.policy,
@@ -1022,7 +1023,9 @@ fn printed(asked: &Asked, located: &Located, found: &Read, record: &SampleRecord
             Ok(Some(Standing::Stopped(why))) => Some(why),
             _ => None,
         },
-        "ended_at": ended_at,
+        // When the step ended: one that ended long before the read is an earlier run's, which
+        // a reader waiting for a run of its own must not take for it.
+        "ended_at": found.ended(),
         // What the run printed, when it was old and went.
         "removed": run.removed().ok().flatten().as_ref().map(provable_steps::runs::Removed::said),
         "usage": usage,
@@ -1042,7 +1045,7 @@ fn tests_told(found: &Read, at: &str) -> Option<Value> {
     let tests = found.tests.as_ref()?;
     let in_flight = running(found, millis(at).unwrap_or(0));
     let mut said = json!({ "ended": tests.ended, "failed": tests.failed, "unread": tests.unread });
-    match found.step_state {
+    match found.step {
         None => {
             said["running"] = in_flight
                 .iter()
@@ -1076,6 +1079,24 @@ fn fixture(state: &Path, run: &str, check: &str, text: &str) {
         true => drop(fs::remove_file(&log)),
         false => fs::write(&log, &output).unwrap(),
     }
+}
+
+/// The record of the end of a test's step in the run at `folder`, with what `given` says of
+/// it, written whole as a step writes it: a reader may be looking.
+#[cfg(test)]
+fn fixture_step(folder: &Path, position: &str, check: &str, given: Value) {
+    let mut record = json!({
+        "schema": StepRecord::SCHEMA, "run": "r", "position": 1, "step": check, "attempt": 1,
+        "kind": "computation", "acts_as": "nobody", "state": "Succeeded",
+    });
+    for (name, value) in given.as_object().unwrap() {
+        record[name] = value.clone();
+    }
+    let steps = folder.join("steps");
+    fs::create_dir_all(&steps).unwrap();
+    let beside = folder.join("step.tmp");
+    fs::write(&beside, record.to_string()).unwrap();
+    fs::rename(&beside, steps.join(format!("{position}_{check}.json"))).unwrap();
 }
 
 /// One more event of a test's step, recorded now at the place its log has reached.
@@ -1119,12 +1140,7 @@ mod tests {
         let dir = state.join("runs").join(run);
         fixture(state, run, check, log);
         if let Some(state_name) = ended {
-            fs::create_dir_all(dir.join("steps")).unwrap();
-            fs::write(
-                dir.join("steps").join(format!("01_{check}.json")),
-                json!({ "schema": "provable.step.v1", "state": state_name }).to_string(),
-            )
-            .unwrap();
+            fixture_step(&dir, "01", check, json!({ "state": state_name }));
         }
     }
 
@@ -1224,7 +1240,7 @@ mod tests {
         assert_eq!(record.log_events, 4);
         assert_eq!(record.log_bytes, "done\n".len() as u64);
         assert_eq!(record.selector, chosen);
-        assert_eq!(record.step_state.as_deref(), Some("Succeeded"));
+        assert_eq!(record.step_state, Some(State::Succeeded));
 
         // Each sample is its own record; a second does not overwrite the first.
         let again = sample(&asked(state.path(), "image", selector())).unwrap();
@@ -1281,7 +1297,7 @@ mod tests {
     fn a_wait_returns_when_the_step_ends_or_the_time_is_up() {
         let run = "20261206T010000000Z-1";
         let state = state_with(run, "quiet", "nothing to say\n", None);
-        let steps = state.path().join("runs").join(run).join("steps");
+        let folder = state.path().join("runs").join(run);
         let mut chosen = selector();
         chosen.wait = Some(1);
         let found = sample(&asked(state.path(), "quiet", chosen.clone())).unwrap();
@@ -1290,8 +1306,7 @@ mod tests {
 
         let ender = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
-            fs::create_dir_all(&steps).unwrap();
-            fs::write(steps.join("03_quiet.json"), json!({ "state": "Succeeded" }).to_string()).unwrap();
+            fixture_step(&folder, "03", "quiet", json!({}));
         });
         chosen.wait = Some(30);
         let found = sample(&asked(state.path(), "quiet", chosen)).unwrap();
@@ -1720,7 +1735,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     // A step where nothing ran is not scored: zeros would read as a step watched poorly,
     // and there was nothing to watch. It says where the evidence is instead.
     let stands = reused(&found.events);
-    if stands.is_some() || found.step_state.as_deref() == Some("Reused") {
+    if stands.is_some() || found.state() == Some(State::Reused) {
         let reused = stands.as_ref().map(|stands| evidence(state, check, stands));
         let why = match &reused {
             Some(reused) => format!(
@@ -1737,23 +1752,25 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             "run": located.run,
             "check": check,
             "step": "reused",
-            "state": found.step_state,
+            "state": found.state(),
             "scored": false,
             "why": why,
             "reused": reused,
             "samples": files::names(&folder).len(),
         }));
     }
-    let mut samples: Vec<(String, Value)> = files::names(&folder)
-        .into_iter()
-        .filter_map(|name| Some((name.clone(), files::json(&folder.join(name))?)))
-        .collect();
-    samples.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
+    let mut samples: Vec<(String, SampleRecord)> = vec![];
+    for name in files::names(&folder) {
+        let file = folder.join(&name);
+        let read = files::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        samples.extend(read.map(|sample| (name, sample)));
+    }
+    samples.sort_by(|a, b| a.1.at.cmp(&b.1.at));
     let (seen, missed) = seen(&found.events, &samples);
-    let wakes = wakes(&located, &found, &samples);
-    let useful = |(name, sample): &(String, Value)| {
-        sample["returned"].as_array().is_some_and(|r| !r.is_empty())
-            || matches!(sample["woke"].as_str(), Some("end") | Some("gone"))
+    let wakes = wakes(&found, &samples);
+    let useful = |(name, sample): &(String, SampleRecord)| {
+        !sample.returned.is_empty()
+            || matches!(sample.woke.as_str(), "end" | "gone")
             || wakes
                 .iter()
                 .any(|wake| wake["sample"] == name.as_str() && wake["found"] == true)
@@ -1767,7 +1784,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
         "run": located.run,
         "check": check,
         "step": step_word(&found, None),
-        "state": found.step_state,
+        "state": found.state(),
         "scored": true,
         "samples": samples.len(),
         "events": found.events.len(),
@@ -1781,33 +1798,32 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
 
 /// Of the `events` any reader asked for (those of the kinds its selector names, or all):
 /// each that a sample returned, with how long it waited to be seen, and each that none did.
-fn seen(events: &[Event], samples: &[(String, Value)]) -> (Vec<Value>, Vec<Value>) {
+fn seen(events: &[Event], samples: &[(String, SampleRecord)]) -> (Vec<Value>, Vec<Value>) {
     let wanted = |event: &&Event| {
         samples.iter().any(|(_, sample)| {
-            let kind = sample["selector"]["kind"].as_str();
+            let kind = sample.selector.kind.as_deref();
             kind.is_none() || kind == event.kind()
         })
     };
-    let returned = |sample: &Value, event: &Event| {
-        let returned = sample["returned"].as_array();
-        returned.is_some_and(|all| all.iter().any(|index| index.as_u64() == Some(event.index as u64)))
-    };
     let (mut seen, mut missed) = (vec![], vec![]);
     for event in events.iter().filter(wanted) {
-        let Some((name, sample)) = samples.iter().find(|(_, sample)| returned(sample, event)) else {
+        let Some((name, sample)) = samples
+            .iter()
+            .find(|(_, sample)| sample.returned.contains(&event.index))
+        else {
             missed.push(json!({ "index": event.index, "kind": event.kind() }));
             continue;
         };
         // An event says when it happened and a sample when it read: how long the event
         // waited to be seen is the one from the other, with nothing to bound or guess.
         let happened = millis(&event.at);
-        let read = sample["at"].as_str().and_then(millis);
+        let read = millis(&sample.at);
         seen.push(json!({
             "index": event.index,
             "kind": event.kind(),
             "at": event.at,
             "seen_by": name,
-            "seen_at": sample["at"],
+            "seen_at": sample.at,
             "staleness_ms": happened.zip(read).map(|(happened, read)| (read - happened).max(0)),
         }));
     }
@@ -1817,30 +1833,30 @@ fn seen(events: &[Event], samples: &[(String, Value)]) -> (Vec<Value>, Vec<Value
 /// Each wake on silence, judged by what became of the step: one whose step then passed woke
 /// its reader for a step that was only slow, and its threshold was early; one whose step
 /// ended any other way, or has not ended, found what it was there to find.
-fn wakes(located: &Located, found: &Read, samples: &[(String, Value)]) -> Vec<Value> {
-    let step: Option<Value> = located.step.as_deref().and_then(files::json);
-    let ended = step.and_then(|record| record["ended"].as_str().and_then(millis));
-    let woken = samples.iter().filter(|(_, sample)| sample["woke"] == "silence");
-    woken
-        .map(|(name, sample)| {
-            let later = match (ended, sample["at"].as_str().and_then(millis)) {
+fn wakes(found: &Read, samples: &[(String, SampleRecord)]) -> Vec<Value> {
+    let ended = found.ended().and_then(millis);
+    samples
+        .iter()
+        .filter_map(|(name, sample)| Some((name, sample, sample.wake.as_ref()?)))
+        .map(|(name, sample, wake)| {
+            let later = match (ended, millis(&sample.at)) {
                 (Some(ended), Some(at)) => format!(" {:.1} s later", (ended - at).max(0) as f64 / 1000.0),
                 _ => String::new(),
             };
-            let (found, then) = match found.step_state.as_deref() {
+            let (found, then) = match found.state() {
                 None => (true, "the step has not ended: still silent, or stuck".to_owned()),
-                Some("Succeeded") => (
+                Some(State::Succeeded) => (
                     false,
                     format!("the step passed{later}: it was slow, not stuck, and the threshold was early"),
                 ),
-                Some(state) => (true, format!("the step ended {state}{later}")),
+                Some(state) => (true, format!("the step ended {state:?}{later}")),
             };
             json!({
                 "sample": name,
-                "reason": sample["wake"]["reason"],
-                "observed_ms": sample["wake"]["observed_ms"],
-                "threshold_ms": sample["wake"]["threshold_ms"],
-                "from": sample["wake"]["from"],
+                "reason": wake.reason,
+                "observed_ms": wake.observed_ms,
+                "threshold_ms": wake.threshold_ms,
+                "from": wake.from,
                 "found": found,
                 "then": then,
             })

@@ -77,8 +77,8 @@ pub enum Due {
 /// When each release under `cache` was made, oldest first.
 fn released_at(cache: &Path) -> Vec<String> {
     crate::roots::releases(cache)
-        .iter()
-        .filter_map(|release| release["at"].as_str().map(str::to_owned))
+        .into_iter()
+        .map(|release| release.at)
         .collect()
 }
 
@@ -232,8 +232,12 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
     };
     // The paths first, so a record never names a collection whose paths are not said.
     for path in &garbage.deleted {
-        let line = serde_json::json!({ "at": started, "pid": collection.pid, "path": path });
-        crate::roots::note(&folder(cache).join(COLLECTED), &line.to_string(), COLLECTED_LIMIT).map_err(io)?;
+        let line = Collected {
+            at: started.clone(),
+            pid: collection.pid,
+            path: path.clone(),
+        };
+        crate::roots::note(&folder(cache).join(COLLECTED), &line, COLLECTED_LIMIT).map_err(io)?;
     }
     files::add_json(&folder(cache), &started, &collection)?;
     Ok(Looked::Collected(Box::new(collection)))
@@ -307,14 +311,20 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
     Ok(looked)
 }
 
-/// Each collection under `cache` that deleted `path`, oldest first: when it began and
-/// which process ran it.
-pub fn collections_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
-    fs::read_to_string(folder(cache).join(COLLECTED))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|collected| collected["path"] == path)
+/// A line of [`COLLECTED`]: a store path a collection deleted, when that collection began
+/// and which process ran it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collected {
+    pub at: String,
+    pub pid: u32,
+    pub path: String,
+}
+
+/// Each collection under `cache` that deleted `path`, oldest first.
+pub fn collections_of(cache: &Path, path: &str) -> Vec<Collected> {
+    crate::roots::noted::<Collected>(&folder(cache).join(COLLECTED))
+        .into_iter()
+        .filter(|collected| collected.path == path)
         .collect()
 }
 

@@ -1194,9 +1194,9 @@ fn observe_reuse(record: &mut StepRecord, reuse: &Reuse) {
 /// is not here (a pass another machine shared).
 fn took(store: &dyn Store, step_record: &str) -> Option<f64> {
     let bytes = store.read(&Name::new(step_record).ok()?).ok()??;
-    let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let phases = record["output"]["phases"].as_array()?;
-    Some(phases.iter().filter_map(|phase| phase["seconds"].as_f64()).sum())
+    let record: StepRecord = provable_records::decode(&bytes).ok()?;
+    let phases = record.phases().ok()?;
+    phases.iter().map(|phase| phase.seconds).reduce(|a, b| a + b)
 }
 
 /// The file in a step's scratch folder that its `summary` variable names.

@@ -185,12 +185,9 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
     measured
 }
 
-/// The newest judgement recorded here of `commit`'s claims, of any schema version.
+/// The newest judgement recorded here of `commit`'s claims.
 pub fn newest(state: &Path, commit: &str) -> Option<Judgement> {
-    files::within(&state.join("claims").join(commit))
-        .iter()
-        .rev()
-        .find_map(|file| files::json(file))
+    files::newest(&state.join("claims").join(commit))
 }
 
 /// Write `judgement` beside the commit's others (`claims/<commit>/<run>.json`).

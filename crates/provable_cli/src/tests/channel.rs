@@ -144,7 +144,8 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     // A later commit with other outputs: the channel moves, and holds the ones before too.
     // The check's own root let v1 go, but the channel holds it, so it is not deleted.
     *nix.specs.borrow_mut() = vec![spec("plain", &plain, &src), release("v2")];
-    assert!(check(&nix, &checked).unwrap().all_passed());
+    let again = check(&nix, &checked).unwrap();
+    assert!(again.all_passed(), "{:#?}", again.outcomes);
     assert!(matches!(
         gated(&ids[1]).channel,
         Some(Ok(Published::Moved { before: Some(_), .. }))

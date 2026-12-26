@@ -146,7 +146,7 @@ impl HoldsSaid {
 
 /// The newest record of saying what the channel of `target` holds for `commit`.
 pub fn newest(state: &Path, target: &str, commit: &str) -> Option<HoldsSaid> {
-    files::record(files::within(&state.join("holds").join(target).join(commit)).last()?)
+    files::newest(&state.join("holds").join(target).join(commit))
 }
 
 /// What a collection knows of one record (`<hash>.narinfo`).
