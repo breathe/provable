@@ -79,7 +79,7 @@ A field that is not known is left out or null, as its type says. A name that end
 | `provable.status` | `provable status --json` | `Status` in [status.rs](../crates/provable_cli/src/status.rs) |
 | `provable.change` | `provable show change --json`, and a list of them by `show board --json` | `Change` in [change.rs](../crates/provable_cli/src/change.rs) |
 | `provable.converge` | `provable converge --json` | `Converged` in [converge.rs](../crates/provable_cli/src/converge.rs) |
-| `provable.taken` | `provable show taken --json` | `taken_json` in [take.rs](../crates/provable_cli/src/take.rs) |
+| `provable.taken` | `provable show taken --json` | `taken_json` in [stands.rs](../crates/provable_cli/src/stands.rs) |
 | `provable.costs` | `provable show costs --json` | `Costs` in [costs.rs](../crates/provable_observation/src/costs.rs) |
 | `provable.check_costs` | `provable show costs CHECK --json` | `CheckCosts` in [costs.rs](../crates/provable_observation/src/costs.rs) |
 | `provable.keys` | `provable show keys --json` | `Keys` in [keys.rs](../crates/provable_observation/src/keys.rs) |
@@ -325,9 +325,9 @@ is in [design.md](design.md), Resources and cleanup.
 | `shared/passes/<key>.json` | Another machine's pass that a gate here took, as that machine signed it | `provable.shared_pass` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `shared/rechecks/<key>/<run>.json` | That a recheck was shared, and where | `provable.shared_mark` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `landed/` | What `admit --due` found at each branch (`<branch>.json`, replaced; a `/` in the name is `%2F`), its lock, and its checkout while it looks | | [landed.rs](../crates/provable_cli/src/landed.rs) |
-| `attempts/take/<input>/<time>-<pid>.began.json`, `….ended.json` | One take of an input: what it brings and the commit it made, and how it ended | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs), [take.rs](../crates/provable_cli/src/take.rs) |
+| `attempts/take/<input>/<time>-<pid>.began.json`, `….ended.json` | One take of an input: what it brings and the commit it made, and how it ended | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs), [take.rs](../crates/provable_steps/src/take.rs) |
 | `take/<input>.git`, `.checkout`, `.lock` | The input's channel as it was read, the checkout a take is made in, and the lock that keeps takes to one at a time | | [take.rs](../crates/provable_cli/src/take.rs) |
-| `taken_by/<target>/<commit>/<at>-<consumer>.json` | How another repository's take of this one's commit ended | `provable.taken_by` | [take.rs](../crates/provable_cli/src/take.rs) |
+| `taken_by/<target>/<commit>/<at>-<consumer>.json` | How another repository's take of this one's commit ended | `provable.taken_by` | [told.rs](../crates/provable_cli/src/told.rs) |
 | `takers/<digest>.json` | The key first seen to sign another repository's word of its takes. Remove it to trust the key it signs with now | `provable.taker` | [change.rs](../crates/provable_cli/src/change.rs) |
 | `recheck.log` | What the newest recheck behind a run said; replaced | | [recheck.rs](../crates/provable_cli/src/recheck.rs) |
 | `.gitignore` | `*`, so the folder is never source | | |

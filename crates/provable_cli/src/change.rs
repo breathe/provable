@@ -14,9 +14,11 @@
 
 use crate::brought::{Brought, Fetched};
 use crate::detached::escaped;
-use crate::git::{git, is_after, short};
-use crate::take::{Differed, differed_said};
+use crate::git::{git, is_after};
+use provable_judgement::differed_said;
 use provable_records::{DirectoryStore, Name, files};
+use provable_steps::short;
+use provable_steps::take::Differed;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -302,7 +304,7 @@ fn deployed(order: &[&str], commit: &str, theirs: &str, wants: &Wants) -> Option
 /// A take's standing with a commit beside the change's, by the name of how it `ended`.
 fn standing(order: &[&str], commit: &str, theirs: &str, ended: &str, said: &str) -> Option<(State, String)> {
     let beside = beside(order, commit, theirs);
-    if matches!(beside, Beside::Same | Beside::After) && crate::take::tried_again(ended) {
+    if matches!(beside, Beside::Same | Beside::After) && provable_steps::take::tried_again(ended) {
         return Some((State::Waiting, format!("it came to nothing and is tried again: {said}")));
     }
     match (beside, ended == "admitted") {
@@ -620,7 +622,7 @@ impl<'a> Look<'a> {
         let mut taken = vec![];
         for folder in self.others() {
             let state = folder.join(".provable");
-            for input in crate::take::inputs(&state) {
+            for input in provable_steps::take::inputs(&state) {
                 taken.extend(self.take_of(&folder, &state, &input));
             }
         }
@@ -630,19 +632,19 @@ impl<'a> Look<'a> {
     /// The take of `input` by the repository in `folder` that says most of this commit: the
     /// newest of this one, else of another the channel named.
     fn take_of(&self, folder: &Path, state: &Path, input: &str) -> Option<Part> {
-        let records = crate::take::takes(state, input);
+        let records = provable_steps::take::takes(state, input);
         let newest = |of: &dyn Fn(&str) -> bool| records.iter().rev().find(|record| of(&record.began.work.commit));
         let record = newest(&|taken| taken == self.commit).or_else(|| newest(&|taken| self.ours(taken)))?;
         let (taken, ended) = (&record.began.work.commit, record.ended.found.came.name());
         let (mut stands, mut said) = standing(&self.order, self.commit, taken, &ended, &record.ended.said)?;
         let mut at = record.began.began.clone();
         // One going on is newer than any that ended.
-        let trying = crate::take::open(state, input).filter(|open| self.ours(&open.work.commit));
+        let trying = provable_steps::take::open(state, input).filter(|open| self.ours(&open.work.commit));
         if let Some(trying) = trying.filter(|_| stands != State::Done) {
             (stands, at) = (State::Waiting, trying.began);
             said.push_str(&format!(", and trying {}", short(&trying.work.commit)));
         }
-        let whole = crate::take::recorded_as(state, input, &record.began.name);
+        let whole = provable_steps::take::recorded_as(state, input, &record.began.name);
         let name = folder.file_name().map(|name| name.to_string_lossy().into_owned());
         Some(Part {
             who: name.unwrap_or_else(|| folder.display().to_string()),

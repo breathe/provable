@@ -387,7 +387,8 @@ pub fn move_with_input(checkout: &Path, words: &[String], commit: &str) -> Resul
 }
 
 pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions) -> Done {
-    use provable_cli::take::{Came, Took};
+    use provable_cli::take::Took;
+    use provable_steps::take::Came;
     warn_if_stale(&NixCli);
     options.interrupted = interrupts()?;
     // The commit that moves the lock is admitted as `provable admit` admits one, in the
@@ -461,7 +462,7 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
                 println!("  what it brings could not be read: {why}");
             }
             // The input's repository, where one here admitted the commit, is told.
-            for told in provable_cli::take::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record) {
+            for told in provable_cli::told::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record) {
                 println!("  told: {}", told.display());
             }
             // And said where the repository's channel is published, for whoever
@@ -480,7 +481,7 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
                     publish: false,
                     hints: vec![],
                 },
-                &record.took(),
+                &provable_cli::taken::Took::from(&record),
             );
             match said {
                 Ok(Some(said)) => println!(

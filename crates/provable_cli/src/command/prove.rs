@@ -290,7 +290,7 @@ pub fn prove_due(mut options: Options) -> Done {
         collection,
     } = provable_cli::due::look(&NixCli, &options);
     for run in readings {
-        let parent = provable_cli::git::short(&run.parent);
+        let parent = provable_steps::short(&run.parent);
         match &run.ran {
             Ok(report) => println!(
                 "provable prove --due: {} on the parent's code ({parent}) for a claim's readings: {}",

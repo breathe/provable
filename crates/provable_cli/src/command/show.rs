@@ -74,7 +74,7 @@ fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> ExitC
 }
 
 fn show_taken(input: &str, folders: &[PathBuf], json: bool) -> ExitCode {
-    use provable_cli::take::{Stands, stands_said, taken, taken_json};
+    use provable_cli::stands::{Stands, stands_said, taken, taken_json};
     let (newest, stands) = taken(input, folders);
     say(json, &taken_json(input, newest.as_deref(), &stands), || {
         let first = match &newest {

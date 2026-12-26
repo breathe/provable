@@ -395,7 +395,7 @@ pub fn admit(
         judged: Mutex::new(None),
     };
     let message = crate::git::message(&options.flake, commit).unwrap_or_default();
-    let claims = crate::claims::claims(&message);
+    let claims = provable_steps::claims::claims(&message);
     let stages = stages(
         crate::gate::may_ask(&admitting.gate_options(true), target, &system),
         !admitting.required.checks.is_empty(),

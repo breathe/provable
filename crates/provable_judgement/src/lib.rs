@@ -43,7 +43,7 @@ pub use moving::{MayMove, Move, Named, judge_move};
 pub use recheck::{NotTried, Recheck, Tally, all_rechecks, judge_trying, rechecked, rechecks, seen_since, tally};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 pub use stopping::{Answer, MayNotStop, MayStop, judge_going_back, judge_stop};
-pub use taking::{Fetched, MayLand, NotTaken, Offer, judge_landing};
+pub use taking::{Fetched, MayLand, NotTaken, Offer, differed_said, judge_landing};
 pub use target::{
     Bearing, BuildOffer, CheckOffer, ClaimsRequired, HeldBuild, LockedAuthority, Verifies, endorsed, judge_authorities,
     judge_build_offer, judge_check_offer, judge_claims, judge_lock,

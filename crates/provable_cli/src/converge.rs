@@ -8,8 +8,9 @@
 
 use crate::brought::Fetched;
 use crate::change::{Asked, Change, Follows, Part, State, change, named, published};
-use crate::git::{git, short};
+use crate::git::git;
 use crate::machine::{Machine, plain};
+use provable_steps::short;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

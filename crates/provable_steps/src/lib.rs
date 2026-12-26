@@ -12,12 +12,14 @@
 
 pub mod admission;
 pub mod attempt;
+pub mod claims;
 pub mod events;
 pub mod held;
 pub mod measurement;
 pub mod output;
 pub mod runs;
 pub mod service;
+pub mod take;
 
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};
@@ -380,6 +382,11 @@ pub fn provable() -> Result<std::path::PathBuf, String> {
         .map(|folder| folder.join("provable"))
         .find(|provable| provable.is_file())
         .ok_or_else(|| format!("no provable command is beside {}", this.display()))
+}
+
+/// The start of a commit's id or of a check's key, as it is shown.
+pub fn short(id: &str) -> &str {
+    id.get(..12).unwrap_or(id)
 }
 
 /// `time` as a name has it: [`timestamp`]'s letters and digits, `20261123T101500123Z`, so

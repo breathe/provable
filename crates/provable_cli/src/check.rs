@@ -709,7 +709,7 @@ fn in_order(state: &Path, flake: &Path, commit: Option<&str>, specs: &[Spec]) ->
     let claimed: Vec<String> = match commit {
         Some(commit) => {
             let message = crate::git::message(flake, commit).unwrap_or_default();
-            let claims = crate::claims::claims(&message);
+            let claims = provable_steps::claims::claims(&message);
             // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.
             let tests = claims.tests.iter().flat_map(|test| test.split_whitespace());

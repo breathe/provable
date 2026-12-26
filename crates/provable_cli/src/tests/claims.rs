@@ -6,7 +6,7 @@ use super::*;
 /// that says a kind: a claim that is read, and prose, are not taken for one.
 #[test]
 fn a_change_line_that_is_not_read_is_found() {
-    use crate::claims::{KINDS, claims, unread};
+    use provable_steps::claims::{KINDS, claims, unread};
     for kind in KINDS {
         let line = format!("Change: {kind}");
         for message in [

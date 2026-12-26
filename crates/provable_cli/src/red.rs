@@ -91,7 +91,7 @@ pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
 pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<RedRecord>, String> {
     let repository = &options.flake;
     let message = crate::git::message(repository, commit)?;
-    let claims = crate::claims::claims(&message);
+    let claims = provable_steps::claims::claims(&message);
     if !claims.changes.iter().any(|kind| kind == "fix") || claims.tests.is_empty() {
         return Ok(None);
     }

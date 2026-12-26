@@ -57,20 +57,22 @@ fn status_says_where_each_repository_stands_from_its_records() {
     record["command"] = "take".into();
     fs::write(&run_json, serde_json::to_vec(&record).unwrap()).unwrap();
     // Its take was refused, and says what it brought.
-    let work = crate::take::Taking {
-        span: Some(crate::claims::Span {
+    let work = provable_steps::take::Taking {
+        span: Some(provable_steps::claims::Span {
             from: "a".repeat(40),
             to: "c".repeat(40),
-            commits: vec![crate::claims::Change {
+            commits: vec![provable_steps::claims::Change {
                 commit: "c".repeat(40),
                 subject: "Hold the lock once".into(),
-                claims: crate::claims::claims("S\n\nChange: fix"),
+                claims: provable_steps::claims::claims("S\n\nChange: fix"),
             }],
             more: 0,
         }),
         ..take::taking(&"c".repeat(40))
     };
-    let mut refused = crate::take::Found::of(crate::take::Came::Attempt(provable_steps::admission::Came::Refused));
+    let mut refused = provable_steps::take::Found::of(provable_steps::take::Came::Attempt(
+        provable_steps::admission::Came::Refused,
+    ));
     refused.run = Some(took.run.clone());
     let end = Some((refused, "with dep at cccccccccccc the gate did not admit the commit"));
     take::on_record(&taking.join(".provable"), ("dep", 0), work, end);

@@ -385,7 +385,7 @@ pub struct Take {
     pub ended: String,
     pub at: String,
     pub said: String,
-    /// What it brought, in one line (`crate::claims::Span::summary`).
+    /// What it brought, in one line (`provable_steps::claims::Span::summary`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brings: Option<String>,
 }
@@ -1001,7 +1001,7 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
         }
         let admitted = provable_steps::millis(&target.at).unwrap_or(now);
         let long = now - admitted > BEHIND_SECONDS * 1000;
-        let short = crate::git::short(&target.commit);
+        let short = provable_steps::short(&target.commit);
         let mut why = vec![];
         if !target.behind.is_empty() && long {
             why.push(format!(
@@ -1012,7 +1012,7 @@ fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64)
         }
         // A consumer that took it and was refused for it: what the input's gate admitted is
         // contradicted where it landed, until that consumer's newer take of it is admitted.
-        for told in crate::take::taken_by(&state, &target.target, &target.commit)
+        for told in crate::told::taken_by(&state, &target.target, &target.commit)
             .into_iter()
             .filter(|told| told.contradicts)
         {
@@ -1115,15 +1115,15 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord
 }
 
 fn takes(state: &Path) -> Vec<Take> {
-    crate::take::inputs(state)
+    provable_steps::take::inputs(state)
         .into_iter()
         .filter_map(|input| {
-            let mut records = crate::take::takes(state, &input);
+            let mut records = provable_steps::take::takes(state, &input);
             let record = records.pop()?;
             let came = record.ended.found.came;
             let before = records.pop().map(|before| before.ended.found.came);
             let level = match came {
-                crate::take::Came::ADMITTED => Level::Ok,
+                provable_steps::take::Came::ADMITTED => Level::Ok,
                 // It learnt nothing and is tried again unasked. Twice running, it does not
                 // get past what stopped it by itself.
                 _ if came.learnt_nothing() && !before.is_some_and(|before| before.learnt_nothing()) => Level::Ok,
@@ -1182,7 +1182,7 @@ pub fn said(status: &Status) -> Vec<String> {
                 lines.push(format!(
                     "  {} {}: {} waits ({}, {} attempts{}){}",
                     target.target,
-                    crate::git::short(&target.commit),
+                    provable_steps::short(&target.commit),
                     waiting.deployment,
                     waiting.outcome.as_deref().unwrap_or("not tried"),
                     waiting.attempts,

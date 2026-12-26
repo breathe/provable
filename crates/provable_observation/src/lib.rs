@@ -17,6 +17,7 @@
 
 pub mod audit;
 pub mod costs;
+pub mod differed;
 pub mod earlier;
 pub mod events;
 pub mod failed;

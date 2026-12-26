@@ -5,6 +5,7 @@ use crate::project::{self, OfProject};
 use crate::refs::{Publication, record_at, say, seen_of, tree_of};
 use crate::signing::{commit_signed, signer_for};
 use provable_records::Schema;
+use provable_steps::take::TakeRecord;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -39,6 +40,32 @@ pub struct Took {
     /// before and after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub differed: Vec<(String, String, String)>,
+}
+
+impl From<&TakeRecord> for Took {
+    /// The commits and the names of its checks, and none of the words said of it.
+    fn from(take: &TakeRecord) -> Took {
+        let (work, found) = (&take.began.work, &take.ended.found);
+        Took {
+            // Who took is said where it is published, by the repository that does.
+            project: None,
+            input: take.began.of.clone(),
+            commit: work.commit.clone(),
+            channel_commit: work.channel_commit.clone(),
+            from: work.from.clone(),
+            branch: work.branch.clone(),
+            branch_at: work.branch_at.clone(),
+            made: work.made.as_ref().map(|made| made.commit.clone()),
+            at: take.began.began.clone(),
+            ended: found.came.name(),
+            failed: found.failed.clone(),
+            differed: found
+                .differed
+                .iter()
+                .map(|differed| (differed.check.clone(), differed.before.clone(), differed.after.clone()))
+                .collect(),
+        }
+    }
 }
 
 impl Schema for Took {

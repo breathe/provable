@@ -18,10 +18,10 @@
 //! ([`lean`]).
 
 use crate::channel;
-use crate::git::short;
 use crate::shared::{Place, Runs, Taken};
 use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_steps::short;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

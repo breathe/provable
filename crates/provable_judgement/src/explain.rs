@@ -138,11 +138,11 @@ pub const FILE_LIMIT: usize = 50;
 /// A commit as a person reads it: its first 12 digits, and whether the tree had changes no
 /// commit holds.
 fn short(source: &Source) -> String {
-    let revision: String = source.revision.chars().take(12).collect();
+    let revision = provable_steps::short(&source.revision);
     if source.dirty {
         format!("{revision} with uncommitted changes")
     } else {
-        revision
+        revision.to_owned()
     }
 }
 

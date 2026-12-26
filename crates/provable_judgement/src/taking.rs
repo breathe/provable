@@ -2,6 +2,9 @@
 //! may land: what is judged before either.
 
 use crate::{Requirement, admits};
+use provable_steps::claims::{Change, Span};
+use provable_steps::short;
+use provable_steps::take::Differed;
 
 /// What an input's channel offers, against what the repository's branch has.
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +91,51 @@ pub fn judge_landing(commit: &str, requirements: &[Requirement]) -> Option<MayLa
     admits(requirements).then(|| MayLand {
         commit: commit.to_owned(),
     })
+}
+
+/// The checks that ended otherwise, said beside what the span claims: a `refactor` claims
+/// that nothing ends otherwise, which they contradict; the other kinds might explain them.
+pub fn differed_said(differed: &[Differed], span: Option<&Span>) -> Option<String> {
+    if differed.is_empty() {
+        return None;
+    }
+    let checks: Vec<String> = differed
+        .iter()
+        .map(|d| format!("{} ({} then, {} now)", d.check, d.before, d.after))
+        .collect();
+    let mut said = format!("ended otherwise than before the take: {}", checks.join(", "));
+    let claiming: Vec<&Change> = span
+        .map(|span| span.commits.iter().filter(|c| !c.claims.changes.is_empty()).collect())
+        .unwrap_or_default();
+    let line = |change: &&Change| {
+        format!(
+            "{} {} ({})",
+            short(&change.commit),
+            change.claims.changes.join(", "),
+            change.subject
+        )
+    };
+    let contradicted: Vec<String> = claiming
+        .iter()
+        .filter(|c| c.claims.changes.iter().any(|kind| kind == "refactor"))
+        .map(line)
+        .collect();
+    let explaining: Vec<String> = claiming
+        .iter()
+        .filter(|c| c.claims.changes.iter().any(|kind| kind != "refactor"))
+        .map(line)
+        .collect();
+    match explaining.is_empty() {
+        true => said.push_str("; no commit it brings claims a change that might explain that"),
+        false => said.push_str(&format!("; what might explain it: {}", explaining.join("; "))),
+    }
+    if !contradicted.is_empty() {
+        said.push_str(&format!(
+            "; it contradicts what these claim, that nothing ends otherwise: {}",
+            contradicted.join("; ")
+        ));
+    }
+    Some(said)
 }
 
 #[cfg(test)]
