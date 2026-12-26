@@ -123,7 +123,8 @@ due to be **settled**:
 - **By observing first.** What happened is observed, never assumed. provable then follows
   the deployment's own rule for settling: a service is started; an infrastructure change is
   planned again, and is neither reapplied nor undone without a decision. Anything that
-  cannot be determined stays uncertain and is held for a person.
+  cannot be determined stays uncertain. It is held for a person unless the next use can
+  safely start afresh ([What a check uses and gives back](#what-a-check-uses-and-gives-back)).
 - **Only once the old work can no longer act.** Work that was already started may keep
   running after the process that started it dies, so the turn stays held until that work
   finishes. The work itself shares in holding the turn, so this does not depend on any
@@ -412,10 +413,49 @@ for as long as the check's other kept files do.
 - **On a device.** Installing onto a phone is an effect and testing on it is an
   observation, leaving a measurement of which build ran, on which device, with which
   system. Whether that measurement stands in for running again is declared explicitly,
-  never an accident of a key. provable holds the device for one check at a time and records
-  the result while the check drives it.
+  never an accident of a key.
 - **On a schedule, or only when named.** A check may become due on a schedule, or be
   skipped until someone explicitly asks for its answer.
+
+#### What a check uses and gives back
+
+A check may need something others also use, or something made for it: the whole machine, a
+service, a simulator, a phone. Each use is a [transaction](#transactions) with the same
+steps:
+
+1. **Reserve.** Take a turn, and record what is about to be done before doing it.
+2. **Prepare.** Bring the resource to the state the check needs, without assuming that the
+   last use cleaned up.
+3. **Confirm.** Observe that state before the check starts, and again with the result if
+   something could have changed it meanwhile.
+4. **Use** it.
+5. **Release.** Undo what was done, observe that, and record the end.
+
+The resource's owner supplies the commands that prepare, inspect, and release it, and says
+how many may exist at once. provable owns the order, the turns, recovery, and the records.
+An inspection can answer that it cannot tell. What release means depends on the resource:
+
+- **Made for one use,** like a simulator. It has an identity of its own that is never used
+  again, so work left over from one use cannot reach the next. Release deletes it. While a
+  request to make one may still take effect, its transaction stays open and counts toward
+  how many may exist. Finding nothing does not end it. Other uses go on in the places left.
+- **Borrowed and put back,** like a service. The next use waits until the old work can no
+  longer act.
+- **Borrowed and left alone,** like a phone. A check changes only its own app. provable
+  never resets, erases, or restarts the phone, or removes an app, unless its owner has said
+  it may.
+
+**Uncertainty costs a retry, not a person.** When a phone's last use ended unclearly, the
+next one prepares it again and confirms, so it does not have to wait. A result whose
+conditions did not hold to the end is discarded, and the check runs again. This is only
+about the conditions: a check that fails under the right ones has failed, and is not
+repeated until it passes. After a few attempts whose conditions did not hold, the check
+fails and says which one.
+
+A person is asked only for what only a person can do, such as unlocking the phone, or when
+an effect cannot safely be repeated, such as a half-finished infrastructure change. They
+are asked once per problem, not once per check, and work that does not need the resource
+goes on. Recovery never does more than the check itself was allowed to do.
 
 ### Assets outside the repository
 

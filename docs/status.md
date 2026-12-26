@@ -46,6 +46,7 @@ would answer it.
 | What confines a check | The system's programs and libraries are in no key, except through the OS version (What reuse assumes). A read of a file provable gives a check on Linux is listed as a read of the machine's file. On macOS, entries in `/` can still be listed, and the system's services—which sit outside the check's sandbox—still answer it. |
 | A graphics processor's shader cache | Built on macOS only. On Linux, a check compiles its shaders on every run. |
 | Checks of the machine and of the world | Starting a check through the service manager works on macOS only. A check on a device is not built: such a test is currently a host check that holds a named lock and leaves a pass naming no device. A family whose members borrow a service stops and starts that service for each member: address **when** that costs a noticeable share of its time. |
+| What a check uses and gives back | Only borrowing a service is built. A check that needs a simulator or a phone prepares and releases it in its own script, holding a named lock: build the simulator **when** a second check needs one. Named locks coordinate only the checks that share a cache folder. |
 | Assets outside the repository | Only assets pinned into the store are supported. |
 | Stopping a check | On Linux, a process that leaves its process group is not followed because control groups are not used yet. When provable is killed, two things can still act after their locks are free: a process that closed the files it inherited and left the command, and a command that macOS's service manager started, if the process left behind to stop it was killed too. |
 | A session has the shell its project has now | A shell loaded another way (`provable shell`, or inherited) prints a warning and is not reloaded automatically. |
@@ -107,6 +108,7 @@ explaining why the answer is no.
 | Question | What would answer it |
 |---|---|
 | When does a service need its own rule for choosing what runs next? | Run short requests beside a long check on one graphics processor, and compare wait times with and without grouping requests under the same limit. |
+| When can a request to make a simulator that never reported back be closed? One can still appear after its caller was killed and a look at the whole set found nothing. | Kill a request in flight, restart the machine, and see whether the simulator service ever finishes it. |
 | How much evidence can a busy service afford to keep per request? | Measure bytes kept per request and the time spent recording them. After the inputs are gone, try explaining one failed request from the records alone. |
 | How should a channel be reset via a recorded, signed step, instead of clearing consumer state by hand? | Perform the next real channel reset by hand and write down what it needed. |
 | When should a deployment whose verify fails roll back automatically? | Compare a failure where rolling back automatically was right (and someone had to ask) against one where it would have been wrong. |
