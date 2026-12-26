@@ -28,10 +28,12 @@
 //! job go, which is the case the steps exist for.
 
 use provable_judgement::{Answer, MayNotStop, MayStop, judge_stop};
+use provable_steps::held::{Held, lent, since_left};
 use provable_steps::transaction::{Began, End, Open, Transactions};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Seek as _, SeekFrom, Write as _};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -647,8 +649,11 @@ pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder
             on_wait(holder.as_ref());
             match &holder {
                 Some(h) => eprintln!(
-                    "provable machine service: {label}'s turn is held by process {} ({}, since {}); waiting for it",
-                    h.pid, h.purpose, h.since
+                    "provable machine service: {label}'s turn is held by process {} ({}, since {}){}; waiting for it",
+                    h.pid,
+                    h.purpose,
+                    h.since,
+                    since_left(h.pid)
                 ),
                 None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
             }
@@ -892,27 +897,30 @@ pub struct Borrowed {
     /// Only of one that was stopped: that it is, on record, and what starts it again if this
     /// process ends first.
     stopped: Option<(Open, Keeper)>,
-    _turn: Option<fs::File>,
+    turn: Option<Held>,
 }
 
 /// What a borrower tells its keeper once it has given the service back itself.
 const RETURNED: &str = "returned";
+/// And once the check's command has ended, and the borrower could not start the service.
+const NOT_RETURNED: &str = "not returned";
 
 /// The process that starts a stopped service again when its borrower does not: killed
 /// outright, say, where nothing of the borrower's own runs any more. It is started before the
 /// service is stopped, holds the service's turn with its borrower, and waits for its standard
-/// input to end, which the end of the borrower brings about however it comes. So the turn
-/// is not free before the service was started, and no deployment comes between.
+/// input to end. The check's command has the other end too, so that is once both the
+/// borrower and the command have ended, however they do: the service is not started beside a
+/// command that still needs it stopped, and its turn is not free before it was started.
 ///
 /// It makes that sooner, and nothing depends on it: were it killed too, the transaction is
-/// open and the turn free, and whoever next has the turn settles it.
+/// open, the turn is free once the command has ended, and whoever next has it settles it.
 struct Keeper(std::process::Child);
 
 impl Keeper {
-    fn start(name: &str, turn: &fs::File) -> Result<Keeper, String> {
+    fn start(name: &str, turn: &Held) -> Result<Keeper, String> {
         use std::os::unix::process::CommandExt as _;
-        let turn = turn.try_clone().map_err(|error| format!("its turn: {error}"))?;
-        let provable = provable()?;
+        let turn = turn.lent().map_err(|error| format!("its turn: {error}"))?;
+        let provable = provable_steps::provable()?;
         Command::new(&provable)
             .args(["machine", "service", "return", name, "--holding"])
             .stdin(std::process::Stdio::piped())
@@ -927,40 +935,39 @@ impl Keeper {
             .map_err(|error| format!("{}: {error}", provable.display()))
     }
 
-    /// The borrower has given the service back: there is nothing left to do.
-    fn dismiss(mut self) {
+    /// Say what became of the service, and wait until the keeper has done what that asks of
+    /// it. It is a line of its own, and acted on though the command's end is still open.
+    fn told(mut self, word: &str) {
         if let Some(said) = &mut self.0.stdin {
-            let _ = said.write_all(RETURNED.as_bytes());
+            let _ = writeln!(said, "{word}");
         }
+    }
+
+    /// Leave the service to the keeper, which starts it once the command has ended.
+    fn leave(self) {
+        let mut keeper = std::mem::ManuallyDrop::new(self);
+        drop(keeper.0.stdin.take());
     }
 }
 
 impl Drop for Keeper {
-    /// Its input ends, and it is waited for: one that was not dismissed starts the service.
+    /// Its input ends, and it is waited for: one that was not told that the service was
+    /// returned starts it.
     fn drop(&mut self) {
         drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
 
-/// The `provable` command: this program, or the one built beside a program that uses this
-/// library, as a test does.
-fn provable() -> Result<PathBuf, String> {
-    let this = std::env::current_exe().map_err(|error| format!("provable's own executable: {error}"))?;
-    this.ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .ok_or_else(|| format!("no provable command is beside {}", this.display()))
-}
-
-/// Wait for standard input to end, then settle what was done to the service `name`, unless
-/// what was read says that it was given back (`provable machine service return`). `holding`:
-/// whoever started this shares the service's turn with it. What was settled, if anything.
+/// Wait for a line of standard input, or for its end, then settle what was done to the
+/// service `name`, unless what was read says that it was given back (`provable machine
+/// service return`). `holding`: whoever started this shares the service's turn with it. What
+/// was settled, if anything.
 pub fn return_when_left(name: &str, holding: bool) -> Result<Option<Settled>, String> {
-    let mut said = vec![];
+    let mut said = String::new();
     // What cannot be read is no word that the service was given back.
-    let _ = std::io::stdin().read_to_end(&mut said);
-    if said == RETURNED.as_bytes() {
+    let _ = std::io::stdin().read_line(&mut said);
+    if said.trim_end() == RETURNED {
         return Ok(None);
     }
     let service = registered(name)?.ok_or_else(|| format!("this machine declares no service {name}"))?;
@@ -1153,10 +1160,10 @@ pub fn borrow(
             mode,
             service: None,
             stopped: None,
-            _turn: None,
+            turn: None,
         });
     };
-    let turn = locked(&service.label, purpose, on_wait)?;
+    let turn = Held::new(locked(&service.label, purpose, on_wait)?);
     if let Some(settled) = settle(&service, purpose)? {
         eprintln!("provable: {settled}");
     }
@@ -1197,7 +1204,7 @@ pub fn borrow(
         mode,
         service: Some(service),
         stopped,
-        _turn: Some(turn),
+        turn: Some(turn),
     })
 }
 
@@ -1207,8 +1214,32 @@ impl Borrowed {
         self.service.is_some()
     }
 
-    /// Give the service back, whatever became of the check: start it when it was stopped,
-    /// and ask its health. An error is what is wrong with the service now.
+    /// What the check's command is given, so that nobody has the service while any of the
+    /// command runs: its turn, and the keeper's input.
+    pub fn lent(&self) -> std::io::Result<Vec<OwnedFd>> {
+        let keeper = self.stopped.as_ref().and_then(|(_, keeper)| keeper.0.stdin.as_ref());
+        let turn = self.turn.as_ref().map(Held::lent);
+        turn.into_iter().chain(keeper.map(lent)).collect()
+    }
+
+    /// Leave the service as it is, since some of the check's command still runs: its turn is
+    /// free, and one that was stopped is started, once that has ended. What to say of it.
+    pub fn leave(mut self) -> String {
+        if let Some((_, keeper)) = self.stopped.take() {
+            keeper.leave();
+        }
+        if let Some(turn) = self.turn.take() {
+            turn.leave();
+        }
+        format!(
+            "the service {} is held until the last of the check's command has ended",
+            self.name
+        )
+    }
+
+    /// Give the service back once the check's command has ended, however it did: start it
+    /// when it was stopped, and ask its health. An error is what is wrong with the service
+    /// now.
     pub fn give_back(mut self) -> Result<(), String> {
         let Some(taken) = self.service.take() else {
             return Ok(());
@@ -1221,12 +1252,15 @@ impl Borrowed {
         let Some((open, keeper)) = self.stopped.take() else {
             return healthy(&service, false).map_err(unhealthy);
         };
-        // Only one that was started is given back. Otherwise the keeper is let go without the
-        // word, and tries as well before the turn is free.
-        service
-            .started()
-            .map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
-        keeper.dismiss();
+        // Only one that was started is given back. Otherwise the keeper tries as well before
+        // the turn is free.
+        if let Err(why) = service.started() {
+            keeper.told(NOT_RETURNED);
+            return Err(format!(
+                "the service {name} could not be started again after the check: {why}"
+            ));
+        }
+        keeper.told(RETURNED);
         let health = healthy(&service, true);
         let ended = match &health {
             Ok(()) => open.end(End::Undone, "it was started again", None),

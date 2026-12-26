@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 /// What a check runs: its program found, its environment, its scratch folder, and its
@@ -51,6 +52,34 @@ pub struct Prepared {
 pub struct Kept {
     pub slot: Slot,
     pub synced: crate::cache::Synced,
+}
+
+impl Prepared {
+    /// What the command must have to itself, to give to it: the machine, the locks it names
+    /// and its slot. They are then held for as long as any of it runs, whatever becomes of
+    /// this process.
+    pub fn lent(&self) -> io::Result<Vec<OwnedFd>> {
+        let mut lent = match &self.machine {
+            Some(machine) => machine.lent()?,
+            None => vec![],
+        };
+        let locks = self.exclusive.iter().map(|named| &named.lock);
+        for lock in locks.chain(self.kept.as_ref().map(|kept| &kept.slot.lock)) {
+            lent.push(lock.lent()?);
+        }
+        Ok(lent)
+    }
+
+    /// Leave all of that to the command, some of which could not be stopped.
+    pub fn leave(&mut self) {
+        if let Some(machine) = self.machine.take() {
+            machine.leave();
+        }
+        self.exclusive.drain(..).for_each(|named| named.lock.leave());
+        if let Some(kept) = self.kept.take() {
+            kept.slot.lock.leave();
+        }
+    }
 }
 
 /// The `PATH` of a host check: where a system keeps its own tools. On Linux that includes

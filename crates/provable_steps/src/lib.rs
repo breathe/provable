@@ -12,6 +12,7 @@
 
 pub mod attempt;
 pub mod events;
+pub mod held;
 pub mod measurement;
 pub mod output;
 pub mod runs;
@@ -361,6 +362,16 @@ pub fn machine_state(what: &str) -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
     let state = std::path::Path::new(&home).join(".local/state");
     Some(state.join(format!("provable-{what}")))
+}
+
+/// The `provable` command, for what one process starts to outlive it: this program, or the
+/// one built beside a program that uses this library, as a test does.
+pub fn provable() -> Result<std::path::PathBuf, String> {
+    let this = std::env::current_exe().map_err(|error| format!("provable's own executable: {error}"))?;
+    this.ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .ok_or_else(|| format!("no provable command is beside {}", this.display()))
 }
 
 /// `time` as a name has it: [`timestamp`]'s letters and digits, `20261123T101500123Z`, so

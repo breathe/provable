@@ -93,7 +93,8 @@ pub struct Slot {
     pub dir: PathBuf,
     /// The bytes removed on opening, when the slot was over its limit.
     pub reset: Option<u64>,
-    _lock: File,
+    /// Its lock, which the command that uses the slot is given too.
+    pub lock: provable_steps::held::Held,
 }
 
 impl Slot {
@@ -148,7 +149,7 @@ impl Slot {
         Ok(Slot {
             dir,
             reset,
-            _lock: lock,
+            lock: provable_steps::held::Held::new(lock),
         })
     }
 

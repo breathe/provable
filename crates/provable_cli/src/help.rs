@@ -42,6 +42,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("root", include_str!("help/root.txt")),
     ("mark", include_str!("help/mark.txt")),
     ("machine answer", include_str!("help/machine_answer.txt")),
+    ("machine command", include_str!("help/machine_command.txt")),
     ("machine gc", include_str!("help/machine_gc.txt")),
     ("machine hint", include_str!("help/machine_hint.txt")),
     ("machine service", include_str!("help/machine_service.txt")),

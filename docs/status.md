@@ -47,7 +47,7 @@ would answer it.
 | A graphics processor's shader cache | Built on macOS only. On Linux, a check compiles its shaders on every run. |
 | Checks of the machine and of the world | Starting a check through the service manager works on macOS only. A check on a device is not built: such a test is currently a host check that holds a named lock and leaves a pass naming no device. A family whose members borrow a service stops and starts that service for each member: address **when** that costs a noticeable share of its time. |
 | Assets outside the repository | Only assets pinned into the store are supported. |
-| Stopping a check | On Linux, a process that leaves its process group is not followed because control groups are not used yet. |
+| Stopping a check | On Linux, a process that leaves its process group is not followed because control groups are not used yet. When provable is killed, two things can still act after their locks are free: a process that closed the files it inherited and left the command, and a command that macOS's service manager started, if the process left behind to stop it was killed too. |
 | A session has the shell its project has now | A shell loaded another way (`provable shell`, or inherited) prints a warning and is not reloaded automatically. |
 
 ## Evidence

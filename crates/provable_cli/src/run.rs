@@ -139,15 +139,16 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         })
 }
 
-/// Start `prepared` with the terminal attached and wait for it.
+/// Start `prepared` with the terminal attached and wait for it. It is given the locks held
+/// for it, so another check does not start beside it when only this process is killed.
 pub fn start(prepared: &Prepared) -> std::io::Result<std::process::ExitStatus> {
-    prepared
-        .confinement
-        .command(&prepared.program, &prepared.arguments)
+    let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
+    command
         .current_dir(&prepared.directory)
         .env_clear()
-        .envs(&prepared.environment)
-        .status()
+        .envs(&prepared.environment);
+    provable_supervise::lend(&mut command, prepared.lent()?);
+    command.status()
 }
 
 /// The folder, in a shell's root, that holds its tool homes.

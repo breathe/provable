@@ -92,6 +92,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
+       provable machine command stop --run DIR --check NAME [--job LABEL]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
        provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
@@ -193,6 +194,12 @@ pub enum Request {
     ServiceReturn {
         name: String,
         holding: bool,
+    },
+    /// Stop a check's command once its provable has gone: see `command::stop_when_left`.
+    CommandStop {
+        run: PathBuf,
+        check: String,
+        job: Option<String>,
     },
 }
 
@@ -476,7 +483,7 @@ const SHOWN: [&str; 9] = [
 /// What a machine's upkeep runs, typed only after `machine`: no person types these in
 /// ordinary use, and under one word the commands a person does type are the ones left at
 /// the top.
-const UPKEEP: [&str; 5] = ["answer", "gc", "hint", "service", "turn"];
+const UPKEEP: [&str; 6] = ["answer", "command", "gc", "hint", "service", "turn"];
 
 /// Read what was `typed`, and whether only what needs attention is to be said (`--brief`).
 /// A refusal is said without the usage text, which the command says after it.
@@ -1205,6 +1212,17 @@ fn machine(command: &str, mut given: Given) -> Result<Request, String> {
             turn.holds = given.all("--holds")?;
             turn.name = job(given)?;
             Ok(Request::Turn(turn, command))
+        }
+        "command" => {
+            let (word, mut given) = given.under();
+            if word != "stop" {
+                return Err("provable machine command: it takes stop".into());
+            }
+            let run = given.needed("--run")?.into();
+            let check = given.needed("--check")?;
+            let job = given.text("--job")?;
+            given.nothing_more()?;
+            Ok(Request::CommandStop { run, check, job })
         }
         "service" => service(given),
         "" => Err(String::new()),

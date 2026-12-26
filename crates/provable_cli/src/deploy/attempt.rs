@@ -449,6 +449,7 @@ fn supervised(
         silent: verify,
         following,
         detached,
+        lent: None,
         limits,
         interrupted: &std::sync::atomic::AtomicBool::new(false),
     };

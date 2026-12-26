@@ -21236,6 +21236,163 @@ fn ends_of(folder: &Path, name: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The variable that makes this test binary, run again, run one check and end: the check's
+/// program, in the test's folder and by the check's name.
+const RUNS: &str = "PROVABLE_TEST_RUNS";
+
+/// No test of its own: what this binary does when a test started it to be killed while a
+/// check runs, or to run one after that. Without the variable it does nothing. The check's
+/// name says what it has to itself.
+#[test]
+fn a_run_of_one_check() {
+    let Some(program) = std::env::var_os(RUNS).map(PathBuf::from) else {
+        return;
+    };
+    let work = program.parent().unwrap();
+    let name = program.file_name().unwrap().to_str().unwrap().to_owned();
+    let declared = Spec {
+        host: true,
+        alone: name.contains("alone"),
+        detached: name.contains("detached"),
+        exclusive: match name.contains("locked") {
+            true => vec!["screen".into()],
+            false => vec![],
+        },
+        borrows: match name.contains("borrows") {
+            true => [("app".to_owned(), "stopped".to_owned())].into(),
+            false => Default::default(),
+        },
+        ..spec(&name, program.to_str().unwrap(), &work.join("store/src"))
+    };
+    let nix = FakeNix::new(&work.join("store"), vec![declared]);
+    let options = Options {
+        cache: cache_in(&work.join("cache")),
+        ..plain_options(&work.join("state").join(&name))
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [(name, State::Succeeded)], "{report:#?}");
+}
+
+/// A run is killed outright while its check's command works, and another run then wants what
+/// that command had to itself. The second command never begins while the first can still
+/// act: not with the machine, not with a lock both name, and not with a service both borrow,
+/// which is not even started again before then. A process beside the command stops it at
+/// once. Where that and the service's keeper are killed too, the next run waits until the
+/// command ends by itself, and then settles the service.
+#[test]
+fn no_command_starts_beside_one_that_a_killed_run_left() {
+    // What the two checks have in common, and whether what is beside a command was killed.
+    let mut cases = vec![];
+    for shares in ["alone", "locked", "borrows"] {
+        cases.extend([(shares, false), (shares, true)]);
+    }
+    // A command that launchd started is no process of provable's to give a lock to: what is
+    // beside it holds them all. A confined process, as this is when it runs as a check of
+    // provable's own, can ask launchd for nothing.
+    if cfg!(target_os = "macos") && std::env::var(provable_events::VARIABLE).is_err() {
+        cases.push(("locked_detached", false));
+    }
+    for (shares, all_killed) in cases {
+        let case = format!("{shares}, {}", if all_killed { "all killed" } else { "the run killed" });
+        let folder = tempfile::tempdir().unwrap();
+        let work = folder.path().canonicalize().unwrap();
+        for made in ["store", "store/src", "state", "cache"] {
+            fs::create_dir(work.join(made)).unwrap();
+        }
+        fs::write(work.join("store/src/file"), "").unwrap();
+        let (log, go) = (work.join("log"), work.join("go"));
+        let says = |word: &str| format!("append {} {word}", log.display());
+        let service = serde_json::json!({
+            "schema": "provable.service.v1",
+            "name": "app",
+            "label": "app",
+            "stop": [acts(&work, "stop", &[&says("stop")])],
+            "start": [acts(&work, "start", &[&says("start")])],
+        });
+        let services = work.join(".local/state/provable-service");
+        fs::create_dir_all(&services).unwrap();
+        fs::write(services.join("app.json"), service.to_string()).unwrap();
+        let (first, second) = (format!("first_{shares}"), format!("second_{shares}"));
+        let waits = format!("await {}", go.display());
+        acts(&work, &first, &[&says("first begins"), &waits, &says("first ends")]);
+        acts(&work, &second, &[&says("second")]);
+        // The program a run starts beside a command is the `provable` nearest to it. One that
+        // ends at once is one that was killed.
+        let mut runs = std::env::current_exe().unwrap();
+        if all_killed {
+            let copy = work.join("runs");
+            fs::copy(&runs, &copy).unwrap();
+            acts(&work, "provable", &[]);
+            runs = copy;
+        }
+        let run = |check: &str| {
+            std::process::Command::new(&runs)
+                .args(["--exact", "tests::a_run_of_one_check", "--nocapture"])
+                .env(RUNS, work.join(check))
+                .env("HOME", &work)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let said = || fs::read_to_string(&log).unwrap_or_default();
+        let borrows = shares == "borrows";
+        let begun = if borrows {
+            "stop\nfirst begins\n"
+        } else {
+            "first begins\n"
+        };
+
+        let mut killed = run(&first);
+        let began = std::time::Instant::now();
+        while said() != begun {
+            let runs = killed.try_wait().unwrap().is_none() && began.elapsed().as_secs() < 60;
+            assert!(runs, "{case}: never began: {:?}", said());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        killed.kill().unwrap();
+        killed.wait().unwrap();
+        let next = run(&second);
+        if all_killed {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            assert_eq!(said(), begun, "{case}: something acted beside the first command");
+            fs::write(&go, "").unwrap();
+        }
+        let next = next.wait_with_output().unwrap();
+        let told = String::from_utf8_lossy(&next.stderr);
+        assert!(next.status.success(), "{case}: {told}");
+
+        let ended = if all_killed { "first ends\n" } else { "" };
+        let (settled, returned) = if borrows {
+            ("start\nstop\n", "start\n")
+        } else {
+            ("", "")
+        };
+        assert_eq!(
+            said(),
+            format!("{begun}{ended}{settled}second\n{returned}"),
+            "{case}: {told}"
+        );
+        if all_killed {
+            // And whoever waited was told why.
+            assert!(
+                told.contains("its provable has ended, and something it started still runs"),
+                "{case}: {told}"
+            );
+        } else {
+            let runs = work.join("state").join(&first).join("runs");
+            let run = fs::read_dir(runs).unwrap().next().unwrap().unwrap().path();
+            let events = provable_steps::events::read(&crate::events::file(&run, &first)).unwrap();
+            let last = events.last().and_then(|last| last.event.clone()).unwrap();
+            assert_eq!(
+                (&last["phase"], &last["gone"]),
+                (&"stopped".into(), &true.into()),
+                "{case}"
+            );
+        }
+    }
+}
+
 /// From every state a service can be left in (what is open on it, up to two, and whether it
 /// runs), everything that can come next does what a model of it says: nothing begun is lost,
 /// nothing is started that runs, and settling ends with the service running and nothing
@@ -27182,7 +27339,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     };
     let _living = [
         noted("held/1-0", "run r1 check compile in /a\n"),
-        noted("waiting/2-0", "run r2 check idle in /b\n"),
+        noted("waiting/1-1", "run r2 check idle in /b\n"),
     ];
 
     let folders = [

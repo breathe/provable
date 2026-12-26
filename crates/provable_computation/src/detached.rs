@@ -254,6 +254,19 @@ pub fn run(
     })
 }
 
+/// Remove the job `label` that a killed provable left with launchd, and wait until launchd
+/// has no such job, however long that takes: its processes were given no lock, so whoever
+/// calls holds what they need for them.
+pub fn stop_left(label: &str) {
+    let user = rustix::process::getuid().as_raw();
+    let targets = ["gui", "user"].map(|kind| format!("{kind}/{user}/{label}"));
+    let there = |target: &String| launchctl(&["print", target]).is_ok();
+    while let Some(target) = targets.iter().find(|target| there(target)) {
+        let _ = launchctl(&["bootout", target]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

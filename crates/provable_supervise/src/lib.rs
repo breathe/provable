@@ -11,6 +11,10 @@
 //! stopped with the group, and a run is gone only when all of them are. A process that forks
 //! and exits before it is seen can still leave a child unseen: see `follow_macos`. Elsewhere
 //! the group is the unit, and [`Supervision::containment`] says which held a run.
+//!
+//! None of that happens when the process that called [`run`] is killed. A [`Guard`] beside
+//! the command then stops it ([`stop_left`]), and the command itself holds what it was lent
+//! ([`lend`]) for as long as any of it runs.
 
 #[cfg(target_os = "macos")]
 #[path = "follow_macos.rs"]
@@ -19,9 +23,11 @@ mod follow;
 #[path = "follow_none.rs"]
 mod follow;
 
+mod guard;
 mod processor;
 mod usage;
 
+pub use guard::{Guard, Left, left, lend};
 pub use processor::{processor, system_version};
 pub use usage::Meter;
 
@@ -170,7 +176,14 @@ pub fn run_telling(
     };
     tracked.meter.follower.wait(Duration::ZERO);
     let strays = reason == Reason::Exited && tracked.remaining();
-    let (signals, gone) = stop(&mut child, &mut status, &mut tracked, limits.grace);
+    // The leader must be reaped: until then it is a zombie, still in the group.
+    let (signals, gone) = stop(&mut tracked, limits.grace, &mut |tracked| {
+        if status.is_none()
+            && let Ok(Some(exited)) = tracked.reaped(&mut child)
+        {
+            status = Some(exited);
+        }
+    });
     // What the leader left was still ending when the leader was read.
     tracked.meter.settle();
     Ok(Supervision {
@@ -261,23 +274,27 @@ impl Tracked {
     }
 }
 
-/// Stop what `tracked` holds and reap the leader: `SIGTERM`, up to `grace`, then `SIGKILL`.
-fn stop(
-    child: &mut Child,
-    status: &mut Option<ExitStatus>,
-    tracked: &mut Tracked,
-    grace: Duration,
-) -> (Vec<&'static str>, bool) {
+/// Stop the process group `group`, whose leader is not this process's child, and on macOS
+/// what descends from the leader out of the group: for a [`Guard`], once whoever ran the
+/// command is gone. The signals sent, and whether all of it was seen to end.
+pub fn stop_left(group: i32, grace: Duration) -> io::Result<(Vec<&'static str>, bool)> {
+    let mut tracked = Tracked {
+        meter: Meter::ready()?,
+        group,
+        outside: BTreeMap::new(),
+    };
+    tracked.meter.follow(group);
+    Ok(stop(&mut tracked, grace, &mut |_| ()))
+}
+
+/// Stop what `tracked` holds: `SIGTERM`, up to `grace`, then `SIGKILL`. `reap` takes the
+/// leader's exit when it is this process's to take.
+fn stop(tracked: &mut Tracked, grace: Duration, reap: &mut dyn FnMut(&mut Tracked)) -> (Vec<&'static str>, bool) {
     let mut signals = vec![];
-    let wait_gone = |child: &mut Child, status: &mut Option<ExitStatus>, tracked: &mut Tracked, limit: Duration| {
+    let mut wait_gone = |tracked: &mut Tracked, limit: Duration| {
         let started = Instant::now();
         loop {
-            // The leader must be reaped: until then it is a zombie, still in the group.
-            if status.is_none()
-                && let Ok(Some(exited)) = tracked.reaped(child)
-            {
-                *status = Some(exited);
-            }
+            reap(tracked);
             if !tracked.remaining() {
                 return true;
             }
@@ -293,13 +310,13 @@ fn stop(
     if tracked.signal(Signal::TERM) {
         signals.push("TERM");
     }
-    if wait_gone(child, status, tracked, grace) {
+    if wait_gone(tracked, grace) {
         return (signals, true);
     }
     if tracked.signal(Signal::KILL) {
         signals.push("KILL");
     }
-    let gone = wait_gone(child, status, tracked, KILL_WAIT);
+    let gone = wait_gone(tracked, KILL_WAIT);
     (signals, gone)
 }
 
