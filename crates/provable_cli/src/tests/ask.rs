@@ -1393,6 +1393,13 @@ fn the_gate_waits_for_another_systems_passes() {
     *nix.system.borrow_mut() = "other-system".into();
     let ran = check(&nix, &plain_options(its_state.path())).unwrap();
     assert!(!ran.all_passed());
+    // Its own cause says so already: a test event that cannot be read is counted where the
+    // failure is told, on this machine too.
+    let summary = &ran.outcomes[0].record.cause.as_ref().unwrap().summary;
+    assert!(
+        summary.contains("1 tests failed: app::divides; 1 of its test events could not be read as one"),
+        "{summary}"
+    );
     // A recheck started behind that run has a step of the check too, which ran nothing:
     // it is not the run that says how the check ended at this commit. (It was once read as
     // that, and the gate that asked was told only that there was no pass.)

@@ -53,13 +53,14 @@ pub fn tests(entries: &[Entry]) -> Option<Tests> {
 }
 
 /// What a step's command said of its tests, for the cause of a step that did not pass: the
-/// tests that failed and the ones that started and never finished, as details and as
-/// words. None when it said nothing of any, or none failed and all finished.
+/// tests that failed, the ones that started and never finished, and how many events said they
+/// were a test's and do not read as one (they were sent wrongly, and are never passed over),
+/// as details and as words. None when there is none of these to say.
 pub fn said(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> {
     let entries = provable_steps::events::read(&provable_steps::runs::events(run_dir, check)).ok()?;
     let tests = tests(&entries)?;
     let unfinished: Vec<&String> = tests.running.iter().map(|(test, _)| test).collect();
-    if tests.failed.is_empty() && unfinished.is_empty() {
+    if tests.failed.is_empty() && unfinished.is_empty() && tests.unread == 0 {
         return None;
     }
     let some = |names: &[&String]| {
@@ -81,8 +82,10 @@ pub fn said(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> 
             some(&unfinished)
         ));
     }
-    Some((
-        json!({ "failed": tests.failed, "unfinished": unfinished }),
-        words.join("; "),
-    ))
+    let mut details = json!({ "failed": tests.failed, "unfinished": unfinished });
+    if tests.unread > 0 {
+        words.push(format!("{} of its test events could not be read as one", tests.unread));
+        details["unread"] = json!(tests.unread);
+    }
+    Some((details, words.join("; ")))
 }
