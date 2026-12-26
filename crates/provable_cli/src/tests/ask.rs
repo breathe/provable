@@ -665,7 +665,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
         let its_turn = || {
             *nix.system.borrow_mut() = "other-system".into();
             assert_eq!(
-                crate::gate::taking(&nix, &options(there.path(), 0, false), None),
+                crate::answer::taking(&nix, &options(there.path(), 0, false), None),
                 Ok(true),
                 "each asking is taken"
             );
@@ -767,8 +767,9 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
 /// for all of the commit. A later commit that needs it anew says how long ago it passed.
 #[test]
 fn a_check_asked_for_is_told_apart_from_one_put_off() {
+    use crate::answer::{taking, waiting};
     use crate::ask::{ask, withdraw};
-    use crate::gate::{GateOptions, judge, taking, waiting};
+    use crate::gate::{GateOptions, judge};
     use crate::nix::{CacheOverride, Target};
     use crate::outstanding::{State, outstanding, said};
     let store = tempfile::tempdir().unwrap();
@@ -1253,7 +1254,7 @@ fn the_gate_waits_for_another_systems_passes() {
         publish: false,
         ..plain_gate_options(Path::new("."), its.path())
     };
-    assert_eq!(crate::gate::taking(&nix, &answering, None), Ok(true));
+    assert_eq!(crate::answer::taking(&nix, &answering, None), Ok(true));
     let ran = check(&nix, &plain_options(its.path()));
     assert!(ran.unwrap().all_passed());
     let answered = gate(&nix, &answering).unwrap();
@@ -1340,8 +1341,8 @@ fn the_gate_waits_for_another_systems_passes() {
     // machine is not taken for one that is away.
     let on = "2 jobs run there and it is next";
     *nix.system.borrow_mut() = "other-system".into();
-    assert_eq!(crate::gate::waiting(&nix, &taking, None, on), Ok(true));
-    assert_eq!(crate::gate::waiting(&nix, &taking, None, "another reason"), Ok(false));
+    assert_eq!(crate::answer::waiting(&nix, &taking, None, on), Ok(true));
+    assert_eq!(crate::answer::waiting(&nix, &taking, None, "another reason"), Ok(false));
     *nix.system.borrow_mut() = "test-system".into();
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert_eq!(report.waited[0].taken, None);
@@ -1354,8 +1355,8 @@ fn the_gate_waits_for_another_systems_passes() {
         "{why}"
     );
     *nix.system.borrow_mut() = "other-system".into();
-    assert_eq!(crate::gate::taking(&nix, &taking, None), Ok(true));
-    assert_eq!(crate::gate::taking(&nix, &taking, None), Ok(false), "said once");
+    assert_eq!(crate::answer::taking(&nix, &taking, None), Ok(true));
+    assert_eq!(crate::answer::taking(&nix, &taking, None), Ok(false), "said once");
     *nix.system.borrow_mut() = "test-system".into();
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert!(!report.admission.admitted && !report.waited[0].held);
@@ -1393,6 +1394,13 @@ fn the_gate_waits_for_another_systems_passes() {
     *nix.system.borrow_mut() = "other-system".into();
     let ran = check(&nix, &plain_options(its_state.path())).unwrap();
     assert!(!ran.all_passed());
+    // Its own cause says so already: a test event that cannot be read is counted where the
+    // failure is told, on this machine too.
+    let summary = &ran.outcomes[0].record.cause.as_ref().unwrap().summary;
+    assert!(
+        summary.contains("1 tests failed: app::divides; 1 of its test events could not be read as one"),
+        "{summary}"
+    );
     // A recheck started behind that run has a step of the check too, which ran nothing:
     // it is not the run that says how the check ended at this commit. (It was once read as
     // that, and the gate that asked was told only that there was no pass.)
