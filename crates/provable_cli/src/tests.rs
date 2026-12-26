@@ -21393,6 +21393,56 @@ fn no_command_starts_beside_one_that_a_killed_run_left() {
     }
 }
 
+/// What a borrower does with a service while something its check started still has what it
+/// was lent. When the check's command could not be stopped, the service is left to it: not
+/// started, and nobody else's, until that has ended. When the command has ended, the service
+/// is given back at once, though a process the command meant to leave has the same files.
+#[test]
+fn a_borrowed_service_waits_for_a_command_that_runs_and_for_no_other() {
+    use provable_effect::service::{self, Mode};
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("log");
+    let says = |word: &str| format!("append {} {word}", log.display());
+    let name = format!("provable-test-left-{}", std::process::id());
+    let folder = service::folder().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let declared = folder.join(format!("{name}.json"));
+    let service = serde_json::json!({
+        "schema": "provable.service.v1",
+        "name": name,
+        "label": name,
+        "stop": [acts(work.path(), "stop", &[&says("stop")])],
+        "start": [acts(work.path(), "start", &[&says("start")])],
+    });
+    fs::write(&declared, service.to_string()).unwrap();
+    let said = || fs::read_to_string(&log).unwrap_or_default();
+    let borrow = || service::borrow(&name, Mode::Stopped, "a test", &mut |_| {}).unwrap();
+
+    let borrowed = borrow();
+    let server = borrowed.lent().unwrap();
+    borrowed.give_back().unwrap();
+    assert_eq!((said().as_str(), service::held(&name)), ("stop\nstart\n", None));
+    drop(server);
+
+    let borrowed = borrow();
+    let command = borrowed.lent().unwrap();
+    let why = borrowed.leave();
+    assert!(why.contains("until the last of the check's command has ended"), "{why}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(said(), "stop\nstart\nstop\n");
+    assert!(service::held(&name).is_some());
+    drop(command);
+    // Whoever has the turn next finds it started.
+    drop(service::locked(&name, "the next", &mut |_| {}).unwrap());
+    assert_eq!(said(), "stop\nstart\nstop\nstart\n");
+    let ends = ends_of(&folder, &name);
+    assert_eq!(ends[1]["settled_by"], format!("return of {name}"));
+
+    let _ = fs::remove_file(&declared);
+    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+    let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
+}
+
 /// From every state a service can be left in (what is open on it, up to two, and whether it
 /// runs), everything that can come next does what a model of it says: nothing begun is lost,
 /// nothing is started that runs, and settling ends with the service running and nothing
