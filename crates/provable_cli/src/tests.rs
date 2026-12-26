@@ -29464,3 +29464,30 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         red.said
     );
 }
+
+/// A remote that wants a sign-in nobody has set up is an error that says so. Git does not ask
+/// for a name on the terminal, where it would wait for ever with nobody told that it does.
+#[test]
+fn a_remote_that_wants_a_name_is_refused_and_nobody_is_asked() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = format!("http://{}/private.git", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"private\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let folder = tempfile::tempdir().unwrap();
+    // Nothing of whoever runs this test signs in for it.
+    let nobody = ["GIT_CONFIG_GLOBAL", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_NOSYSTEM"];
+    let nobody: Vec<(&str, &std::ffi::OsStr)> = nobody
+        .into_iter()
+        .zip(["/dev/null", "", "", "1"].map(std::ffi::OsStr::new))
+        .collect();
+    let said = crate::git::given(folder.path(), &nobody, &["ls-remote", &remote]).unwrap_err();
+    assert!(said.contains("terminal prompts disabled"), "{said}");
+}

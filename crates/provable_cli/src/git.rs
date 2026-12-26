@@ -8,10 +8,14 @@ use std::process::{Command, Stdio};
 /// `git`, to be given a repository and what to do there. Every call of provable's starts
 /// here. It runs no program the repository names for itself: not its hooks, one of which may
 /// call provable and so start a landing inside a landing, and not a file system monitor.
-/// How a remote is reached and who signs in there stay the user's own settings.
+/// How a remote is reached and who signs in there stay the user's own settings. Where those
+/// do not say who, Git fails and says so. It does not ask on the terminal: provable may be
+/// looking at many repositories with its output going elsewhere, and nobody would see the
+/// question it waits on.
 pub fn command() -> Command {
     let mut command = Command::new("git");
     command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+    command.env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
