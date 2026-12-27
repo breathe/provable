@@ -649,6 +649,7 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
         };
         // The gate does not admit it: what the take committed is what is looked at.
         let mut seen = None;
+        let mut added = 0;
         let took = take(
             &nix,
             &options,
@@ -661,9 +662,15 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
                 ));
                 Ok(take::attempt_that(Came::Refused, ""))
             },
-            &mut |_, _, _| panic!("the project declares no command"),
+            // The project declares no command: this is Cargo's, for crates that moved.
+            &mut |_, words, _| {
+                assert_eq!(words, ["cargo", "update", "--workspace"], "{what}");
+                added += 1;
+                Ok(())
+            },
         )
         .unwrap();
+        assert_eq!(added, i32::from(*changes), "{what}");
         let Took::Tried(record) = took else {
             panic!("{what}: {took:?}")
         };
@@ -695,6 +702,113 @@ fn a_take_moves_the_crates_of_an_input_only_when_what_they_are_built_from_change
     }
 }
 
+/// A crate that moves may use one that the lock does not name, and nothing builds until it
+/// does. What the take commits is a lock that Cargo has nothing to add to.
+#[test]
+fn a_take_that_moves_crates_adds_what_they_newly_use_to_the_lock() {
+    use crate::take::{TakeOptions, take};
+    use provable_steps::admission::Came;
+    let all = tempfile::tempdir().unwrap();
+    let folder = all.path().canonicalize().unwrap();
+    let (publisher, work) = (folder.join("publisher"), folder.join("work"));
+    let git = git_in;
+    let write = |file: PathBuf, text: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let cargo = |checkout: &Path, words: &[&str]| {
+        let output = std::process::Command::new("cargo")
+            .args(words)
+            .current_dir(checkout)
+            .env("CARGO_HOME", folder.join("cargo_home"))
+            .output()
+            .unwrap();
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    };
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n");
+    let commit = |repository: &Path, what: &str| {
+        git(repository, &["add", "-A"]);
+        git(repository, &["commit", "-q", "-m", what]);
+        git(repository, &["rev-parse", "HEAD"])
+    };
+
+    // The publisher's `used` comes to use `extra`, which was there and which nothing used.
+    fs::create_dir(&publisher).unwrap();
+    git(&publisher, &["init", "-q", "-b", "main"]);
+    write(
+        publisher.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    );
+    for name in ["used", "extra"] {
+        write(publisher.join(format!("crates/{name}/Cargo.toml")), &package(name));
+        write(publisher.join(format!("crates/{name}/src/lib.rs")), "");
+    }
+    let first = commit(&publisher, "first");
+    let uses = format!(
+        "{}\n[dependencies]\nextra = {{ path = \"../extra\" }}\n",
+        package("used")
+    );
+    write(publisher.join("crates/used/Cargo.toml"), &uses);
+    let admitted = commit(&publisher, "used uses extra");
+    write(
+        publisher.join("channel.json"),
+        &format!(r#"{{"project":"dep","commit":"{admitted}"}}"#),
+    );
+    commit(&publisher, "channel");
+    git(&publisher, &["update-ref", "refs/provable/channel/main", "HEAD"]);
+    let url = format!("file://{}", publisher.display());
+
+    git(&folder, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(&folder, &["clone", "-q", "origin.git", "work"]);
+    git(&work, &["config", "user.name", "test"]);
+    git(&work, &["config", "user.email", "test@example.invalid"]);
+    git(&work, &["checkout", "-q", "-b", "main"]);
+    let manifest = format!(
+        "{}\n[dependencies]\nused = {{ git = \"{url}\", rev = \"{first}\" }}\n",
+        package("mine")
+    );
+    write(work.join("Cargo.toml"), &manifest);
+    write(work.join("src/lib.rs"), "");
+    cargo(&work, &["generate-lockfile"]).unwrap();
+    write(work.join("flake.lock"), &locks_of_crates(&url, &first, &first).1);
+    commit(&work, "first");
+    git(&work, &["push", "-q", "origin", "main"]);
+
+    let nix = FakeNix::new(&folder, vec![]);
+    nix.crates.set(true);
+    *nix.updates_to.borrow_mut() = Some(admitted.clone());
+    let options = TakeOptions {
+        flake: work.clone(),
+        state: folder.join("state"),
+        input: "dep".into(),
+        target: "main".into(),
+        branch: "main".into(),
+        remote: "origin".into(),
+        channel: "main".into(),
+        project: "dep".into(),
+        signed_by: vec![],
+    };
+    let mut whole = None;
+    take(
+        &nix,
+        &options,
+        &mut |checkout, _| {
+            // Refuses a lock that it would have to change.
+            whole = Some(cargo(checkout, &["metadata", "--format-version", "1", "--locked"]));
+            Ok(take::attempt_that(Came::Refused, ""))
+        },
+        &mut |checkout, words, _| {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            assert_eq!(words[0], "cargo");
+            cargo(checkout, &words[1..])
+        },
+    )
+    .unwrap();
+    assert_eq!(whole, Some(Ok(())));
+}
 /// The check that holds a project's two locks to one source says the same of a crate that
 /// was left where it is as the take that left it: they are one rule, written twice.
 #[test]

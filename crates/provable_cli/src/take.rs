@@ -65,6 +65,9 @@ pub struct TakeOptions {
 /// and the commit taken.
 pub type Also<'a> = dyn FnMut(&Path, &[String], &str) -> Result<(), String> + 'a;
 
+/// What adds to a `Cargo.lock` the crates that those in it use and it does not name.
+const ADD_WHAT_CRATES_USE: [&str; 3] = ["cargo", "update", "--workspace"];
+
 /// How a take ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Took {
@@ -310,6 +313,16 @@ impl Reading {
             })?,
             false => None,
         };
+        // One that moved may use crates that `Cargo.lock` does not name yet. Cargo adds those,
+        // and leaves the versions that are locked as they are.
+        if with.crates && stay.is_none() {
+            also(checkout, &ADD_WHAT_CRATES_USE.map(str::to_owned), &self.commit).map_err(|why| {
+                companion(format!(
+                    "the crates that move with {input} were moved, and Cargo could not add what they use to \
+                     Cargo.lock: {why}"
+                ))
+            })?;
+        }
         // A repository may name the input's commit in more than its lock file (another lock
         // that pins the same source). Its own command moves those, in the same checkout.
         if !with.also.is_empty() {
