@@ -81,6 +81,13 @@ pub fn watches(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(HEAD - 4..HEAD)?.try_into().ok()?))
 }
 
+/// Whether the record in `bytes` is of a process that began, ran a program or ended, and not
+/// of a file.
+pub fn of_a_process(bytes: &[u8]) -> bool {
+    let kind = bytes.get(8..12).and_then(|kind| kind.try_into().ok());
+    kind.is_some_and(|kind| matches!(u32::from_le_bytes(kind), FORK | EXEC | EXIT))
+}
+
 /// The bytes of a record, as the kernel would send it: for tests, and for a source of
 /// records that is not the kernel.
 pub fn write(record: &Record<'_>) -> Vec<u8> {

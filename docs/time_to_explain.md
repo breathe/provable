@@ -84,6 +84,7 @@ A case says the commands as they were on its date: `provable check` in the cases
 | 61 | 2026-12-26 | An admission had not ended after two hours, and nothing had failed. One check of 43 was running, and its test runner said only that one test was slow | about 10 minutes once somebody looked, and nobody had for two hours | Nothing recorded that the test's processes were suspended, which `ps` showed (state `T`). The admission had been started from a terminal. A shell in the test touched that terminal from a background process group, and the system suspended the group. Started without a terminal, the same check passes in seconds | A check's command leads a session of its own, which has no terminal (S7, S8) |
 | 62 | 2026-12-26 | The admission of case 61, started again from another shell, was refused: "the same commit evaluated to other paths" | about 4 minutes | The message was untrue: every path was the same. The two shells named one binary cache by two addresses, one of them saying how to compress, and the lock held the address too | A lock is compared by all it holds but the cache, and the refusal names the first thing that differs (S3) |
 | 63 | 2026-12-26 | `show evidence` of a commit published a week before said it was not complete, since "no move of the channel names this commit" | about 5 minutes | The message was untrue: a move had named it, in an earlier form of the channel's record that provable had just stopped reading. A move that could not be read was passed over as one that named another commit. Whoever removed the reader had looked at what each channel says now, and not at its history | What a move names is read by the two names every form has, and a move that cannot be read is an error (S3, S7) |
+| 64 | 2026-12-27 | Most steps of a watched run were not observed: "the observer stopped watching before the step's end (died)" | about 8 minutes | The collector had given the run up and said so nowhere, so the run was thought too slow in reading. It was not: replayed, it read twice as fast as events came. While a tree was busy the collector always had another record to read, wrote nothing meanwhile, and then found that what it handed over all at once had not been read | It writes what it has read every few thousand records, a run that is behind is told what it missed and is watched on, and the collector's log says when it gives one up (S4, S7) |
 
 ## Strategies
 
@@ -105,7 +106,7 @@ explanation from reading code is a guess until it is measured. Count what arrive
 paths, bytes) rather than assume it; probe the tool's behaviour in isolation before code
 depends on it; and measure where the claim will hold (under `provable check`, not only
 under the bare tool), since the caller's caches and settings are not the check's. (Cases 6,
-7, 9, 14, 15, 16, 18.)
+7, 9, 14, 15, 16, 18, 64.)
 
 **S5. Do what the reference tool does, and say so.** Where provable stands in for a step a
 person would run by hand (`nix develop`, `nix build`), it follows that tool's behaviour,
@@ -120,7 +121,7 @@ reality surprises, add the case to the fixture (a package named `provable`, a sh
 cache, a network the tool reaches for), the step fails and names it, rather than carrying
 on in a weaker mode. A degraded path works until it does not, and then fails later and
 elsewhere, or not at all: a warning nobody reads and a test fixture nobody fixes. (Cases
-9, 10.)
+9, 10, 64.)
 
 **S8. A reader is woken by what it waits for, and a quiet step is looked at when its quiet
 stops being ordinary.** Waiting is evidence work like any other: a command says each change

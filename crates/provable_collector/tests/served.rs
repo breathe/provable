@@ -9,7 +9,7 @@ use provable_observe::record::{self, Record};
 use provable_observe::usage::{Counts, Ran};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 struct Stood {
     records: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    /// While it is set there is always another record: an open by the process 7.
+    endless: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
     /// The watches there are, by number: the process each follows, and whether it asked what
     /// the tree uses. And the counters as they are now, the same for each.
@@ -37,6 +39,7 @@ impl Stood {
         let (read, write) = std::io::pipe().unwrap();
         Stood {
             records: Arc::default(),
+            endless: Arc::default(),
             dropped: Arc::default(),
             followed: Arc::default(),
             counts: Arc::default(),
@@ -78,12 +81,19 @@ impl Source for Fake {
     fn waits_on(&self) -> RawFd {
         self.stood.waits.0.as_raw_fd()
     }
-    fn read(&mut self, read: &mut dyn FnMut(&[u8])) -> usize {
+    fn read(&mut self, most: usize, read: &mut dyn FnMut(&[u8])) -> usize {
         self.stood.looks.fetch_add(1, Ordering::Relaxed);
+        if self.stood.endless.load(Ordering::Relaxed) {
+            for _ in 0..most {
+                read(&open_now(7, b"/etc/hosts"));
+            }
+            return most;
+        }
         let mut records = self.stood.records.lock().unwrap();
-        let waiting: Vec<Vec<u8>> = records.drain(..).collect();
+        let some = records.len().min(most);
+        let waiting: Vec<Vec<u8>> = records.drain(..some).collect();
         // One byte stands for however many wait.
-        if !waiting.is_empty() {
+        if !waiting.is_empty() && records.is_empty() {
             let read = std::fs::File::from(self.stood.waits.0.try_clone().unwrap()).read(&mut [0u8]);
             assert_eq!(read.unwrap(), 1);
         }
@@ -342,6 +352,90 @@ fn an_asker_that_does_not_read_or_does_not_ask_holds_up_no_other() {
     stopped.read_to_string(&mut kept).unwrap();
     assert_eq!(kept.matches("\"kind\":\"open\"").count(), 20_000);
     assert!(kept.trim_end().lines().last().unwrap().contains("\"ended\":\"lease\""));
+}
+
+/// An open of the first watch's, now by the kernel's clock.
+fn open_now(pid: u32, name: &[u8]) -> Vec<u8> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `time` is a timespec of this function's own.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    record::write(&Record {
+        ktime_ns: time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
+        kind: record::OPEN,
+        pid,
+        other: 0,
+        result: 0,
+        flags: record::WHOLE,
+        watches: 1,
+        name,
+        walk: b"",
+    })
+}
+
+/// A busy tree always has another record waiting. The run is told of what it did while it
+/// goes on, and its watch ends when its lease does.
+#[test]
+fn a_run_is_told_what_it_does_while_it_goes_on_doing_it() {
+    let daemon = Daemon::start("endless", LONG, Some(Ok(())));
+    let mut run = UnixStream::connect(&daemon.socket).unwrap();
+    run.write_all(format!("observe\0{}\0\0", std::process::id()).as_bytes())
+        .unwrap();
+    run.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    until("it is watched", || !daemon.stood.followed().is_empty());
+    daemon.stood.endless.store(true, Ordering::Relaxed);
+    let mut read = std::io::BufReader::new(run.try_clone().unwrap()).lines();
+    let opens = |line: &String| line.contains("/etc/hosts");
+    let told = read.by_ref().map(Result::unwrap).filter(opens).take(100_000).count();
+    assert_eq!(told, 100_000);
+    run.shutdown(std::net::Shutdown::Write).unwrap();
+    let last = read.map(Result::unwrap).last().unwrap();
+    assert!(last.contains("\"ended\":\"lease\""), "{last}");
+}
+
+/// A run too far behind in reading is not told of every file its processes open, and is told
+/// how many and from when: it is still told of every process, and of all else once it has
+/// caught up.
+#[test]
+fn a_run_that_falls_behind_is_told_what_it_missed_and_is_watched_on() {
+    let daemon = Daemon::start("behind", LONG, Some(Ok(())));
+    let mut run = UnixStream::connect(&daemon.socket).unwrap();
+    run.write_all(format!("observe\0{}\0\0", std::process::id()).as_bytes())
+        .unwrap();
+    until("it is watched", || !daemon.stood.followed().is_empty());
+    let sent = 30_000;
+    for _ in 0..sent {
+        daemon.send(record::OPEN, 7, 0, format!("/{}", "a".repeat(4_000)).as_bytes());
+    }
+    daemon.send(record::FORK, 8, 7, b"");
+    until("all is read", || daemon.stood.records.lock().unwrap().is_empty());
+    // The opens are many and long, and are only counted.
+    let mut opened = 0;
+    let mut lines = std::io::BufReader::new(run.try_clone().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .filter(|line| {
+            let open = line.contains("/aaaa");
+            opened += u64::from(open);
+            !open
+        })
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    let mut some: Vec<Value> = vec![];
+    while !some.iter().any(|line| line["kind"] == "fork" && line["pid"] == 8) {
+        some.push(lines.next().unwrap());
+    }
+    // Caught up.
+    daemon.send(record::OPEN, 8, 0, b"/etc/after");
+    run.shutdown(std::net::Shutdown::Write).unwrap();
+    some.extend(lines);
+    let missed: u64 = of_kind(&some, "lost")
+        .iter()
+        .map(|line| line["records"].as_u64().unwrap())
+        .sum();
+    assert!(missed > 0);
+    assert_eq!(opened + missed, sent);
+    assert!(some.iter().any(|line| line["path"] == "/etc/after"));
+    let last = some.last().unwrap();
+    assert_eq!((&last["ended"], &last["lost"]), (&json!("lease"), &json!(missed)));
 }
 
 #[test]

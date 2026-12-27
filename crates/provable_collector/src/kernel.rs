@@ -566,11 +566,13 @@ impl Kernel {
         self.records.as_raw_fd()
     }
 
-    /// Give each record that waits to `read`, in the order the kernel wrote them. How many
-    /// there were.
-    pub fn read(&mut self, mut read: impl FnMut(&[u8])) -> usize {
+    /// Give the records that wait to `read`, in the order the kernel wrote them, and no more
+    /// than `most`: while the machine is busy there is always another. How many there were.
+    pub fn read(&mut self, most: usize, mut read: impl FnMut(&[u8])) -> usize {
         let mut count = 0;
-        while let Some(record) = self.records.next() {
+        while count < most
+            && let Some(record) = self.records.next()
+        {
             read(&record);
             count += 1;
         }

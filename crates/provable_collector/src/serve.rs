@@ -55,8 +55,14 @@ const MARK_BEFORE_MS: i64 = 2;
 const USAGE_EVERY: Duration = Duration::from_secs(1);
 /// The most an asker may say.
 const ASK_BYTES: usize = 1 << 16;
-/// The most that is kept for an asker that has not read it: one with more is given up.
+/// How much is kept for an asker that has not read it. One that is further behind is not
+/// told what its processes open and look at, and is told that it was not: it is still told
+/// which processes there are, so that all is seen again once it has caught up. One that
+/// lets twice this gather is given up.
 const UNREAD_BYTES: usize = 64 << 20;
+/// The most records read before what they say is written. While a tree is busy there is
+/// always another record, and an asker is told of each soon after.
+const AT_ONCE: usize = 1 << 14;
 
 /// What the daemon reads records from: the kernel, or in a test something that stands for
 /// it.
@@ -71,8 +77,8 @@ pub trait Source {
     fn release(&mut self, watch: u32);
     /// What can be waited on for a record.
     fn waits_on(&self) -> RawFd;
-    /// Give each record that waits to `read`.
-    fn read(&mut self, read: &mut dyn FnMut(&[u8])) -> usize;
+    /// Give the records that wait to `read`, and no more than `most`: how many there were.
+    fn read(&mut self, most: usize, read: &mut dyn FnMut(&[u8])) -> usize;
     /// How many records have been dropped in all.
     fn dropped(&self) -> u64;
 }
@@ -90,8 +96,8 @@ impl Source for Kernel {
     fn waits_on(&self) -> RawFd {
         Kernel::waits_on(self)
     }
-    fn read(&mut self, read: &mut dyn FnMut(&[u8])) -> usize {
-        Kernel::read(self, read)
+    fn read(&mut self, most: usize, read: &mut dyn FnMut(&[u8])) -> usize {
+        Kernel::read(self, most, read)
     }
     fn dropped(&self) -> u64 {
         Kernel::dropped(self)
@@ -175,7 +181,7 @@ impl Out {
                 Err(error) => match error.kind() {
                     std::io::ErrorKind::Interrupted => {}
                     std::io::ErrorKind::WouldBlock => {
-                        let slow = self.took.elapsed() >= ASKER || self.unread.len() > UNREAD_BYTES;
+                        let slow = self.took.elapsed() >= ASKER || self.unread.len() > 2 * UNREAD_BYTES;
                         return if slow { Err(Gone) } else { Ok(()) };
                     }
                     _ => return Err(Gone),
@@ -210,6 +216,8 @@ struct Asker {
     /// The lines of what was read for it and is not yet written, and of how many records.
     said: Vec<u8>,
     records: usize,
+    /// What it was not told because it was too far behind: how many records, from when to when.
+    untold: Option<(u64, i64, i64)>,
     /// When the watch stops of its own accord, unless renewed before.
     until: Instant,
     warned: bool,
@@ -224,6 +232,19 @@ struct Asker {
     /// From when a mark is owed to an asker that asked for a count: it wants to know that it
     /// was told everything up to when it asked.
     owed: Option<Instant>,
+}
+
+impl Asker {
+    /// Take in a record of one of its processes, which happened at `at_ms`.
+    fn told(&mut self, at_ms: i64, bytes: &[u8]) {
+        self.records += 1;
+        if self.out.unread.len() + self.said.len() <= UNREAD_BYTES || record::of_a_process(bytes) {
+            self.watch.record(&mut self.said, at_ms, bytes);
+            return;
+        }
+        let (records, from_ms, _) = self.untold.unwrap_or((0, at_ms, at_ms));
+        self.untold = Some((records + 1, from_ms.min(at_ms), at_ms));
+    }
 }
 
 /// Why a watch ended. `None` when there is no one to tell.
@@ -245,10 +266,12 @@ struct Serving<'a, S> {
     askers: Vec<Asker>,
     /// Those that were told the last there is to tell, and have not read it all.
     leaving: Vec<Out>,
-    /// When the last look for records began.
+    /// Up to when the last look read every record.
     looked_ms: i64,
     /// Whether it found any: the next is then left a while to find more.
     gathers: bool,
+    /// Whether it left some for the next, which then does not wait.
+    more: bool,
 }
 
 /// Serve askers on `options.socket` from `source` until `stop` is set.
@@ -267,6 +290,7 @@ pub fn run<S: Source>(options: &Options, source: Result<S, String>, stop: &Atomi
         leaving: vec![],
         looked_ms: now_ms(),
         gathers: false,
+        more: false,
     };
     while !stop.load(Ordering::Relaxed) {
         serving.wait(&listener);
@@ -422,6 +446,9 @@ fn written(asker: &mut Asker, dropped: u64, mark: Option<i64>) -> Result<(), End
     // thing later than what it reads for, and must have met this by then.
     let mut out = vec![];
     asker.watch.dropped(&mut out, now_ms(), dropped);
+    if let Some((records, from_ms, to_ms)) = asker.untold.take() {
+        asker.watch.untold(&mut out, from_ms, to_ms, records);
+    }
     out.append(&mut asker.said);
     if records > 0 || !out.is_empty() {
         asker.marks = 0;
@@ -511,7 +538,7 @@ impl<S: Source> Serving<'_, S> {
         let mut wait = TURN;
         if let (false, Ok(source)) = (self.askers.is_empty(), &self.source) {
             // While records gather, only someone who has something to say is waited for.
-            if self.gathers && waits(&mut waited, GATHER) {
+            if self.gathers && !self.more && waits(&mut waited, GATHER) {
                 return;
             }
             waited.push(poll(source.waits_on(), libc::POLLIN));
@@ -519,7 +546,7 @@ impl<S: Source> Serving<'_, S> {
                 wait = wait.min(owed.saturating_duration_since(Instant::now()));
             }
             // What a look at another's beginning or end found is not left lying.
-            if self.askers.iter().any(|asker| asker.records > 0) {
+            if self.more || self.askers.iter().any(|asker| asker.records > 0) {
                 wait = Duration::ZERO;
             }
         }
@@ -557,7 +584,7 @@ impl<S: Source> Serving<'_, S> {
             return self.refuse(stream, &why);
         }
         // What waits from before this watch is no part of it.
-        self.look();
+        self.look_up_to_now();
         let from_ms = now_ms();
         let followed = self.source.as_mut().map_err(|why| why.clone()).and_then(|source| {
             let dropped = source.dropped();
@@ -600,6 +627,7 @@ impl<S: Source> Serving<'_, S> {
             watch,
             said: vec![],
             records: 0,
+            untold: None,
             until: Instant::now() + self.options.backstop,
             warned: false,
             marks: 0,
@@ -610,27 +638,36 @@ impl<S: Source> Serving<'_, S> {
         });
     }
 
-    /// Read every record that waits, and give each to the watches it is of. One that does not
-    /// say whose it is may be anyone's, and each is told of it.
+    /// Read the records that wait, [`AT_ONCE`] at most, and give each to the watches it is of.
+    /// One that does not say whose it is may be anyone's, and each is told of it.
     fn look(&mut self) {
         let Ok(source) = &mut self.source else {
             return;
         };
-        if self.askers.is_empty() {
-            source.read(&mut |_| {});
-            return;
-        }
         let clock = Clock::read();
-        self.looked_ms = now_ms();
+        let began_ms = now_ms();
+        let mut last_ms = i64::MIN;
         let askers = &mut self.askers;
-        let records = source.read(&mut |bytes| {
+        let records = source.read(AT_ONCE, &mut |bytes| {
             let watches = record::watches(bytes).unwrap_or(u32::MAX);
+            last_ms = clock.at_ms(bytes);
             for asker in askers.iter_mut().filter(|asker| watches & (1 << asker.number) != 0) {
-                asker.watch.record(&mut asker.said, clock.at_ms(bytes), bytes);
-                asker.records += 1;
+                asker.told(last_ms, bytes);
             }
         });
         self.gathers = records > 0;
+        self.more = records == AT_ONCE;
+        // What a look leaves is from after what it read.
+        self.looked_ms = if self.more { began_ms.min(last_ms) } else { began_ms };
+    }
+
+    /// Read every record from before now.
+    fn look_up_to_now(&mut self) {
+        let now = now_ms();
+        self.look();
+        while self.more && self.looked_ms <= now {
+            self.look();
+        }
     }
 
     /// One turn of every watch: what each asker said, what the kernel wrote, and the time.
@@ -667,10 +704,16 @@ impl<S: Source> Serving<'_, S> {
         let (Some(asker), Ok(source)) = (self.askers.get_mut(place), &mut self.source) else {
             return;
         };
+        if ended.is_none() {
+            eprintln!(
+                "provable-collector: a run is gone, or does not read what it is told ({} bytes wait): its watch ends",
+                asker.out.unread.len()
+            );
+        }
         // The counters are read a last time while they still count.
         let told = ended.is_some() && used(asker, source, true).is_ok();
         source.release(asker.number);
-        self.look();
+        self.look_up_to_now();
         let mut asker = self.askers.remove(place);
         let dropped = self.source.as_ref().map_or(0, Source::dropped);
         if let Some(ended) = ended.filter(|_| told)

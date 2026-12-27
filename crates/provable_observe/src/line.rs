@@ -14,8 +14,8 @@
 //!   came out;
 //! - `{"kind":"usage","at_ms","over_ms",…}` for a watch that asked what the tree uses
 //!   ([`usage`]);
-//! - `{"kind":"lost","at_ms","from_ms","records"}` when the kernel dropped records, at some
-//!   time between the two;
+//! - `{"kind":"lost","at_ms","from_ms","records"}` when records were dropped, by the kernel
+//!   or because the run was too far behind in reading, at some time between the two;
 //! - `{"kind":"mark","at_ms"}` when everything before that time has been written;
 //! - `{"kind":"expiring","at_ms","in_s"}` when it will stop of its own accord soon;
 //! - last, `{"kind":"observed","from_ms","to_ms","events","lost","ended"}`.

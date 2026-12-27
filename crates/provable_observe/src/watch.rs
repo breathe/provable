@@ -107,6 +107,13 @@ impl Watch {
         self.counted_ms = at_ms;
     }
 
+    /// Say that `records` records of the time between the two were not told, because the run
+    /// was too far behind in reading.
+    pub fn untold(&mut self, out: &mut Vec<u8>, from_ms: i64, to_ms: i64, records: u64) {
+        self.lost += records;
+        line::lost(out, from_ms, to_ms, records);
+    }
+
     /// The last line, with why the watch ended.
     pub fn end(&self, out: &mut Vec<u8>, to_ms: i64, ended: &str) {
         line::observed(out, self.from_ms, to_ms, self.events, self.lost, ended);
