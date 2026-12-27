@@ -241,6 +241,38 @@ in builtins.attrValues (builtins.mapAttrs (name: check:
   }) checks)
 "#;
 
+/// Applied to a flake: the targets it declares, each with the project's name, which the flake
+/// says once, and with the checks its `systems` and `except` come to.
+const TARGETS: &str = r#"
+flake:
+let
+  provable = flake.provable or { };
+  apart = check: ((check.on or { }).every or null) != null || (check.on or { }).named or false;
+  required = said: systems: except: system:
+    let
+      there = (provable.checks or { }).${system}
+        or (throw "${said}.systems names ${system}, which the flake declares no checks for");
+      ordinary = builtins.filter (check: !apart there.${check}) (builtins.attrNames there);
+      left = except.${system} or { };
+      stray = builtins.filter (check: !builtins.elem check ordinary) (builtins.attrNames left);
+      bare = builtins.filter (check: !builtins.isString left.${check} || left.${check} == "") (builtins.attrNames left);
+    in
+    if stray != [ ] then throw "${said}.except.${system} names ${toString stray}: it would not be required anyway"
+    else if bare != [ ] then throw "${said}.except.${system} gives no reason for ${toString bare}"
+    else builtins.filter (check: !left ? ${check}) ordinary;
+  checks = said: target:
+    let
+      systems = target.systems or [ ];
+      except = target.except or { };
+      elsewhere = builtins.filter (system: !builtins.elem system systems) (builtins.attrNames except);
+    in
+    if target ? checks && (target ? systems || target ? except) then throw "${said} has both checks and systems: systems requires every check, and except leaves one out"
+    else if elsewhere != [ ] then throw "${said}.except names ${toString elsewhere}, which its systems do not"
+    else target.checks or (builtins.listToAttrs (map (system: { name = system; value = required said systems except system; }) systems));
+in builtins.mapAttrs (name: target:
+  target // { project = provable.project or null; checks = checks "provable.targets.${name}" target; }) (provable.targets or { })
+"#;
+
 /// Applied to a flake reference and a system: the binary cache and each build entry's
 /// derivation and outputs. Run on the snapshot twice: given its own revision and time, and
 /// given another.
@@ -664,12 +696,8 @@ impl Nix for NixCli {
 
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {
         // The attribute itself, by getFlake: `<flake>#provable` would find a package named
-        // provable first. Each target is given the project's name, which the flake says once.
-        let expression = format!(
-            "let provable = (builtins.getFlake {}).provable or {{ }}; in \
-             builtins.mapAttrs (_: target: target // {{ project = provable.project or null; }}) (provable.targets or {{ }})",
-            nix_string(reference)
-        );
+        // provable first.
+        let expression = format!("({TARGETS}) (builtins.getFlake {})", nix_string(reference));
         let json = run(nix().args([
             "eval",
             "--json",

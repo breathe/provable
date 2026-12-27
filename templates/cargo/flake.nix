@@ -68,11 +68,8 @@
       # project names it. Change it before anything does.
       provable.project = "example";
 
-      provable.targets.main.checks = nixpkgs.lib.genAttrs mainSystems (_: [
-        "fmt"
-        "clippy"
-        "compile"
-        "tests"
-      ]);
+      # A commit admitted to `main` has passed every check above on these systems. To leave
+      # one out, say why: `except.<system>.<check> = "the reason";`.
+      provable.targets.main.systems = mainSystems;
     };
 }

@@ -107,6 +107,10 @@ pub struct GateReport {
     /// A line of the commit's message that says a kind of change and is not read as a claim,
     /// and why, admitted or not; an error when the message could not be read. Refuses nothing.
     pub unread_claim: Result<Option<String>, String>,
+    /// The checks the target required of the nearest earlier commit admitted here and does
+    /// not require of this one, each as `<system>/<check>`, with that commit; none when there
+    /// is none. Refuses nothing.
+    pub no_longer: Option<(String, Vec<String>)>,
     /// The run that was of this commit's tree before it was a commit, and how much of what
     /// the target requires it proved: said, and no part of the judgement.
     pub earlier: Option<provable_observation::earlier::Earlier>,
@@ -481,6 +485,7 @@ fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Re
         earlier,
         claims,
         unread_claim: crate::claims::unread_of(&options.flake, commit),
+        no_longer: no_longer(options, state, commit, target),
         answered,
         recheck_after: target.recheck_after,
         landed: None,
@@ -498,6 +503,16 @@ fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Re
         waited: gate.elsewhere.waits,
         hinted: gate.elsewhere.hinted,
     })
+}
+
+/// What `target` no longer requires, by the admission of the nearest commit before `commit`
+/// that was admitted here.
+fn no_longer(options: &GateOptions, state: &Path, commit: &str, target: &Target) -> Option<(String, Vec<String>)> {
+    let before = provable_supervise::git::before(&options.flake, commit, crate::outstanding::BACK);
+    let admission = |then: &String| provable_observation::admissions::newest_admitted(state, &options.target, then);
+    let (_, admission) = before.iter().find_map(admission)?;
+    let checks = target.no_longer(&admission.requirements);
+    (!checks.is_empty()).then_some((admission.commit, checks))
 }
 
 /// The next step of each list of keys the target pins on its way to post-quantum keys;

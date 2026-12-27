@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// How many commits back a check's last pass is looked for.
-const BACK: usize = 1000;
+pub(crate) const BACK: usize = 1000;
 
 /// Where one required check of a commit stands.
 #[derive(Debug, Clone, PartialEq, Eq)]

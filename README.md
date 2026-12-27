@@ -113,7 +113,7 @@ Helper functions in `provable.lib` cover common setups. For a Cargo workspace:
         src = ./.;
         shell = self.devShells.${system}.default;
       };
-      provable.targets.main.checks.${system} = [ "fmt" "clippy" "compile" "tests" ];
+      provable.targets.main.systems = [ system ];
     };
 }
 ```
@@ -246,8 +246,12 @@ another writable volume.
 A target specifies everything a commit must satisfy before landing:
 
 ```nix
-provable.targets.main = { checks.${system} = [ "tests" ]; builds.${system} = [ "app" ]; };
+provable.targets.main = { systems = [ system ]; builds.${system} = [ "app" ]; };
 ```
+
+Every check declared for those systems is required, except those that run only when named or
+at an interval. To leave out another, give the reason:
+`except.${system}.slow = "needs a second screen";`.
 
 `provable admit --only-judge main` evaluates `HEAD` (or `--rev COMMIT`) purely from existing
 evidence—checking for passing check records matching that commit's keys and matching builds

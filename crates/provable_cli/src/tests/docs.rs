@@ -700,6 +700,8 @@ fn the_reference_names_every_variable_and_attribute() {
         rows,
         [
             "provable.project",
+            "provable.targets.<name>.systems",
+            "provable.targets.<name>.except.<system>.<check>",
             "provable.targets.<name>.checks.<system>",
             "provable.targets.<name>.builds.<system>",
             "provable.targets.<name>.channel.<system>",
@@ -728,8 +730,13 @@ fn the_reference_names_every_variable_and_attribute() {
     );
     let target = &declared[declared.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
-    assert!(target.contains("pub checks:") && target.contains("pub builds:") && target.contains("pub channel:"));
-    assert!(nix.contains("provable.targets or {{ }}") && nix.contains("project = provable.project or null"));
+    assert!(
+        target.contains("pub systems:")
+            && target.contains("pub except:")
+            && target.contains("pub builds:")
+            && target.contains("pub channel:")
+    );
+    assert!(nix.contains("provable.targets or { }") && nix.contains("project = provable.project or null"));
 
     // A session's one attribute is read from provable.homes.
     let table = &reference[reference.find("### Sessions").unwrap()..reference.find("## Files").unwrap()];

@@ -183,7 +183,17 @@ pub struct Target {
     /// itself). `None`: the flake declares none, and what is signed names none.
     #[serde(default)]
     pub project: Option<String>,
-    /// Check names that must have passed, by system.
+    /// The systems the target covers. Each check declared for one of them is required, but
+    /// one that runs only when named or at an interval (`on`), and one `except` leaves out.
+    #[serde(default)]
+    pub systems: Vec<String>,
+    /// The checks left out, by system and name, each with the reason: a check that is not
+    /// required anyway is refused here.
+    #[serde(default)]
+    pub except: BTreeMap<String, BTreeMap<String, String>>,
+    /// The names of the checks that must have passed, by system: what `systems` and `except`
+    /// come to where the flake is evaluated. A flake that has not moved to those lists them
+    /// here itself.
     #[serde(default)]
     pub checks: BTreeMap<String, Vec<String>>,
     /// Build entries the binary cache must hold, by system.
@@ -250,6 +260,24 @@ impl Target {
             let known: Vec<_> = targets.keys().collect();
             format!("no target named {name:?}; the flake declares {known:?}")
         })
+    }
+
+    /// The checks `before`, an earlier admission of the target, was of and the target does
+    /// not require any more, each as `<system>/<check>`. A family is one check, whichever
+    /// members it had.
+    pub fn no_longer(&self, before: &[crate::Requirement]) -> Vec<String> {
+        let family = |name: &str| name.split('.').next().unwrap_or(name).to_owned();
+        let still: std::collections::BTreeSet<String> = self
+            .checks
+            .iter()
+            .flat_map(|(system, checks)| checks.iter().map(move |check| format!("{system}/{}", family(check))))
+            .collect();
+        let then: std::collections::BTreeSet<String> = before
+            .iter()
+            .filter(|requirement| requirement.kind == "check")
+            .map(|requirement| format!("{}/{}", requirement.system, family(&requirement.name)))
+            .collect();
+        then.difference(&still).cloned().collect()
     }
 
     /// Whether the target has a channel: it offers something for a system, or gives its

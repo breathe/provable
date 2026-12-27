@@ -1252,3 +1252,99 @@ fn a_turn_lasts_until_its_push_has_ended() {
     until("the turn is free", &|| turn.try_lock().is_ok());
     assert_eq!(git(&origin, &["rev-parse", "main"]), commit);
 }
+
+/// A target requires every check declared for a system it covers (docs/design.md, The gate):
+/// a check added to the flake is required of the next commit with nobody listing it, one that
+/// runs only when named or at an interval is not, and one left out is left out by name and
+/// with a reason. When a commit requires less than the last one admitted, the gate says which.
+#[test]
+fn real_nix_a_target_requires_every_check_it_does_not_leave_out() {
+    use crate::gate::gate;
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let system = NixCli.system().unwrap();
+    test_tool_as(repo.path(), "tool");
+    fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/value.txt"), "1\n").unwrap();
+    let flake = |checks: &str, target: &str| {
+        let text = format!(
+            r#"{{
+  outputs = {{ self }}: let run = {{ command = [ ./tool "--steps" "say ran" ]; inputs = ./src; }}; in {{
+    provable.checks.{system:?} = {{
+      answer = run;
+      asked = run // {{ on.named = true; }};
+      nightly = run // {{ on.every = 86400; }};
+      {checks}
+    }};
+    provable.targets.main = {{ {target} }};
+  }};
+}}
+"#
+        );
+        fs::write(repo.path().join("flake.nix"), text).unwrap();
+        git_in(repo.path(), &["add", "."]);
+    };
+    let commit = || {
+        git_in(repo.path(), &["commit", "-q", "-m", "change"]);
+        git_in(repo.path(), &["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    let judged = || {
+        let options = Options {
+            flake: repo.path().into(),
+            ..plain_options(state.path())
+        };
+        assert!(check(&NixCli, &options).unwrap().all_passed());
+        let report = gate(&NixCli, &plain_gate_options(repo.path(), state.path())).unwrap();
+        assert!(report.admission.admitted, "{:#?}", report.admission);
+        let required = report.admission.requirements.iter().filter(|r| r.kind == "check");
+        let required: Vec<String> = required.map(|r| r.name.clone()).collect();
+        (required, report.no_longer)
+    };
+    git_in(repo.path(), &["init", "-q", "-b", "main"]);
+    let covers = format!("systems = [ {system:?} ];");
+    flake("", &covers);
+    commit();
+    assert_eq!(judged(), (vec!["answer".to_owned()], None));
+    flake("added = run;", &covers);
+    let both = commit();
+    assert_eq!(judged(), (vec!["added".to_owned(), "answer".to_owned()], None));
+
+    // Left out by name, with the reason: said, against the commit that required it.
+    let except = |of: &str| format!("{covers} except.{system:?}.{of}");
+    flake("added = run;", &except("added = \"it is being rewritten\";"));
+    commit();
+    let less = Some((both, vec![format!("{system}/added")]));
+    assert_eq!(judged(), (vec!["answer".to_owned()], less));
+    // The next commit requires what this one did.
+    fs::write(repo.path().join("notes"), "").unwrap();
+    git_in(repo.path(), &["add", "."]);
+    commit();
+    assert_eq!(judged().1, None);
+
+    // A declaration that does not say what it seems to is refused, by name.
+    let refused = |target: &str| {
+        flake("", target);
+        let reference = NixCli.resolve(repo.path()).unwrap().reference;
+        NixCli.targets(&reference).unwrap_err()
+    };
+    for (target, why) in [
+        (except("gone = \"r\";"), "names gone: it would not be required anyway"),
+        (except("asked = \"r\";"), "names asked: it would not be required anyway"),
+        (except("answer = \"\";"), "gives no reason for answer"),
+        (
+            "systems = [ \"none\" ];".into(),
+            "names none, which the flake declares no checks for",
+        ),
+        (
+            format!("{covers} except.none.answer = \"r\";"),
+            "names none, which its systems do not",
+        ),
+        (
+            format!("{covers} checks.{system:?} = [ ];"),
+            "has both checks and systems",
+        ),
+    ] {
+        let said = refused(&target);
+        assert!(said.contains(why), "{target}: {said}");
+    }
+}

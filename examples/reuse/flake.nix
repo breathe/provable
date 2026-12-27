@@ -30,10 +30,7 @@
       provable.targets = builtins.listToAttrs (
         map (system: {
           name = system;
-          value.checks.${system} = [
-            "render"
-            "verify"
-          ];
+          value.systems = [ system ];
         }) systems
       );
     };

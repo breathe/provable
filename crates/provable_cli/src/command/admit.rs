@@ -75,6 +75,7 @@ pub fn say_gated(report: &GateReport, state: &Path) -> ExitCode {
         println!("trust: {next}");
     }
     say_claims(report);
+    say_no_longer(report);
     // Where the admitted commit landed, when the target says where one does.
     match &report.landed {
         None => {}
@@ -273,6 +274,18 @@ fn say_claims(report: &GateReport) {
         Ok(None) => {}
         Ok(Some(said)) => println!("claims: warning: {said}"),
         Err(why) => println!("claims: the commit's message could not be read: {why}"),
+    }
+}
+
+/// What this commit is not required to have passed that the last one admitted was: a check
+/// that stopped being required fails unheard.
+fn say_no_longer(report: &GateReport) {
+    if let Some((then, checks)) = &report.no_longer {
+        let then: String = then.chars().take(9).collect();
+        println!(
+            "checks: warning: not required any more, and required of {then}: {}",
+            checks.join(", ")
+        );
     }
 }
 

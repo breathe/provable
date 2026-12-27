@@ -815,8 +815,8 @@ lands.
   named or at an interval. Leaving any other check out is an exception the target declares
   by name, with its reason. If checks had to be listed instead, one that was forgotten could
   fail and nobody would hear of it. The systems are named because requiring one makes every
-  commit wait for a machine of that kind. When a commit requires less than its parent did,
-  the gate says which checks it no longer requires.
+  commit wait for a machine of that kind. When a commit requires less than the last one
+  admitted before it, the gate says which checks are no longer required.
 - **A pass from another machine is accepted only when signed.** A gate shares the passes it
   read, signed by its machine's key, beside the builds. It accepts a pass it did not make
   only when a key its target pins signed it. A pass whose signature does not verify is a
