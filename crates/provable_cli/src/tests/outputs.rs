@@ -2467,3 +2467,38 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     assert_eq!(states(&report), [("make".into(), State::Reused)], "{report:#?}");
     assert!(!report.outcomes[0].record.output.contains_key("waited_for_run_seconds"));
 }
+
+/// A step that did not start because a check it consumes did not pass names that check, so
+/// whoever reads the run goes to the failure and does not guess at it.
+#[test]
+fn a_run_shown_names_the_producer_a_step_was_left_without() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let source = store.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let makes = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("makes", &acts(store.path(), "fails", &["exit 1"]), &source)
+    };
+    let uses = Spec {
+        consumes: [("MADE".to_owned(), "makes".to_owned())].into(),
+        ..spec("uses", &acts(store.path(), "passes", &[]), &source)
+    };
+    let nix = FakeNix::new(store.path(), vec![makes, uses]);
+    let ran = check(&nix, &plain_options(state.path())).unwrap();
+    let view = crate::run_view::read(state.path(), &ran.run).unwrap().unwrap();
+    let shown = serde_json::to_value(view).unwrap();
+    let of = |step: usize| {
+        let step = &shown["steps"][step];
+        (
+            step["step"].clone(),
+            step["cause"].clone(),
+            step.get("producer").cloned(),
+        )
+    };
+    assert_eq!(of(0), ("makes".into(), "check_failed".into(), None));
+    assert_eq!(
+        of(1),
+        ("uses".into(), "producer_not_passed".into(), Some("makes".into()))
+    );
+}

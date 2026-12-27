@@ -11,6 +11,7 @@ checks lists the planned checks by declared name. steps lists recorded results i
 position order, then names seen only in events. A step's record is read, unread (with
 why), or pending (no end recorded, even if interrupted). Read steps give the attempt
 number, state, times, failure code and summary, key and reused_from pass where known.
+producer names the check that did not pass, for a step that needed its outputs.
 
 output carries the recorded fields that were present: consumes and item link inputs,
 reuse and found_in locate a reused result, scheduled describes waits before dispatch,

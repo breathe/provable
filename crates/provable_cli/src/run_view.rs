@@ -49,6 +49,10 @@ enum ResultShown {
         ended: Option<String>,
         cause: Option<String>,
         summary: Option<String>,
+        /// The check whose outputs this one consumes and that did not pass, when that is why
+        /// it did not start.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        producer: Option<String>,
         key: Option<String>,
         reused_from: Option<String>,
         output: BTreeMap<String, Value>,
@@ -80,6 +84,10 @@ fn result(mut r: StepRecord) -> ResultShown {
         started: r.started,
         ended: r.ended,
         cause: r.cause.as_ref().map(|c| c.code.clone()),
+        producer: r
+            .cause
+            .as_ref()
+            .and_then(|c| Some(c.details.get("producer")?.as_str()?.to_owned())),
         summary: r.cause.map(|c| c.summary),
         key: r.key,
         reused_from: r.reused_from,
