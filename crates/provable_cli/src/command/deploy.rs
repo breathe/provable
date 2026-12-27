@@ -5,6 +5,7 @@ use provable_cli::asked::DeployRequest;
 use provable_cli::deploy::{self, Ran, RunOptions as DeployRunOptions};
 use provable_cli::{eprintln, offered, print, println};
 use provable_effect::verified::VerifiedRef;
+use provable_observation::observer::Asked;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -58,8 +59,8 @@ fn ended_as(exit: Option<i32>, record: Option<String>) -> String {
 /// Call the deployment's verify command, say what it answered, and return whether the deployed
 /// path is verified. `asked`: say also why nothing was verified. The agent's output is its log:
 /// there only what changed.
-fn verify_and_say(root: &Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
-    let (outcome, exit, record, output, published) = match deploy::verify(root, name, agent)? {
+fn verify_and_say(root: &Path, name: &str, agent: bool, observer: Option<&Asked>, asked: bool) -> Result<bool, String> {
+    let (outcome, exit, record, output, published) = match deploy::verify(root, name, agent, observer)? {
         deploy::Verified::Nothing(why) => {
             if asked && !agent {
                 println!("provable deploy {name}: not verified: {why}");
@@ -104,7 +105,9 @@ pub fn deploy(request: DeployRequest) -> Done {
         DeployRequest::WantOffered(wanted, from, store) => want_offered(root, wanted, &from, store),
         DeployRequest::Run(name, options) => run(root, &name, &options),
         DeployRequest::Undo(name, by) => undo(root, &name, &or_user(by)),
-        DeployRequest::Verify(name, agent) => Ok(zero_if(verify_and_say(root, &name, agent, true)? || agent)),
+        DeployRequest::Verify(name, agent, observer) => Ok(zero_if(
+            verify_and_say(root, &name, agent, observer.as_ref(), true)? || agent,
+        )),
         DeployRequest::Authorize {
             name,
             blessing,
@@ -214,6 +217,7 @@ fn undo(root: &Path, name: &str, by: &str) -> Done {
     let by_hand = DeployRunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     run(root, name, &by_hand)
 }
@@ -230,7 +234,7 @@ fn run(root: &Path, name: &str, options: &DeployRunOptions) -> Done {
         Ran::AlreadyDeployed => {
             by_hand("already deployed");
             // Deployed is `run`'s answer; what the verify command says is told and recorded.
-            verify_and_say(root, name, options.agent, false)?;
+            verify_and_say(root, name, options.agent, options.observer.as_ref(), false)?;
         }
         Ran::Held(held, not) => by_hand(&deploy::said_held(name, &held, &not)),
         Ran::Attempted {
@@ -269,7 +273,7 @@ fn run(root: &Path, name: &str, options: &DeployRunOptions) -> Done {
             }
             let deployed = outcome == deploy::Outcome::Deployed;
             if deployed {
-                verify_and_say(root, name, options.agent, false)?;
+                verify_and_say(root, name, options.agent, options.observer.as_ref(), false)?;
             }
             return Ok(zero_if(deployed || options.agent));
         }

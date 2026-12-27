@@ -346,10 +346,13 @@ in {{
         ("provable-look", format!("{bin}/provable-look")),
         ("provable-gate-tool", format!("{bin}/provable-gate-tool")),
         ("provable-prove-far", format!("{bin}/provable-prove-far")),
-        ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
+        (
+            "provable-deploy-app",
+            format!("{bin}/provable-deploy-app run --agent --observe"),
+        ),
         (
             "provable-deploy-stack",
-            format!("{bin}/provable-deploy-stack run --agent"),
+            format!("{bin}/provable-deploy-stack run --agent --observe"),
         ),
         ("provable-deploy-want", format!("{bin}/provable-deploy-want")),
     ] {

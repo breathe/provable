@@ -1,8 +1,10 @@
 //! One attempt of a deployment: its turn, its run on record, and the call of its command.
 
 use super::{COMMIT_VARIABLE, DEFAULT_TIMEOUT, Deployment, LOG_LIMIT, REPORT_VARIABLE};
+use crate::observing::{self, Observing};
 use crate::said::cut;
 use provable_judgement::Attempted;
+use provable_observation::observer::Asked;
 use provable_records::files;
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::attempt::Effect;
@@ -105,16 +107,30 @@ pub(super) struct Attempt {
     processes: std::cell::RefCell<Vec<Process>>,
     /// What was seen of the first command.
     seen: std::cell::RefCell<BTreeMap<String, serde_json::Value>>,
+    /// What watches the first command, when it is to be watched.
+    observing: Option<Observing>,
 }
 
 impl Attempt {
     /// Begin the run of `step` (`deploy` or `verify`) for the deployment kept in `dir`. It is
-    /// on record before anything is done, so a run that is killed is found.
-    pub(super) fn begin(dir: &Path, deployment: &str, step: &'static str) -> Result<Attempt, String> {
+    /// on record before anything is done, so a run that is killed is found. `observer` is
+    /// asked to watch its command: it says only when it cannot, since an agent's output is
+    /// its log.
+    pub(super) fn begin(
+        dir: &Path,
+        deployment: &str,
+        step: &'static str,
+        observer: Option<&Asked>,
+    ) -> Result<Attempt, String> {
         let started = SystemTime::now();
         let going = Going::begin(dir, step, None)?;
         let checks = vec![step.to_owned()];
         RunRecord::begin(&DirectoryStore::new(dir), &going.run.id, started, step, checks, None)?;
+        let observing =
+            observer.map(|asked| Observing::begin(asked, &going.run.folder, std::slice::from_ref(&going.run.folder)));
+        if let Some(observing) = observing.as_ref().filter(|observing| !observing.watches()) {
+            eprintln!("provable deploy {deployment}: {}", observing.said());
+        }
         Ok(Attempt {
             dir: dir.to_path_buf(),
             going,
@@ -124,6 +140,7 @@ impl Attempt {
             began: Instant::now(),
             processes: Default::default(),
             seen: Default::default(),
+            observing,
         })
     }
 
@@ -140,6 +157,23 @@ impl Attempt {
         self.going.run.log(self.step)
     }
 
+    /// Say what was seen of the attempt's first command, `process`, in `group`.
+    fn observed(&self, observing: &Observing, place: u64, process: &Process, group: i64) {
+        let seen = observing.of(&observing::Ended {
+            place,
+            process,
+            group: Some(group),
+            own: vec![self.dir.clone(), "/nix/store".into()],
+            reads: false,
+            hidden: None,
+        });
+        let said = match seen {
+            Ok((observed, _)) => serde_json::to_value(observed).expect("plain data"),
+            Err(why) => serde_json::json!({ "not_observed": why }),
+        };
+        self.seen.borrow_mut().insert("observed".into(), said);
+    }
+
     /// Say what provable itself did, among the step's events.
     pub(super) fn say(&self, event: serde_json::Value) {
         let _ = crate::events::say(self.run_dir(), self.step, event);
@@ -149,7 +183,10 @@ impl Attempt {
     /// command's answer means and the code of its cause, and `outcome` is the answer as the
     /// deployment's own records say it. The log is held to its limit, and the attempts before
     /// it to how many are kept.
-    pub(super) fn end(self, came: (State, &str), outcome: &impl Serialize, called: &Called) {
+    pub(super) fn end(mut self, came: (State, &str), outcome: &impl Serialize, called: &Called) {
+        if let Some(observing) = self.observing.take() {
+            observing.end();
+        }
         let outcome = serde_json::to_value(outcome).expect("plain data");
         let was_called = !self.processes.borrow().is_empty();
         let (state, code) = match came {
@@ -280,6 +317,7 @@ pub(super) fn call(
     let log = attempt.log();
     // Where this call's output begins in the log: an attempt may call a command twice.
     let before = fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
+    let place = attempt.observing.as_ref().map_or(0, Observing::place);
     let started = SystemTime::now();
     let supervised = supervised(attempt, turn, command, wanted, approved, &report);
     let finished = SystemTime::now();
@@ -291,7 +329,7 @@ pub(super) fn call(
         ),
         Err(_) => (None, None, None),
     };
-    attempt.processes.borrow_mut().push(Process {
+    let process = Process {
         program: command.to_owned(),
         arguments: vec![wanted.path.clone()],
         directory: std::env::current_dir()
@@ -302,7 +340,13 @@ pub(super) fn call(
         exit_code: exit,
         signal,
         logs: vec![log.display().to_string()],
-    });
+    };
+    if let (Some(observing), Ok(supervised)) = (&attempt.observing, &supervised)
+        && attempt.processes.borrow().is_empty()
+    {
+        attempt.observed(observing, place, &process, supervised.group.into());
+    }
+    attempt.processes.borrow_mut().push(process);
     attempt.say(serde_json::json!({
         "kind": "command",
         "phase": "ended",

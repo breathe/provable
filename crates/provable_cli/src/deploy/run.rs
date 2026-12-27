@@ -10,6 +10,7 @@ use super::{
 use crate::hold;
 use provable_effect::service;
 use provable_judgement::{Because, Before, Came, MayNotDeploy, NotDue, Place, count_attempt, judge_due};
+use provable_observation::observer::Asked;
 use provable_records::files::replace_json;
 use provable_steps::timestamp;
 use std::fs;
@@ -96,6 +97,8 @@ pub struct RunOptions {
     pub agent: bool,
     /// Call the command even when the wanted path is recorded as deployed.
     pub force: bool,
+    /// Who watches the commands it calls, the verify command that follows included.
+    pub observer: Option<Asked>,
 }
 
 /// Converge: call the command with the wanted path, unless it is deployed and nothing is pending.
@@ -177,7 +180,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     };
 
     // The attempt, as a run of one step that can be read while it lasts.
-    let attempt = Attempt::begin(&dir, name, "deploy")?;
+    let attempt = Attempt::begin(&dir, name, "deploy", options.observer.as_ref())?;
     attempt.say(serde_json::json!({ "kind": "due", "why": because }));
     // Until this one has ended, it is the one that says that what is in place is not known.
     for (run, ..) in &left {

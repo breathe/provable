@@ -102,11 +102,12 @@ fn what_a_deployment_verified_is_published_signed() {
     let by_hand = RunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     let proven = |wanted: Deployment| {
         want(&root, &wanted).unwrap();
         run(&root, "phones", &by_hand).unwrap();
-        match verify(&root, "phones", false).unwrap() {
+        match verify(&root, "phones", false, None).unwrap() {
             Verified::Attempted {
                 outcome: Proof::Verified,
                 published,
@@ -246,6 +247,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
     let agent = RunOptions {
         agent: true,
         force: false,
+        observer: None,
     };
     let poll = Duration::from_millis(20);
     let at_once = Duration::from_millis(500);
@@ -363,6 +365,7 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
     let by_hand = RunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     let waiting = WaitOptions {
         commit: None,
@@ -371,7 +374,7 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
         poll: std::time::Duration::from_millis(20),
     };
     let nothing = |why: &str| {
-        let Verified::Nothing(said) = crate::deploy::verify(&root, "app", false).unwrap() else {
+        let Verified::Nothing(said) = crate::deploy::verify(&root, "app", false, None).unwrap() else {
             panic!("the verify command ran")
         };
         assert!(said.contains(why), "{said}");
@@ -400,12 +403,12 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
         outcome,
         record: Some(_),
         ..
-    } = crate::deploy::verify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false, None).unwrap()
     else {
         panic!()
     };
     assert_eq!(outcome, Proof::NotYet);
-    let Verified::Attempted { record: None, .. } = crate::deploy::verify(&root, "app", true).unwrap() else {
+    let Verified::Attempted { record: None, .. } = crate::deploy::verify(&root, "app", true, None).unwrap() else {
         panic!()
     };
     assert_eq!((verified(), records()), (2, 1));
@@ -425,7 +428,7 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
         record: Some(file),
         output,
         ..
-    } = crate::deploy::verify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false, None).unwrap()
     else {
         panic!()
     };
@@ -443,12 +446,12 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
     assert!(now.verified);
     // Asked again with the same answer: the command runs, since a place can change, and no
     // record is added.
-    crate::deploy::verify(&root, "app", true).unwrap();
+    crate::deploy::verify(&root, "app", true, None).unwrap();
     assert_eq!((verified(), records()), (4, 2));
 
     // A place stops running it: a third record, and `wait --verified` ends early saying so.
     answer("1");
-    crate::deploy::verify(&root, "app", true).unwrap();
+    crate::deploy::verify(&root, "app", true, None).unwrap();
     assert_eq!(records(), 3);
     let now = status(&root, "app").unwrap();
     assert!(now.done && !now.verified);
@@ -463,7 +466,7 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
     assert!(!status(&root, "app").unwrap().verified);
     run(&root, "app", &by_hand).unwrap();
     assert!(!status(&root, "app").unwrap().verified);
-    crate::deploy::verify(&root, "app", false).unwrap();
+    crate::deploy::verify(&root, "app", false, None).unwrap();
     assert!(status(&root, "app").unwrap().verified);
 
     // A folder a newer provable wrote is refused, by every command.
@@ -473,7 +476,7 @@ fn a_deployed_path_is_verified_by_its_verify_command() {
     for refused in [
         status(&root, "app").map(drop),
         run(&root, "app", &by_hand).map(drop),
-        crate::deploy::verify(&root, "app", false).map(drop),
+        crate::deploy::verify(&root, "app", false, None).map(drop),
         want(&root, &wanting("/nix/store/four", None)).map(drop),
     ] {
         assert!(refused.is_err_and(|e| e.contains("written by a newer provable")));
@@ -501,6 +504,7 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
     let agent = RunOptions {
         agent: true,
         force: false,
+        observer: None,
     };
     assert!(status(&root, "app").unwrap().done);
     assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
@@ -511,6 +515,7 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
     let forced = RunOptions {
         agent: false,
         force: true,
+        observer: None,
     };
     run(&root, "app", &forced).unwrap();
     let mut runs: Vec<_> = fs::read_dir(root.join("app/runs"))
@@ -581,6 +586,7 @@ fn a_deployments_run_says_what_became_of_what_was_in_place() {
         let forced = RunOptions {
             agent: false,
             force: true,
+            observer: None,
         };
         run(&root, "app", &forced).unwrap();
         provable_steps::runs::newest(&root.join("app")).unwrap().remove(0)
@@ -668,6 +674,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     let by_hand = RunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     let waiting = |commit: Option<&str>| WaitOptions {
         commit: commit.map(str::to_owned),
@@ -710,6 +717,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         &RunOptions {
             agent: true,
             force: false,
+            observer: None,
         },
     )
     .unwrap() else {
@@ -772,6 +780,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         &RunOptions {
             agent: false,
             force: true,
+            observer: None,
         },
     )
     .unwrap() else {
@@ -958,14 +967,17 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         RunOptions {
             agent: false,
             force: false,
+            observer: None,
         },
         RunOptions {
             agent: false,
             force: true,
+            observer: None,
         },
         RunOptions {
             agent: true,
             force: false,
+            observer: None,
         },
     );
     let signing = Signing {
@@ -1446,6 +1458,7 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         let by_hand = RunOptions {
             agent: false,
             force: false,
+            observer: None,
         };
         match run_fetching(&root, "app", &by_hand, &fetch).unwrap() {
             Ran::Attempted { outcome, output, .. } => (outcome, output),
@@ -1871,6 +1884,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
     let by_hand = RunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     assert!(matches!(
         run(&root, "configuration", &by_hand).unwrap(),
@@ -1879,7 +1893,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
             ..
         }
     ));
-    verify(&root, "configuration", false).unwrap();
+    verify(&root, "configuration", false, None).unwrap();
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         "switch /nix/store/x-system c0ffee\nverify /nix/store/x-system c0ffee\n"
@@ -1943,12 +1957,13 @@ fn a_detached_verify_is_started_by_the_service_manager() {
         &RunOptions {
             agent: false,
             force: false,
+            observer: None,
         },
     )
     .unwrap();
     let Verified::Attempted {
         outcome, exit, output, ..
-    } = crate::deploy::verify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false, None).unwrap()
     else {
         panic!("the verify command was not called")
     };

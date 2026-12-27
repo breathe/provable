@@ -27,6 +27,7 @@
 use crate::cache::CacheConfig;
 use crate::locks;
 use crate::nix::Nix;
+use crate::observing::Observing;
 use crate::passes::Records;
 use crate::report::Report;
 use crate::roots;
@@ -287,25 +288,6 @@ impl Taken {
     }
 }
 
-/// The machine's observer, started before any step and held to the run's end: `run`'s steps
-/// make programs in its scratch, and in the cache with their build folders and outputs. One
-/// that cannot watch does not stop the run; each step says why it was not observed.
-fn observing(asked: &provable_observation::observer::Asked, run: &str, run_dir: &Path, cache: &Path) -> Observing {
-    let under = [scratch::run_folder(run), cache.to_path_buf()];
-    let started = provable_observation::observer::Observer::start(asked, run_dir, &under);
-    let started = started.map_err(|why| format!("{asked}: {why}"));
-    match &started {
-        Ok(observer) => eprintln!(
-            "provable prove: observed by {} {} (ready in {:.1}s)",
-            observer.name, observer.version, observer.ready_seconds
-        ),
-        Err(why) => eprintln!("provable prove: not observed: {why}"),
-    }
-    started
-}
-
-pub(crate) type Observing = Result<provable_observation::observer::Observer, String>;
-
 /// Hold what the checks of `run` read, to the run's end, whatever collects: it is in the
 /// store because the evaluation copied it there, and nothing else holds it. Inputs that a
 /// derivation makes are not there yet, and are built as their check starts. A run whose root
@@ -374,10 +356,16 @@ fn check_begun(
         let (cache, state) = (options.cache.root.clone(), state.to_path_buf());
         *publishing = Some(std::thread::spawn(move || publish_status(&cache, &state)));
     }
+    // The run's steps make programs in its scratch, and in the cache with their build folders
+    // and outputs.
+    let under = [scratch::run_folder(run), options.cache.root.clone()];
     let observing = options
         .observer
         .as_ref()
-        .map(|asked| observing(asked, run, &run_dir, &options.cache.root));
+        .map(|asked| Observing::begin(asked, &run_dir, &under));
+    if let Some(observing) = &observing {
+        eprintln!("provable prove: {}", observing.said());
+    }
 
     // A run that makes or reads outputs lets go of the ones a check held before, which
     // another run in this checkout may be reading: one such run at a time, held to the end.
@@ -394,10 +382,7 @@ fn check_begun(
         true => Some(locks::run_lock(&options.cache.root, holder, run).map_err(|e| e.to_string())),
     };
     // A recheck runs one step at a time, since it spends a time it is given check by check.
-    // So does a run whose observer follows processes that descend from no step's command:
-    // which step one is of is told only by when it ran.
-    let in_turn = |observing: &Observing| observing.as_ref().is_ok_and(|observer| !observer.by_descent());
-    let alone = manner.until.is_some() || observing.as_ref().is_some_and(in_turn);
+    let alone = manner.until.is_some() || observing.as_ref().is_some_and(Observing::in_turn);
     let steps = Steps {
         nix,
         options,
@@ -424,11 +409,8 @@ fn check_begun(
     };
     let mut going = Going::beside(given);
     steps.run(&mut going, observing.as_ref())?;
-    // The observer's lease ends with the run: it stops watching and says its last.
-    if let Some(Ok(observer)) = observing
-        && !observer.end()
-    {
-        eprintln!("provable prove: the observer ended without its last line; what it wrote is kept as it is");
+    if let Some(observing) = observing {
+        observing.end();
     }
     // A measurement read at a commit may be what its claims waited for.
     let claims = taken

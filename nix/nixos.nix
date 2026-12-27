@@ -215,7 +215,7 @@ in
     observe = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch the checks this machine runs of itself: for each repository it gates and each it proves for. Each step then records what its processes read and used, or why that was not seen. It costs some time, and changes no result.";
+      description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch what this machine runs of itself: the checks of each repository it gates or proves for, and the commands of its deployments. Each step then records what its processes read and used, or why that was not seen. It costs some time, and changes no result.";
     };
     deployments = own.option;
     deploy = import ./deploy_channel_options.nix { inherit lib; };
@@ -330,7 +330,7 @@ in
                 };
                 serviceConfig = {
                   Type = "oneshot";
-                  ExecStart = "${current}/provable-deploy-${name} run --agent";
+                  ExecStart = "${current}/provable-deploy-${name} run --agent${lib.optionalString cfg.observe " --observe"}";
                 };
               }
             )

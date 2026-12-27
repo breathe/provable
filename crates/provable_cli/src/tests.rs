@@ -1240,6 +1240,7 @@ fn deploys(root: &Path, name: &str, repository: Option<&Path>, target: &str, com
         &crate::deploy::RunOptions {
             agent: true,
             force: false,
+            observer: None,
         },
     )
     .unwrap();

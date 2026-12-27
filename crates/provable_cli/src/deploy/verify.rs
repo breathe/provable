@@ -6,6 +6,7 @@ use super::{Deployed, Deployment, NOT_YET, folder, machine_routes, read_json, re
 use provable_effect::verified::{self, VerifiedRef};
 use provable_effect::{refs, signing};
 use provable_judgement::{Before, count_attempt};
+use provable_observation::observer::Asked;
 use provable_records::Schema;
 use provable_records::files::replace_json;
 use provable_steps::{State, timestamp};
@@ -115,8 +116,8 @@ pub enum Verified {
 /// Prove the deployment: call the verify command with the wanted path, when that path is
 /// deployed. It runs each time it is asked, since a place can change after it was proven; a
 /// record is written only when its answer for the path changes. Under the deployment's lock,
-/// so never while the deploy command runs.
-pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> {
+/// so never while the deploy command runs. `observer` is asked to watch the command.
+pub fn verify(root: &Path, name: &str, agent: bool, observer: Option<&Asked>) -> Result<Verified, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _turn = turn(&dir, name)?;
@@ -133,7 +134,7 @@ pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> 
         return Ok(Verified::Nothing("the wanted path is not deployed yet".into()));
     };
 
-    let attempt = Attempt::begin(&dir, name, "verify")?;
+    let attempt = Attempt::begin(&dir, name, "verify", observer)?;
     let called = call(&attempt, None, verify, &wanted, None);
     let outcome = Proof::of(&called);
     attempt.end(outcome.state(), &outcome, &called);

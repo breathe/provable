@@ -545,6 +545,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
             &RunOptions {
                 agent: true,
                 force: false,
+                observer: None,
             },
         )
         .unwrap();

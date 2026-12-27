@@ -2,6 +2,7 @@
 
 use crate::deploy::{self, Deployment, RunOptions, WaitOptions};
 use crate::given::Given;
+use provable_observation::observer::Asked;
 use std::time::Duration;
 
 #[allow(clippy::large_enum_variant)]
@@ -10,7 +11,8 @@ pub enum DeployRequest {
     /// As `Want`, with the commit and the path read from a channel when it is asked.
     WantOffered(Deployment, crate::offered::From, Option<String>),
     Run(String, RunOptions),
-    Verify(String, bool),
+    /// Whether it is the agent that asks, and who watches the command.
+    Verify(String, bool, Option<Asked>),
     Status(String),
     Wait(String, WaitOptions),
     /// An approval of the held id, or a blessing of a scope: the id or scope, for how long,
@@ -41,12 +43,14 @@ pub(super) fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, Stri
             let options = RunOptions {
                 agent: given.flag("--agent"),
                 force: given.flag("--force"),
+                observer: super::observer(&mut given)?,
             };
             Ok(DeployRequest::Run(name(given)?, options))
         }
         "verify" => {
             let agent = given.flag("--agent");
-            Ok(DeployRequest::Verify(name(given)?, agent))
+            let observer = super::observer(&mut given)?;
+            Ok(DeployRequest::Verify(name(given)?, agent, observer))
         }
         "status" => Ok(DeployRequest::Status(name(given)?)),
         "approve" | "bless" => {

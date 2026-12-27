@@ -27,6 +27,8 @@ deploy want`, which the machine's configuration runs.
   --agent                run, verify: for a program that calls again and again. It keeps
                          to the retry interval, does not call a command that is held,
                          prints only what is new and always exits 0
+  --observe              run, verify: have what its commands do watched, as `provable
+  --observer PROGRAM     prove` has its checks: by this machine's collector, or by PROGRAM
   --commit COMMIT        wait: for this commit or a later one; where a channel is asked, one
                          its gate admitted. Default: whatever is wanted now, which can be
                          older than a commit just admitted

@@ -88,13 +88,13 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--verified-authority NAME] [--routes FILE] [--verified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy want NAME --channel URL --project PROJECT --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
-       provable deploy run NAME [--force] [--agent]
+       provable deploy run NAME [--force] [--agent] [--observe | --observer PROGRAM]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy confirm NAME --id ID [--by WHO]
        provable deploy revoke NAME [--by WHO]
        provable deploy undo NAME [--by WHO]
-       provable deploy verify NAME [--agent]
+       provable deploy verify NAME [--agent] [--observe | --observer PROGRAM]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--verified] [--timeout SECONDS]
        provable authority seal [--helper PROGRAM] --out FILE

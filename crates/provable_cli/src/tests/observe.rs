@@ -2322,11 +2322,12 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         &RunOptions {
             agent: false,
             force: false,
+            observer: None,
         },
     )
     .unwrap();
     let verified = || {
-        let Verified::Attempted { outcome, .. } = crate::deploy::verify(&root, "phone", true).unwrap() else {
+        let Verified::Attempted { outcome, .. } = crate::deploy::verify(&root, "phone", true, None).unwrap() else {
             panic!("the verify command ran")
         };
         outcome
@@ -2396,4 +2397,90 @@ fn each_command_of_a_gates_turn_is_watched_when_the_turn_is() {
         let each = ["take", "due", "landed"].map(|name| (name, expected.clone()));
         assert_eq!(watched, each);
     }
+}
+
+/// A deployment's deploy command and its verify command are watched when that is asked, and
+/// the step of each says what its processes opened, and that the store and the deployment's
+/// own folder are not listed. One whose observer cannot watch goes on all the same.
+#[test]
+fn a_deployments_commands_are_watched_when_asked() {
+    use crate::deploy::{Ran, RunOptions, Verified, run, status, verify, want};
+    let all = tempfile::tempdir().unwrap();
+    let root = all.path().join("state");
+    deploys(&root, "app", None, "main", "c0ffee", "exit 0");
+    let dir = root.join("app").canonicalize().unwrap();
+    // A command that waits until its observer has written what it saw of it, and the observer.
+    let probe = provable_observation::observer::probe_name();
+    let watched = |step: &str, opened: &str| {
+        let (started, seen) = (all.path().join(format!("{step}-started")), all.path().join(step));
+        let command = acts(
+            all.path(),
+            &format!("{step}-command"),
+            &[
+                &format!("write {} yes", started.display()),
+                &format!("await {}", seen.display()),
+            ],
+        );
+        let open = |pid: &str, path: &str| {
+            format!(r#"append $4 {{"kind":"open","at_ms":$NOW_MS,"pid":{pid},"path":"{path}","mode":"r"}}"#)
+        };
+        let observer = acts(
+            all.path(),
+            &format!("{step}-observer"),
+            &[
+                r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true}"#,
+                "parent logs $4",
+                &open("$2", &format!("$logs/{probe}")),
+                &format!("await {}", started.display()),
+                r#"append $4 {"kind":"fork","at_ms":$NOW_MS,"pid":4242,"ppid":$2}"#,
+                &open("4242", opened),
+                &open("4242", "/nix/store/app/bin/app"),
+                &open("4242", &format!("{}/wanted.json", dir.display())),
+                &format!("write {} yes", seen.display()),
+                "sleep 0.3",
+                r#"append $4 {"kind":"mark","at_ms":$NOW_MS}"#,
+                "await-input",
+                r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":5}"#,
+            ],
+        );
+        (command, Asked::Program(observer.into()))
+    };
+    let (install, installs) = watched("deploy", "/etc/one");
+    let (look, looks) = watched("verify", "/etc/two");
+    let mut wanted = status(&root, "app").unwrap().wanted.unwrap();
+    wanted.commit = "beef".into();
+    wanted.path = "/nix/store/app-beef".into();
+    wanted.command = install;
+    wanted.verify = Some(look);
+    want(&root, &wanted).unwrap();
+    let observed = |step: &str| {
+        let runs = provable_steps::runs::newest(&dir).unwrap();
+        let ended = runs.iter().find_map(|run| run.step(step).unwrap()).unwrap();
+        ended.read().unwrap().output["observed"].clone()
+    };
+    let options = RunOptions {
+        agent: false,
+        force: true,
+        observer: Some(installs),
+    };
+    assert!(matches!(run(&root, "app", &options).unwrap(), Ran::Attempted { .. }));
+    assert!(matches!(
+        verify(&root, "app", false, Some(&looks)).unwrap(),
+        Verified::Attempted { .. }
+    ));
+    for (step, opened) in [("deploy", "/etc/one"), ("verify", "/etc/two")] {
+        let seen = observed(step);
+        assert_eq!((&seen["observer"], &seen["processes"]), (&"scripted".into(), &1.into()));
+        let listed = seen.to_string();
+        assert!(listed.contains(opened), "{listed}");
+        assert!(
+            !listed.contains("wanted.json") && !listed.contains("app/bin"),
+            "{listed}"
+        );
+    }
+
+    let nobody = Asked::Program("/nowhere/watch".into());
+    verify(&root, "app", false, Some(&nobody)).unwrap();
+    let why = observed("verify")["not_observed"].clone();
+    assert!(why.as_str().unwrap().starts_with("/nowhere/watch: "), "{why}");
 }

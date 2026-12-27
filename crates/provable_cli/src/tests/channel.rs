@@ -1606,6 +1606,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             &crate::deploy::RunOptions {
                 agent: false,
                 force: false,
+                observer: None,
             },
         )
         .unwrap();

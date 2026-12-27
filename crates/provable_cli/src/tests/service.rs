@@ -1029,6 +1029,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     let by_hand = RunOptions {
         agent: false,
         force: false,
+        observer: None,
     };
     let deploy = |path: &str, service: &str| {
         want(&root, &wanting(path, service)).unwrap();

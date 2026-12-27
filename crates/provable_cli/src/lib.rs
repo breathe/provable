@@ -43,6 +43,7 @@ pub mod locks;
 pub mod machine;
 pub mod nix;
 pub mod objects;
+pub mod observing;
 pub mod offered;
 pub mod old_runs;
 pub mod outputs;

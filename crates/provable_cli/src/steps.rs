@@ -1,8 +1,9 @@
 //! The steps of a run: which there are, when each starts, and what is recorded as it ends.
 //! How one is made is in [`crate::step`].
 
-use crate::check::{Observing, Options, Taken, Within};
+use crate::check::{Options, Taken, Within};
 use crate::nix::Nix;
+use crate::observing::{self, Observing};
 use crate::passes::{Records, system_updated};
 use crate::phases::Phases;
 use crate::report::Outcome;
@@ -16,7 +17,6 @@ use provable_judgement::keying::{
 };
 use provable_judgement::order::{before, each_source, producers};
 use provable_judgement::{Consumed, Pass, Tally, find_pass, read_manifest, rechecked, seen_since};
-use provable_observation::observer::Commanded;
 use provable_records::{Name, Store, files};
 use provable_steps::{Cause, State, StepRecord};
 use serde_json::json;
@@ -196,7 +196,7 @@ impl<'a> Steps<'a> {
             loop {
                 self.learn(going);
                 for index in going.next(self.capacity) {
-                    let place = observing.map_or(0, |observing| observing.as_ref().map_or(0, |by| by.place()));
+                    let place = observing.map_or(0, Observing::place);
                     threads.insert(index, self.start(scope, going, index, place, sender.clone())?);
                 }
                 if going.running.is_empty() {
@@ -464,35 +464,20 @@ impl<'a> Steps<'a> {
         let Some(process) = record.processes.first() else {
             return;
         };
-        let started = provable_steps::millis(&process.started);
-        let seen = observing.as_ref().map_err(String::clone).and_then(|observer| {
-            let started = started.ok_or("the step does not say when its command started")?;
-            // Where steps run beside one another, the step is what descends from its command.
-            let leader = match observer.by_descent() {
-                true => Some(leader(record).ok_or("the step does not say which process its command was")?),
-                false => None,
-            };
-            let ended = process.ended.as_deref().and_then(provable_steps::millis);
-            let named = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
-            let own = [
+        // What the step's confinement hid: a read there that failed is one it refused. All
+        // but what is named.
+        let named = record.output.get("reads").and_then(|reads| reads.as_str()) == Some("named");
+        let seen = observing.of(&observing::Ended {
+            place,
+            process,
+            group: record.observed("supervision")["group"].as_i64(),
+            own: vec![
                 scratch::step_folder(self.run, &spec.name),
                 self.options.cache.root.clone(),
                 PathBuf::from(self.nix.store()),
-            ]
-            .map(named);
-            // The folder the command worked in, as the system names it.
-            let worked = named(PathBuf::from(&process.directory));
-            // What the step's confinement hid: a read there that failed is one it refused.
-            // All but what is named.
-            let reads = record.output.get("reads").and_then(|reads| reads.as_str());
-            let hidden = (reads == Some("named")).then(|| Path::new("/"));
-            let ran = Commanded {
-                place,
-                leader,
-                started_ms: started,
-                ended_ms: ended.unwrap_or(started),
-            };
-            observer.step(&ran, &own, Some(&worked), hidden)
+            ],
+            reads: true,
+            hidden: named.then(|| Path::new("/")),
         });
         let passed = process.exit_code == Some(0);
         match seen {
@@ -508,14 +493,6 @@ impl<'a> Steps<'a> {
             Err(why) => record.observe("observed", json!({ "not_observed": why })),
         }
     }
-}
-
-/// The process a step's command was, which its process group is named for. None for one that
-/// the machine's service manager started, or that never started.
-fn leader(record: &StepRecord) -> Option<i64> {
-    record.observed("supervision")["group"]
-        .as_i64()
-        .filter(|group| *group > 0)
 }
 
 /// The next step to end. A step's thread that ended without saying so panicked: its panic is
