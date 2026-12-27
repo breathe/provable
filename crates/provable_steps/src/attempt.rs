@@ -25,6 +25,11 @@ use std::time::{Duration, SystemTime};
 pub trait Work: Clone + Serialize + DeserializeOwned {
     /// The kind, as its records name it.
     const KIND: &'static str;
+    /// The form of its beginning's record. A field that one kind alone gains makes a version
+    /// that only that kind is written as, so what reads the others goes on reading them.
+    const SCHEMA: &'static str = "provable.attempt.v2";
+    /// The earlier forms that are still read as this one.
+    const BEFORE: &'static [&'static str] = &[];
     /// What came of it, beside what each says of its end.
     type Found: Clone + Serialize + DeserializeOwned;
 }
@@ -44,8 +49,9 @@ pub struct Began<W> {
     pub work: W,
 }
 
-impl<W> Schema for Began<W> {
-    const SCHEMA: &'static str = "provable.attempt.v2";
+impl<W: Work> Schema for Began<W> {
+    const SCHEMA: &'static str = W::SCHEMA;
+    const BEFORE: &'static [&'static str] = W::BEFORE;
 }
 
 /// What became of what an attempt changes.

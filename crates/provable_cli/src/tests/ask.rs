@@ -1,6 +1,7 @@
 //! What machines ask of each other, and how each answers (`crate::ask`, `crate::reach`).
 
 use super::*;
+use provable_judgement::Reason;
 
 /// Real Nix and Git: the job that answers what a gate elsewhere waits on. It proves the
 /// commit a signed request names, from a checkout of its own, once; takes each request that
@@ -1129,7 +1130,7 @@ fn the_gate_waits_for_another_systems_passes() {
     // that it was met. How long an answer took is read from the record afterwards.
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(report.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v8");
+    assert_eq!(recorded["schema"], "provable.admission.v9");
     let kept = &recorded["waited"][0];
     assert_eq!(
         (&kept["system"], &kept["what"], &kept["met"]),
@@ -1165,6 +1166,7 @@ fn the_gate_waits_for_another_systems_passes() {
     assert!(!report.admission.admitted, "{:#?}", report.admission);
     let why = report.admission.requirements[0].why.clone().unwrap();
     assert!(why.starts_with("its pass cannot be read: "), "{why}");
+    assert_eq!(reason(&report), Some(Reason::Unreadable));
     let waited = &report.waited[0];
     assert!(waited.passes && !waited.held, "{waited:?}");
     assert!(
@@ -1277,6 +1279,7 @@ fn the_gate_waits_for_another_systems_passes() {
     let why = report.admission.requirements[0].why.clone().unwrap();
     let says = format!("answered at {} that nothing is unmet there", answered.admission.at);
     assert!(why.contains(&says) && !why.contains("had not answered"), "{why}");
+    assert_eq!(reason(&report), Some(Reason::NotShared));
     assert!(waited.said.as_deref().unwrap().contains(&says), "{waited:?}");
     // Told to stop while it waits, a gate stops: it judges nothing, so records no admission
     // that a reader would take for a refusal, and what it asked for stands.
@@ -1332,6 +1335,7 @@ fn the_gate_waits_for_another_systems_passes() {
         why.contains("no machine of other-system said it has the request"),
         "{why}"
     );
+    assert_eq!(reason(&report), Some(Reason::NotRun));
     // The machine that builds for it says so when it takes the request, signed where its
     // passes are shared, once. The gate that waits then says a machine is working on it,
     // and since when: silence from a machine at work, and no longer anyone's guess.
@@ -1362,6 +1366,7 @@ fn the_gate_waits_for_another_systems_passes() {
             && why.contains(&report.waited[0].silence()),
         "{why}"
     );
+    assert_eq!(reason(&report), Some(Reason::NoAnswer));
     *nix.system.borrow_mut() = "other-system".into();
     assert_eq!(crate::answer::taking(&nix, &taking, None), Ok(true));
     assert_eq!(crate::answer::taking(&nix, &taking, None), Ok(false), "said once");
@@ -1452,6 +1457,7 @@ fn the_gate_waits_for_another_systems_passes() {
         why.starts_with("the machine of other-system that was asked says it is not met there: "),
         "{why}"
     );
+    assert_eq!(reason(&report), Some(Reason::Failed));
     // Which tests failed there is read from what the step said of each, into the type it
     // was sent as: the one that failed by name, and nothing a log line merely looks like.
     // What said it was a test event and does not read as one is counted, not passed over.
@@ -1494,4 +1500,9 @@ fn a_machine_says_what_it_knows_of_itself_in_one_file() {
         why.contains("machine.json") && why.contains("provable.machine.v1"),
         "{why}"
     );
+}
+
+/// Why the first thing `report`'s gate required is not met, in its one word.
+fn reason(report: &crate::gate::GateReport) -> Option<Reason> {
+    report.admission.requirements[0].reason
 }

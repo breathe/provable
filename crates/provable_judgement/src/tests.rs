@@ -854,6 +854,7 @@ fn a_missing_pass_is_explained_by_whose_system_the_check_is_of() {
         let missing = Missing {
             key: &key,
             explained,
+            failed: false,
             system,
             local_system: "here",
             shared_in,

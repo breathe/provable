@@ -480,3 +480,65 @@ fn a_shallow_clone_does_not_say_that_a_branch_lacks_a_commit() {
     run_in(shallow.path(), "git", &["fetch", "-q", "--unshallow"]);
     assert_eq!(has(&place.commits[0]), Ok(true));
 }
+
+/// A refusal says of each thing that is not met why, in one word a program can go by
+/// (docs/design.md, The gate), and `show attempt` says the same of the attempt it ended: one
+/// that failed, one that nobody has run, and one that waits for a check that has no pass are
+/// not one kind of absence.
+#[test]
+fn an_attempt_says_in_a_word_why_each_requirement_was_not_met() {
+    use provable_judgement::Reason;
+    let place = Place::new();
+    let store = PathBuf::from(place.nix.store());
+    let source = store.join("source");
+    fs::create_dir(&source).unwrap();
+    let passes = acts(&store, "pass", &[]);
+    let makes = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("makes", &passes, &source)
+    };
+    let uses = Spec {
+        consumes: [("MADE".to_owned(), "makes".to_owned())].into(),
+        ..spec("uses", &passes, &source)
+    };
+    let fails = spec("fails", &acts(&store, "fail", &["exit 3"]), &source);
+    *place.nix.specs.borrow_mut() = vec![fails, makes, uses];
+    *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
+    place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
+    // Of another system, so that the attempt has nothing to run here and is judged.
+    let named = ["fails", "makes", "uses", "undeclared"].map(str::to_owned).to_vec();
+    place.nix.targets.borrow_mut().get_mut("main").unwrap().checks = [("other-system".to_owned(), named)].into();
+    // What a machine of that system would have in the folder it judges from.
+    let ran = |only: &str| {
+        *place.nix.system.borrow_mut() = "other-system".into();
+        let options = Options {
+            only: vec![only.to_owned()],
+            ..plain_options(&place.state)
+        };
+        let report = check(&place.nix, &options).unwrap();
+        *place.nix.system.borrow_mut() = "test-system".into();
+        report.all_passed()
+    };
+    assert!(!ran("fails"));
+
+    let ended = place.admit("refused", 0).unwrap();
+    assert_eq!(ended.found.came, Came::Refused, "{ended:#?}");
+    let shown = place.show(Some("refused")).unwrap();
+    let unmet: Vec<_> = shown.unmet.iter().map(|r| (r.name.as_str(), r.reason)).collect();
+    let expected = [
+        ("fails", Some(Reason::Failed)),
+        ("makes", Some(Reason::NotRun)),
+        ("uses", Some(Reason::Blocked)),
+        ("undeclared", None),
+    ];
+    assert_eq!(unmet, expected, "{:#?}", shown.unmet);
+    assert!(shown.unmet.iter().all(|r| r.why.is_some()));
+    assert_eq!(shown.unread, None);
+    let printed = serde_json::to_value(&shown).unwrap();
+    assert_eq!(printed["unmet"][1]["reason"], "not_run");
+
+    // An admission that is gone is said to be, and is not a refusal with nothing unmet.
+    fs::remove_file(place.state.join(ended.found.admission.unwrap())).unwrap();
+    let gone = place.show(Some("refused")).unwrap();
+    assert!(gone.unmet.is_empty() && gone.unread.unwrap().contains("is not there"));
+}

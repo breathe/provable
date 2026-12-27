@@ -57,6 +57,7 @@ fn a_record_says_its_kind_and_its_facts_side_by_side() {
             Act {
                 act: "stopped".into(),
                 by: "one".into(),
+                check: None,
             },
         )
         .unwrap();
@@ -67,7 +68,7 @@ fn a_record_says_its_kind_and_its_facts_side_by_side() {
     assert_eq!(
         (&began["schema"], &began["kind"], &began["of"], &began["act"]),
         (
-            &"provable.attempt.v2".into(),
+            &"provable.attempt.v3".into(),
             &"service".into(),
             &"app".into(),
             &"stopped".into()

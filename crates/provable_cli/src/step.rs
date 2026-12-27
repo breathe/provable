@@ -294,7 +294,15 @@ impl Step<'_> {
 
     /// Whom a wait is for: this step, as it says itself to whoever waits for it.
     pub(crate) fn purpose(&self) -> String {
-        format!("check {} in run {}", self.spec.name, self.run)
+        self.of_check().to_string()
+    }
+
+    /// This step, as a record outside the run names it.
+    pub(crate) fn of_check(&self) -> provable_steps::service::OfCheck {
+        provable_steps::service::OfCheck {
+            run: self.run.to_owned(),
+            step: self.spec.name.clone(),
+        }
     }
 
     /// The check's root folder is used now, reused or not, so what it holds outlives it by

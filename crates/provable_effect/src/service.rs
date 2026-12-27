@@ -30,7 +30,7 @@
 use provable_judgement::{Answer, MayNotStop, MayStop, judge_stop};
 use provable_steps::attempt::Effect;
 use provable_steps::held::{Held, lent, lock_file, say, since_left, taken};
-use provable_steps::service::{Attempts, Began, Open};
+use provable_steps::service::{Attempts, Began, OfCheck, Open};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write as _;
@@ -1136,7 +1136,7 @@ pub fn runs_again(service: &Registered) -> Result<&'static str, Away> {
 pub fn borrow(
     name: &str,
     mode: Mode,
-    purpose: &str,
+    check: &OfCheck,
     on_wait: &mut dyn FnMut(Option<&Holder>),
 ) -> Result<Borrowed, String> {
     let Some(service) = registered(name)? else {
@@ -1148,8 +1148,9 @@ pub fn borrow(
             turn: None,
         });
     };
-    let turn = Held::new(locked(&service.label, purpose, on_wait)?);
-    if let Some(settled) = settle(&service, purpose)? {
+    let purpose = check.to_string();
+    let turn = Held::new(locked(&service.label, &purpose, on_wait)?);
+    if let Some(settled) = settle(&service, &purpose)? {
         eprintln!("provable: {settled}");
     }
     healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
@@ -1168,7 +1169,7 @@ pub fn borrow(
         // and nothing says so, or nothing would start it. A stop that fails half way is put
         // right by the keeper, which is let go without the word.
         let open = acts(name)?
-            .act(STOPPED, purpose)
+            .act_for(STOPPED, check)
             .map_err(|why| format!("the service {name} was not stopped, since that could not be recorded: {why}"))?;
         let keeper = match Keeper::start(name, &turn) {
             Ok(keeper) => keeper,

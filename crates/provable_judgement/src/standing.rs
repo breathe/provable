@@ -6,7 +6,7 @@
 //! decides. A caller finds the pass and those runs, here or where another machine shared
 //! them; what they come to is decided here, where nothing can run.
 
-use crate::{Key, Pass, Requirement, Reuse, pass_name};
+use crate::{Key, Pass, Reason, Requirement, Reuse, pass_name};
 use std::collections::BTreeSet;
 
 /// What runs of a check again under a key come to.
@@ -104,6 +104,8 @@ pub struct Missing<'a> {
     /// How the check's key compares with its nearest earlier pass here, or why that could
     /// not be worked out.
     pub explained: Result<Reuse, String>,
+    /// Whether its newest run under the key, on this machine, failed.
+    pub failed: bool,
     /// The system the check is required of, and the system of this machine.
     pub system: &'a str,
     pub local_system: &'a str,
@@ -118,6 +120,11 @@ pub struct Missing<'a> {
 pub fn judge_missing(unmet: Requirement, missing: &Missing) -> Requirement {
     let mut requirement = unmet;
     let (system, elsewhere) = (missing.system, missing.system != missing.local_system);
+    requirement.reason = Some(match missing.failed {
+        true => Reason::Failed,
+        false if elsewhere && missing.unshared.is_some() => Reason::Unreadable,
+        false => Reason::NotRun,
+    });
     // A check of another system is compared with nothing here: the nearest pass this
     // machine has is one of its own system, and what differs from it says nothing of why
     // none is shared.
@@ -166,6 +173,7 @@ pub fn judge_pass(unmet: Requirement, found: &Found) -> Requirement {
         requirement.why = Some(format!(
             "its pass was made on another machine, and what was seen of it since cannot be read: {unseen}"
         ));
+        requirement.reason = Some(Reason::Unreadable);
         return requirement;
     }
     // The newest run under the key decides. A pass whose latest run failed is no evidence
@@ -184,6 +192,7 @@ pub fn judge_pass(unmet: Requirement, found: &Found) -> Requirement {
              runs since its pass failed; run provable prove {} again, and fix what makes it differ",
             pass.run, seen.failed, seen.runs, found.check
         ));
+        requirement.reason = Some(Reason::Failed);
         return requirement;
     }
     // A target may take only passes made under provable's own confinement: a pass says how

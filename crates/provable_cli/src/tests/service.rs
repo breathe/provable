@@ -13,8 +13,12 @@ fn a_borrower_that_never_gives_back() {
     let Ok(name) = std::env::var(BORROWS) else {
         return;
     };
-    let borrowed =
-        provable_effect::service::borrow(&name, provable_effect::service::Mode::Stopped, "a test", &mut |_| {});
+    let borrowed = provable_effect::service::borrow(
+        &name,
+        provable_effect::service::Mode::Stopped,
+        &for_check("test"),
+        &mut |_| {},
+    );
     std::thread::sleep(std::time::Duration::from_secs(100));
     drop(borrowed);
 }
@@ -288,7 +292,7 @@ fn a_borrowed_service_waits_for_a_command_that_runs_and_for_no_other() {
     });
     fs::write(&declared, service.to_string()).unwrap();
     let said = || fs::read_to_string(&log).unwrap_or_default();
-    let borrow = || service::borrow(&name, Mode::Stopped, "a test", &mut |_| {}).unwrap();
+    let borrow = || service::borrow(&name, Mode::Stopped, &for_check("test"), &mut |_| {}).unwrap();
 
     let borrowed = borrow();
     let server = borrowed.lent().unwrap();
@@ -566,7 +570,7 @@ fn a_service_left_in_any_state_is_settled_as_the_model_says() {
         let _ = fs::remove_file(&log);
         said.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
     };
-    let borrowed = service::borrow(&name, Mode::Stopped, "check next in run S", &mut |_| {}).unwrap();
+    let borrowed = service::borrow(&name, Mode::Stopped, &for_check("next"), &mut |_| {}).unwrap();
     assert_eq!(said(), ["start", "stop"]);
     borrowed.give_back().unwrap();
     assert_eq!(said(), ["start"]);
@@ -668,6 +672,9 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     let acts_on = provable_effect::service::acts(&name).unwrap();
     let stops = acts_on.all().unwrap();
     assert!(stops.last().unwrap().ended.is_some());
+    // With the check it was for, as that run's own records name it.
+    let of = stops.last().unwrap().began.work.check.clone().unwrap();
+    assert_eq!((of.run, of.step), (record.run.clone(), record.step.clone()));
     assert_eq!(
         record.output["borrows"],
         serde_json::json!({ "held": [{ "service": name, "mode": "stopped", "here": true, "stop": stops.last().unwrap().began.name }], "not_returned": [] })
@@ -1174,4 +1181,12 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+}
+
+/// The check `step` of a run, for which a service is borrowed.
+fn for_check(step: &str) -> provable_steps::service::OfCheck {
+    provable_steps::service::OfCheck {
+        run: "S".into(),
+        step: step.into(),
+    }
 }

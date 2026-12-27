@@ -961,6 +961,7 @@ impl Gate<'_> {
                 .map(|r| crate::shared::Unmet {
                     kind: r.kind.clone(),
                     name: r.name.clone(),
+                    reason: r.reason,
                     // Why there is no pass, and for a check, how its newest run here ended:
                     // the gate that asked cannot read this machine's records.
                     why: match (

@@ -580,11 +580,15 @@ pub struct Unmet {
     pub kind: String,
     pub name: String,
     pub why: String,
+    /// The same in one word, as the gate there recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<provable_judgement::Reason>,
 }
 
 impl Schema for Answer {
-    const SCHEMA: &'static str = "provable.answer.v2";
-    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+    const SCHEMA: &'static str = "provable.answer.v3";
+    /// v2 gives no `reason` for what is unmet, and v1 does not name the project either.
+    const BEFORE: &'static [&'static str] = &["provable.answer.v2", Self::UNNAMED];
 }
 
 impl OfProject for Answer {

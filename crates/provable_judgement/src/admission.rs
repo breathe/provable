@@ -20,6 +20,10 @@ pub struct Requirement {
     /// Why it is not met.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The same in one fixed word, for a program: absent when none of the words is it, and
+    /// `why` alone says what it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
     /// For a check met by a pass: the key the pass is under, so the record names the pass
     /// and whoever reads it later can read the pass too (see `evidence`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +34,26 @@ pub struct Requirement {
     /// Whether the check is a host check, whose pass says nothing of how it was confined.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host: bool,
+}
+
+/// Why a requirement is not met, in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Its newest run as it is at this commit failed.
+    Failed,
+    /// No run of it as it is at this commit is known of, and no machine that was asked for it
+    /// is still to answer.
+    NotRun,
+    /// It could not run: what it consumes has no pass at this commit.
+    Blocked,
+    /// A machine of its system was asked for it and has not answered.
+    NoAnswer,
+    /// The machine of its system that was asked says nothing against it, and no pass of it
+    /// that this gate can use was shared.
+    NotShared,
+    /// A pass, or what was seen of one since, is there and cannot be read.
+    Unreadable,
 }
 
 impl Admission {
@@ -131,14 +155,16 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v8";
+    const SCHEMA: &'static str = "provable.admission.v9";
     /// v4 does not say where shared passes were looked for, v5 does not say as which
-    /// authority the cache was read, v6 does not say what the gate waited for, and v7 does
-    /// not list the refusals. Before v4 an admission does not name the passes it rests on.
+    /// authority the cache was read, v6 does not say what the gate waited for, v7 does not
+    /// list the refusals, and v8 gives no `reason` for what is not met. Before v4 an
+    /// admission does not name the passes it rests on.
     const BEFORE: &'static [&'static str] = &[
         "provable.admission.v4",
         "provable.admission.v5",
         "provable.admission.v6",
         "provable.admission.v7",
+        "provable.admission.v8",
     ];
 }

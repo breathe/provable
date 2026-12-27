@@ -11,7 +11,8 @@ use provable_judgement::declared::Spec;
 use provable_judgement::keying::{consumed_from_passes, member_spec, members_from_passes, named};
 use provable_judgement::order::order;
 use provable_judgement::{
-    Consumed, Found, Item, Manifest, Missing, Requirement, explain, find_pass, judge_missing, judge_pass, pass_name,
+    Consumed, Found, Item, Manifest, Missing, Reason, Requirement, explain, find_pass, judge_missing, judge_pass,
+    pass_name,
 };
 use provable_steps::runs;
 use std::collections::BTreeMap;
@@ -88,6 +89,8 @@ impl Judging<'_> {
                     }
                     Err(why) => requirements.push(Requirement {
                         why: Some(why),
+                        // One that is not declared at all waits for nothing.
+                        reason: named(&specs, name).map(|_| Reason::Blocked),
                         ..unmet(system, name)
                     }),
                 }
@@ -141,6 +144,7 @@ impl Judging<'_> {
             Ok(key) => key,
             Err(error) => {
                 requirement.why = Some(format!("it cannot be keyed: {error}"));
+                requirement.reason = Some(Reason::Unreadable);
                 return (requirement, None);
             }
         };
@@ -184,6 +188,7 @@ impl Judging<'_> {
                 let missing = Missing {
                     key: &key,
                     explained,
+                    failed: provable_observation::failed::under(self.store.root(), &spec.name, &key.to_string()),
                     system,
                     local_system: self.local_system,
                     shared_in,
@@ -193,6 +198,7 @@ impl Judging<'_> {
             }
             Err(error) => {
                 requirement.why = Some(format!("{UNREADABLE_PASS}{error}"));
+                requirement.reason = Some(Reason::Unreadable);
                 (requirement, None)
             }
         }

@@ -11,10 +11,30 @@ pub struct Act {
     pub act: String,
     /// For whom: `check <name> in run <run>`, `deployment <name>`.
     pub by: String,
+    /// The check it is done for, when it is for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<OfCheck>,
+}
+
+/// A check of a run, as the run's records name both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfCheck {
+    pub run: String,
+    /// The name of its step: a member of a family by its own.
+    pub step: String,
+}
+
+impl std::fmt::Display for OfCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "check {} in run {}", self.step, self.run)
+    }
 }
 
 impl Work for Act {
     const KIND: &'static str = "service";
+    const SCHEMA: &'static str = "provable.attempt.v3";
+    /// v2 names the check only in `by`.
+    const BEFORE: &'static [&'static str] = &["provable.attempt.v2"];
     type Found = Nothing;
 }
 
@@ -32,6 +52,16 @@ impl Attempts {
         self.begin(Act {
             act: act.to_owned(),
             by: by.to_owned(),
+            check: None,
+        })
+    }
+
+    /// The same, for a check of a run.
+    pub fn act_for(&self, act: &str, check: &OfCheck) -> Result<Open, String> {
+        self.begin(Act {
+            act: act.to_owned(),
+            by: check.to_string(),
+            check: Some(check.clone()),
         })
     }
 }

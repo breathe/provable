@@ -168,7 +168,7 @@ impl Step<'_> {
             // A wait for the service's turn is said among the step's events while it lasts,
             // with who holds it, before the command starts (time to explain, case 29).
             let mut waiting = |holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
-            match phases.time("borrow", || service::borrow(name, how, &self.purpose(), &mut waiting)) {
+            match phases.time("borrow", || service::borrow(name, how, &self.of_check(), &mut waiting)) {
                 Ok(service) => {
                     let mut said = json!({ "service": name, "mode": mode, "here": service.here() });
                     if let Some(stop) = service.stop() {

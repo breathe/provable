@@ -12,7 +12,7 @@ use crate::nix::Nix;
 use crate::shared::Place;
 use provable_effect::request::ask;
 use provable_effect::signing::signers;
-use provable_judgement::{Refusal, Requirement, WaitedFor};
+use provable_judgement::{Reason, Refusal, Requirement, WaitedFor};
 use provable_observation::admissions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -214,8 +214,9 @@ impl Heard {
         }
     }
 
-    /// Say in a check's requirement, which is not met, what the machine asked for it said.
-    fn explain(&self, requirement: &mut Requirement, local_system: &str) {
+    /// Say in a check's requirement, which is not met, what the machine asked for it said;
+    /// `asked` is whether one could be asked.
+    fn explain(&self, requirement: &mut Requirement, local_system: &str, asked: bool) {
         let system = &requirement.system;
         let answer = self.answered.get(system);
         let told = answer.and_then(|answer| answer.unmet_of(&requirement.kind, &requirement.name));
@@ -224,10 +225,20 @@ impl Heard {
                 "the machine of {system} that was asked says it is not met there: {}",
                 unmet.why
             ));
+            requirement.reason = unmet.reason;
             return;
         }
         if system == local_system || self.unread.contains_key(system) {
             return;
+        }
+        // One that is blocked here is so whatever was said of it. A machine may have an
+        // earlier request though this gate could make none.
+        let asked = asked || self.took.contains_key(system) || self.queued.contains_key(system);
+        if requirement.reason == Some(Reason::NotRun) && (answer.is_some() || asked) {
+            requirement.reason = Some(match answer {
+                Some(_) => Reason::NotShared,
+                None => Reason::NoAnswer,
+            });
         }
         let more = match answer {
             Some(answer) if answer.unmet.is_empty() => under_other_keys(answer),
@@ -409,7 +420,7 @@ impl Elsewhere<'_> {
             (checked, passed) = judging.checks()?;
         }
         for requirement in checked.iter_mut().filter(|r| !r.met) {
-            heard.explain(requirement, self.local_system);
+            heard.explain(requirement, self.local_system, asked.is_ok());
         }
         let still = self.lacking(&checked);
         let seconds = self.began.elapsed().as_secs();

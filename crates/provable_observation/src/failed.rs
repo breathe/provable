@@ -9,6 +9,16 @@ use std::path::Path;
 /// How many of a log's lines are told.
 const LINES: usize = 6;
 
+/// Whether the check `name` failed when it was last run under `key` in the state folder
+/// `state`. A run that was stopped, or that could not start it, says nothing of the check.
+pub fn under(state: &Path, name: &str, key: &str) -> bool {
+    let newest = runs::newest(state).unwrap_or_default();
+    let mut ended = newest.iter().filter_map(|run| run.step(name).ok()??.read().ok());
+    ended
+        .find(|record| record.key.as_deref() == Some(key) && matches!(record.state, State::Failed | State::Succeeded))
+        .is_some_and(|record| record.state == State::Failed)
+}
+
 /// How the newest run of the check `name` in the state folder `state` ended, when it failed:
 /// its cause, which names the tests that failed where its command said each test's result;
 /// and, where it did not, the lines of its log that name a failure.

@@ -6,6 +6,7 @@ use crate::admit::{AdmitOptions, Begun, Step};
 use crate::nix::Nix;
 use provable_effect::channel::Published;
 use provable_effect::refs::Turn;
+use provable_judgement::Requirement;
 use provable_judgement::declared::{Land, Target};
 use provable_records::{Error, Schema};
 use provable_steps::admission::{self, Admission, Attempt, Began, Branch, Came, Channel, Ended, Found, Has};
@@ -362,7 +363,11 @@ pub struct Shown {
     pub folder: PathBuf,
     /// The runs that prove and build for it, in the order they began, however it stands.
     pub runs: Vec<Part>,
-    /// Why some runs in the folder could not be read, any of which may be one of its.
+    /// What its gate found not met, as the admission it names records it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<Requirement>,
+    /// Why some of the folder could not be read: runs, any of which may be one of its, or
+    /// its admission.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
     /// How it ended, whichever way. Of one cut short, what its channel and branch have now:
@@ -500,6 +505,14 @@ impl Shown {
         for part in &self.runs {
             said.push_str(&format!("\n  run {}", part.run));
         }
+        for unmet in &self.unmet {
+            let Requirement { kind, system, name, .. } = unmet;
+            let why = unmet.why.as_deref().unwrap_or("it does not say why");
+            said.push_str(&format!("\n  not met: {kind} {system}/{name}: {why}"));
+        }
+        if let Some(unread) = &self.unread {
+            said.push_str(&format!("\n  not read: {unread}"));
+        }
         said
     }
 }
@@ -523,12 +536,26 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
     let folder = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?;
     let (runs, unread) = admission::runs(&folder, &began.reference()).map_err(|e| e.to_string())?;
     let running = stands == Stands::Running;
+    let admission = end.as_ref().and_then(|end| end.found.admission.as_deref());
+    let (mut unmet, mut unread) = (vec![], unread.said());
+    if let Some(name) = admission {
+        match provable_records::files::read::<provable_judgement::Admission>(&folder.join(name)) {
+            Ok(Some(admission)) => unmet.extend(admission.requirements.into_iter().filter(|r| !r.met)),
+            Ok(None) => unread = Some(joined(unread, format!("its admission {name} is not there"))),
+            Err(why) => unread = Some(joined(unread, format!("its admission {name}: {why}"))),
+        }
+    }
     Ok(Some(Shown {
         began,
         state: stands,
         runs: runs.iter().map(|run| Part::of(run, running)).collect(),
         folder,
-        unread: unread.said(),
+        unmet,
+        unread,
         end,
     }))
+}
+
+fn joined(first: Option<String>, then: String) -> String {
+    first.map_or(then.clone(), |first| format!("{first}; {then}"))
 }

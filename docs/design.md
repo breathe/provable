@@ -809,7 +809,8 @@ lands.
 
 - **The judgement runs nothing.** It evaluates the commit and looks for the passes and
   builds it names. Whatever was made earlier from the same content counts, and anything
-  missing is named.
+  missing is named with the reason, both in words and as one of a fixed few: it failed, or
+  nobody has run it, or the machine asked for it has not answered.
 - **Every check is required unless the target says otherwise.** A target names the systems
   it covers, and requires every check declared for them, except those that run only when
   named or at an interval. Leaving any other check out is an exception the target declares

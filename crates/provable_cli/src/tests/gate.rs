@@ -169,7 +169,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v8");
+    assert_eq!(recorded["schema"], "provable.admission.v9");
     // A gate that waited for nothing says nothing of waiting.
     assert!(recorded.get("waited").is_none());
     assert_eq!(recorded["admitted"], false);
