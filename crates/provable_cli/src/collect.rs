@@ -6,7 +6,7 @@
 //! the last one, or when none has run here: a judgement over records, made again the same
 //! from them. `provable prove --due` looks at each run, and `provable machine gc` collects when asked.
 //!
-//! A collection holds the store alone (`roots::collecting`), which every run of provable's
+//! A collection holds the store alone (`locks::collecting`), which every run of provable's
 //! holds shared from what Nix makes until provable roots it, so it never deletes what a run
 //! has made and not yet held. It waits for no run: one going on makes it not now, and the
 //! next look tries again. Each collection writes a record (`<cache>/collections/`), and the
@@ -193,7 +193,7 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
         return Ok(Looked::NotDue { last: last.clone() });
     }
     let command = std::env::args().collect::<Vec<_>>().join(" ");
-    let held = match crate::roots::collecting(cache, &format!("garbage collection by {command}")).map_err(io)? {
+    let held = match crate::locks::collecting(cache, &format!("garbage collection by {command}")).map_err(io)? {
         Ok(held) => held,
         Err(held_by) => return Ok(Looked::NotNow { due, held_by }),
     };

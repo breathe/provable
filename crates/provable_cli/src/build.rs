@@ -141,7 +141,7 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
         crate::check::held_store(
             nix.store(),
             cache,
-            &format!("build in {}", crate::roots::named(&options.flake)),
+            &format!("build in {}", crate::locks::named(&options.flake)),
         )
     });
     let evaluation = Instant::now();
@@ -557,10 +557,10 @@ impl Making<'_> {
 
     /// The machine, held shared while Nix builds: an exclusive check waits for the build, and
     /// a build waits for an exclusive check.
-    fn hold_machine(&self, record: &mut StepRecord, phases: &mut Phases) -> Option<crate::roots::Machine> {
+    fn hold_machine(&self, record: &mut StepRecord, phases: &mut Phases) -> Option<crate::locks::Machine> {
         let root = self.machine?;
         let holder = format!("run {}, build {}", self.run, self.entry.name);
-        match phases.time("exclusive", || crate::roots::machine(root, false, &holder, None)) {
+        match phases.time("exclusive", || crate::locks::machine(root, false, &holder, None)) {
             Ok(machine) => {
                 if machine.waited.is_some() {
                     let waited = json!({
@@ -572,7 +572,7 @@ impl Making<'_> {
                 }
                 Some(machine)
             }
-            Err(crate::roots::ExclusiveError::Io(_, error)) => {
+            Err(crate::locks::ExclusiveError::Io(_, error)) => {
                 record.observe("machine", json!({ "unheld": error.to_string() }));
                 None
             }

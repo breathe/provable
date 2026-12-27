@@ -153,10 +153,8 @@ impl<W: Work> Place<W> {
         let at = |error: std::io::Error| NotBegun::Failed(format!("{}: {error}", path.display()));
         std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(at)?;
         let lock = File::create(&path).map_err(at)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(NotBegun::Beginning),
-            Err(TryLockError::Error(error)) => return Err(at(error)),
+        if !crate::held::taken(lock.try_lock()).map_err(at)? {
+            return Err(NotBegun::Beginning);
         }
         let (open, _) = self
             .begin(of, name, now, work)

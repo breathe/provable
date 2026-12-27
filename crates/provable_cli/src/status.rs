@@ -487,8 +487,8 @@ impl Machine {
         let root_pending = crate::root::pending_seen(cache, (now.max(0) / 1000) as u64);
         let ends = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
         Machine {
-            held: crate::roots::notes_in(&cache.join("machine").join("held")),
-            waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
+            held: crate::locks::notes_in(&cache.join("machine").join("held")),
+            waiting: crate::locks::notes_in(&cache.join("machine").join("waiting")),
             collection: Some(Collection::of(cache)),
             root_pending: root_pending
                 .into_iter()

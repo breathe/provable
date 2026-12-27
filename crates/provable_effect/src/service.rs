@@ -29,11 +29,11 @@
 
 use provable_judgement::{Answer, MayNotStop, MayStop, judge_stop};
 use provable_steps::attempt::Effect;
-use provable_steps::held::{Held, lent, since_left};
+use provable_steps::held::{Held, lent, lock_file, say, since_left, taken};
 use provable_steps::service::{Attempts, Began, Open};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Seek as _, SeekFrom, Write as _};
+use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -642,25 +642,22 @@ fn read_holder(path: &Path) -> Option<Holder> {
 /// it waits.
 pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder>)) -> Result<fs::File, String> {
     let path = lock_path(label)?;
-    let lock = lock_file(&path)?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            let holder = read_holder(&path);
-            on_wait(holder.as_ref());
-            match &holder {
-                Some(h) => eprintln!(
-                    "provable machine service: {label}'s turn is held by process {} ({}, since {}){}; waiting for it",
-                    h.pid,
-                    h.purpose,
-                    h.since,
-                    since_left(h.pid)
-                ),
-                None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
-            }
-            lock.lock().map_err(|error| format!("{}: {error}", path.display()))?;
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let lock = lock_file(&path).map_err(failed)?;
+    if !taken(lock.try_lock()).map_err(failed)? {
+        let holder = read_holder(&path);
+        on_wait(holder.as_ref());
+        match &holder {
+            Some(h) => eprintln!(
+                "provable machine service: {label}'s turn is held by process {} ({}, since {}){}; waiting for it",
+                h.pid,
+                h.purpose,
+                h.since,
+                since_left(h.pid)
+            ),
+            None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
         }
-        Err(fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
+        lock.lock().map_err(failed)?;
     }
     held_for(lock, &path, purpose)
 }
@@ -668,23 +665,12 @@ pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder
 /// The lock of `label` as `locked` has it, when nobody has it now; none when somebody has.
 fn locked_if_free(label: &str, purpose: &str) -> Result<Option<fs::File>, String> {
     let path = lock_path(label)?;
-    let lock = lock_file(&path)?;
-    match lock.try_lock() {
-        Ok(()) => held_for(lock, &path, purpose).map(Some),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(error)) => Err(format!("{}: {error}", path.display())),
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let lock = lock_file(&path).map_err(failed)?;
+    if !taken(lock.try_lock()).map_err(failed)? {
+        return Ok(None);
     }
-}
-
-fn lock_file(path: &Path) -> Result<fs::File, String> {
-    fs::File::options()
-        .create(true)
-        .truncate(false)
-        // Read by a command that is given it as its standard input, to hold the turn.
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    held_for(lock, &path, purpose).map(Some)
 }
 
 /// `lock`, which this process has, with who has it and what for written in it.
@@ -695,9 +681,7 @@ fn held_for(mut lock: fs::File, path: &Path, purpose: &str) -> Result<fs::File, 
         since: provable_steps::timestamp(std::time::SystemTime::now()),
     };
     let said = serde_json::to_vec(&me).expect("plain data");
-    lock.set_len(0)
-        .and_then(|()| lock.seek(SeekFrom::Start(0)))
-        .and_then(|_| lock.write_all(&said))
+    say(&mut lock, said)
         .map_err(|error| format!("{}: who holds the turn could not be written: {error}", path.display()))?;
     Ok(lock)
 }

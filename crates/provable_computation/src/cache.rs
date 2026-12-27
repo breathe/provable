@@ -119,11 +119,7 @@ impl Slot {
     pub fn open(config: &CacheConfig, check: &str, shell: Option<&str>, flake: &Path) -> io::Result<Slot> {
         let dir = Slot::folder(config, check, shell, flake);
         fs::create_dir_all(dir.join(CACHES))?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(LOCK))?;
+        let lock = provable_steps::held::lock_file(&dir.join(LOCK))?;
         lock.lock()?;
         let held = match recorded(&dir) {
             Some((bytes, true)) => bytes,

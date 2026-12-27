@@ -2,9 +2,9 @@
 //! ended: the machine itself, named locks, and services it borrows and gives back
 //! (docs/design.md, Resources and cleanup).
 
+use crate::locks::{self, ExclusiveError};
 use crate::phases::Phases;
 use crate::prepared::Prepared;
-use crate::roots::{self, ExclusiveError};
 use crate::step::{Ended, Step};
 use provable_effect::service::{self, Borrowed, Holder};
 use provable_steps::StepRecord;
@@ -42,7 +42,7 @@ impl Step<'_> {
     /// Who holds the machine or a lock while the step runs, as one that waits is told it.
     fn holder(&self) -> String {
         let (run, name) = (self.run, &self.spec.name);
-        format!("run {run}, check {name}, in {}", roots::named(self.flake))
+        format!("run {run}, check {name}, in {}", locks::named(self.flake))
     }
 
     /// The machine, held shared by every step whose command runs, and alone by an exclusive
@@ -58,7 +58,7 @@ impl Step<'_> {
         let spec = self.spec;
         let asked = Instant::now();
         let root = &self.cache.root;
-        match roots::machine(root, spec.alone, &self.holder(), Some(self.interrupted)) {
+        match locks::machine(root, spec.alone, &self.holder(), Some(self.interrupted)) {
             Ok(machine) => {
                 if machine.exclusive || machine.waited.is_some() {
                     // A phase where it counts: an exclusive check's, or one that waited for one.
@@ -107,7 +107,7 @@ impl Step<'_> {
             return Ok(());
         }
         let held = phases.time("exclusive", || {
-            roots::exclusive(root, &spec.exclusive, &self.holder(), Some(self.interrupted))
+            locks::exclusive(root, &spec.exclusive, &self.holder(), Some(self.interrupted))
         });
         prepared.exclusive = held.map_err(|error| match error {
             ExclusiveError::Interrupted(name) => {

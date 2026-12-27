@@ -6,7 +6,7 @@ use provable_judgement::Attempted;
 use provable_records::files;
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::attempt::Effect;
-use provable_steps::held::Held;
+use provable_steps::held::{Held, lock_file, taken};
 use provable_steps::runs::{self, Came, Going, Run, RunRecord, Standing};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use serde::Serialize;
@@ -32,22 +32,12 @@ const PLACES_BYTES: u64 = 16 * 1024;
 /// running.
 pub(super) fn turn(dir: &Path, name: &str) -> Result<Held, String> {
     let failed = |error: std::io::Error| format!("lock {}: {error}", dir.display());
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join("lock"))
-        .map_err(failed)?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            eprintln!(
-                "provable deploy {name}: waiting for another run of it to end, or for the command of one that was killed"
-            );
-            lock.lock().map_err(failed)?;
-        }
-        Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
+    let lock = lock_file(&dir.join("lock")).map_err(failed)?;
+    if !taken(lock.try_lock()).map_err(failed)? {
+        eprintln!(
+            "provable deploy {name}: waiting for another run of it to end, or for the command of one that was killed"
+        );
+        lock.lock().map_err(failed)?;
     }
     Ok(Held::new(lock))
 }

@@ -23,6 +23,7 @@
 
 use provable_judgement::schedule::{Task, Wait, next};
 use provable_records::files;
+use provable_steps::held::lock_file;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -133,12 +134,7 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
     let failed = |what: &str, error: std::io::Error| format!("{}: {what}: {error}", asked.root.display());
     fs::create_dir_all(&asked.root).map_err(|error| failed("could not be made", error))?;
     // One job decides at a time, so two that ask at once do not both take the last place.
-    let deciding = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(asked.root.join("deciding"))
-        .map_err(|error| failed("deciding", error))?;
+    let deciding = lock_file(&asked.root.join("deciding")).map_err(|error| failed("deciding", error))?;
     deciding.lock().map_err(|error| failed("deciding", error))?;
     forget(&asked.root, asked.now);
 
@@ -192,12 +188,8 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         write(&mine)?;
         return Ok(Err(wait));
     }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(asked.root.join(format!("{}.lock", asked.name)))
-        .map_err(|error| failed(&asked.name, error))?;
+    let lock =
+        lock_file(&asked.root.join(format!("{}.lock", asked.name))).map_err(|error| failed(&asked.name, error))?;
     lock.try_lock()
         .map_err(|error| format!("{}: its lock is held though it does not run: {error}", asked.name))?;
     write(&mine)?;

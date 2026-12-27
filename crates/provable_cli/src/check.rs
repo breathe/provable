@@ -25,6 +25,7 @@
 //! the item's own manifest, so a member runs again only when its item differs.
 
 use crate::cache::CacheConfig;
+use crate::locks;
 use crate::nix::Nix;
 use crate::passes::Records;
 use crate::report::Report;
@@ -198,7 +199,7 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     let store = held_store(
         nix.store(),
         &options.cache.root,
-        &format!("run {run} in {}", roots::named(&options.flake)),
+        &format!("run {run} in {}", locks::named(&options.flake)),
     );
     let mut publishing = None;
     let collected = store.as_ref().and_then(|store| store.waited);
@@ -228,12 +229,12 @@ pub(crate) fn let_old_runs_go(state: &Path) {
 }
 
 /// The store `store` held shared for a run whose cache folder is `cache`
-/// (`roots::store`, `collect::lock_folder`), or none when the folder of its lock cannot
+/// (`locks::store`, `collect::lock_folder`), or none when the folder of its lock cannot
 /// hold it (one that cannot be made, say): the run goes on, said on standard error, as it
 /// would with no lock to keep.
-pub(crate) fn held_store(store: &str, cache: &Path, holder: &str) -> Option<roots::Store> {
+pub(crate) fn held_store(store: &str, cache: &Path, holder: &str) -> Option<locks::Store> {
     let folder = crate::collect::lock_folder(store, cache);
-    roots::store(&folder, holder)
+    locks::store(&folder, holder)
         .inspect_err(|error| {
             eprintln!(
                 "provable: the store's lock under {} was not taken: {error}",
@@ -417,7 +418,7 @@ fn check_begun(
     let lock = match specs.iter().any(outputs) {
         false => None,
         // A cache that cannot hold the lock cannot hold outputs either: each step says so.
-        true => Some(roots::run_lock(&options.cache.root, holder, run).map_err(|e| e.to_string())),
+        true => Some(locks::run_lock(&options.cache.root, holder, run).map_err(|e| e.to_string())),
     };
     // A run its observer watches runs one step at a time, since the observer says what a
     // step's processes did by when they did it; so does a recheck, which spends a time it is

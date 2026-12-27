@@ -16,9 +16,10 @@ use crate::nix::Nix;
 use crate::report::Report;
 use provable_judgement::Tally;
 use provable_observation::observer::Asked;
+use provable_steps::held;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Seek, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -185,29 +186,17 @@ pub(crate) fn run_while(
 ) -> Result<Rechecked, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let path = lock_file(&options.cache.root, &flake);
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
-    let mut lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut lock = held::lock_file(&path).map_err(failed)?;
     let mut done = Rechecked::default();
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            done.another = true;
-            return Ok(done);
-        }
-        Err(fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
+    if !held::taken(lock.try_lock()).map_err(failed)? {
+        done.another = true;
+        return Ok(done);
     }
-    lock.set_len(0)
-        .and_then(|()| lock.rewind())
-        .and_then(|()| writeln!(lock, "{}", std::process::id()))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    held::say(&mut lock, format!("{}\n", std::process::id())).map_err(failed)?;
 
     // The names of the checks of what the run was of: the same commit each run of the
     // recheck below evaluates.

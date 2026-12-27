@@ -7,6 +7,7 @@ use crate::cache::{CacheConfig, evict};
 use crate::check::Within;
 use crate::command::{Seen, Watched};
 use crate::confine::Confinement;
+use crate::locks;
 use crate::nix::Nix;
 use crate::outputs;
 use crate::passes::{Records, system_updated};
@@ -121,7 +122,7 @@ struct Before {
     /// Whether it is a pass that runs again.
     again: bool,
     /// The key's turn: with it held no other step runs what this one is about to.
-    _turn: Option<roots::KeyTurn>,
+    _turn: Option<locks::KeyTurn>,
 }
 
 /// What a step that runs is known by.
@@ -330,7 +331,7 @@ impl Step<'_> {
     ) -> Result<Option<Before>, Ended> {
         let (spec, store) = (self.spec, self.store);
         let mut asked = Some(asked);
-        let mut turn: Option<roots::KeyTurn> = None;
+        let mut turn: Option<locks::KeyTurn> = None;
         loop {
             let found = find_pass(store, key).map_err(|error| {
                 let summary = format!("the pass stored under {key} cannot be read: {error}");
@@ -389,7 +390,7 @@ impl Step<'_> {
             // One turn for the machine: what another checkout's run is about to pass is found here.
             let asked = Instant::now();
             let root = &self.cache.root;
-            match roots::key_turn(root, &key.to_string(), &self.purpose(), &mut waiting, self.interrupted) {
+            match locks::key_turn(root, &key.to_string(), &self.purpose(), &mut waiting, self.interrupted) {
                 Ok(Some(taken)) => {
                     if let Some(waited) = taken.waited {
                         phases.since("turn", asked);

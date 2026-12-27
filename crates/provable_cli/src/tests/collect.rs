@@ -33,7 +33,7 @@ fn a_run_given_another_cache_folder_holds_the_machines_store() {
     let machine = crate::cache::CacheConfig::default_root().unwrap();
     let holder = format!("run of a test, process {}", std::process::id());
     let holds = |cache: &Path| {
-        let held = crate::roots::store_held(cache);
+        let held = crate::locks::store_held(cache);
         held.iter().any(|who| who.starts_with(&holder))
     };
     for (store, folder, other) in [
@@ -207,7 +207,7 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
     assert!(matches!(due(cache.path()), Due::Released { releases: 1, .. }));
 
     // A run holds the store: not now, saying which, and nothing is deleted.
-    let run = crate::roots::store(cache.path(), "run r1 in /repo").unwrap();
+    let run = crate::locks::store(cache.path(), "run r1 in /repo").unwrap();
     match look(&nix, cache.path(), false).unwrap() {
         Looked::NotNow { due, held_by } => {
             assert!(matches!(due, Due::Released { releases: 1, .. }));
@@ -220,12 +220,12 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
 
     // While a collection holds it, a run waits for it to end before it begins.
     drop(run);
-    let collecting = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+    let collecting = crate::locks::collecting(cache.path(), "a collection").unwrap().unwrap();
     let began = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let (cache, began) = (cache.path().to_path_buf(), began.clone());
         std::thread::spawn(move || {
-            let held = crate::roots::store(&cache, "run r2 in /repo").unwrap();
+            let held = crate::locks::store(&cache, "run r2 in /repo").unwrap();
             began.store(true, std::sync::atomic::Ordering::SeqCst);
             drop(held);
         })
@@ -341,7 +341,7 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     let gone = store.path().join("gone");
     fs::write(&gone, "x").unwrap();
     crate::roots::release(&nix, &cache.path().join("roots"), &gone, "replaced");
-    let held = crate::roots::store(cache.path(), "run r9 in /elsewhere").unwrap();
+    let held = crate::locks::store(cache.path(), "run r9 in /elsewhere").unwrap();
     let third = look(&nix, &options);
     assert!(matches!(third.collection, Some(Ok(Collection::NotNow { .. }))));
     drop(held);
@@ -365,14 +365,14 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
 #[test]
 fn runs_that_waited_for_one_collection_go_on_together() {
     let cache = tempfile::tempdir().unwrap();
-    let collecting = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+    let collecting = crate::locks::collecting(cache.path(), "a collection").unwrap().unwrap();
     let (says, held) = std::sync::mpsc::channel();
     let runs: Vec<_> = (0..3)
         .map(|run| {
             let (cache, says) = (cache.path().to_path_buf(), says.clone());
             let (finish, finished) = std::sync::mpsc::channel::<()>();
             let run = std::thread::spawn(move || {
-                let store = crate::roots::store(&cache, &format!("run r{run}")).unwrap();
+                let store = crate::locks::store(&cache, &format!("run r{run}")).unwrap();
                 says.send(store.waited.is_some()).unwrap();
                 // It keeps the store until every run has it.
                 let _ = finished.recv();
@@ -439,7 +439,7 @@ fn a_collection_begun_during_a_run_waits_for_the_next_look() {
     }
     assert!(crate::collect::last(cache.path()).is_none());
     // Once the run has ended, its outputs are rooted and the store is free.
-    assert!(crate::roots::store_held(cache.path()).is_empty());
+    assert!(crate::locks::store_held(cache.path()).is_empty());
     fs::remove_dir_all(report.outcomes[0].record.output["outputs"]["root"].as_str().unwrap()).unwrap();
 }
 
@@ -515,7 +515,7 @@ fn a_wait_for_a_collection_is_no_part_of_the_evaluation() {
     let nix = FakeNix::new(store.path(), vec![spec("look", &tool, &src)]);
     // A collection that ends a while after the next run in the state folder has begun.
     let collecting = || {
-        let held = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+        let held = crate::locks::collecting(cache.path(), "a collection").unwrap().unwrap();
         let runs = state.path().join("runs");
         let begun = move || fs::read_dir(&runs).map(|runs| runs.count()).unwrap_or(0);
         let before = begun();

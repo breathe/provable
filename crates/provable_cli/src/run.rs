@@ -135,10 +135,10 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
             // Take the host before any named resource, in the same order as a recorded step.
             let holder = format!("provable run of check {}, in {}", spec.name, flake.display());
             prepared.machine = Some(
-                crate::roots::machine(&options.cache.root, spec.alone, &holder, None)
+                crate::locks::machine(&options.cache.root, spec.alone, &holder, None)
                     .map_err(|error| format!("{}: the machine could not be held: {error:?}", spec.name))?,
             );
-            prepared.exclusive = crate::roots::exclusive(&options.cache.root, &spec.exclusive, &holder, None)
+            prepared.exclusive = crate::locks::exclusive(&options.cache.root, &spec.exclusive, &holder, None)
                 .map_err(|error| format!("{}: its locks could not be taken: {error:?}", spec.name))?;
             Ok(prepared)
         })
@@ -425,7 +425,7 @@ pub(crate) fn session_keyed(
     }
     // The store, held shared from the evaluation, which writes the shell's derivation
     // unrooted, until its environment is held: no collection runs between.
-    let _store = crate::check::held_store(nix.store(), cache, &format!("shell of {}", crate::roots::named(flake)));
+    let _store = crate::check::held_store(nix.store(), cache, &format!("shell of {}", crate::locks::named(flake)));
     let shell = nix.shell(flake, &attribute)?;
     // The shells the remembered sessions use stay held; `remember` lets go of the rest.
     let held = generations(&sessions(&root));

@@ -2220,7 +2220,8 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
 /// ended, they go.
 #[test]
 fn outputs_of_a_checkout_whose_run_is_going_on_are_not_evicted_by_another() {
-    use crate::roots::{evict_outputs, hold_outputs, outputs_root, run_lock};
+    use crate::locks::run_lock;
+    use crate::roots::{evict_outputs, hold_outputs, outputs_root};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(store.path(), vec![]);
@@ -2415,7 +2416,7 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     // Another run holds the checkout's lock until this one has begun (it writes that it
     // began just before it asks for the lock), and for a while more: so this one waits for
     // it, however slow the machine is, then runs.
-    let (held, waited) = crate::roots::run_lock(cache.path(), &flake, "earlier").unwrap();
+    let (held, waited) = crate::locks::run_lock(cache.path(), &flake, "earlier").unwrap();
     assert_eq!(waited, None);
     let runs = state.path().join("runs");
     let begun = move || {

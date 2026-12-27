@@ -10,9 +10,10 @@
 //! [`Held`] frees the lock at once, whatever else still has the file open: a server the
 //! command started and meant to leave running does not keep the machine.
 
-use std::fs::File;
-use std::io;
+use std::fs::{File, TryLockError};
+use std::io::{self, Seek as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 
 /// The lowest number a file lent to a command has. A shell script uses the low ones for its
 /// own files (`exec 3> log`), which would close the lock.
@@ -47,6 +48,34 @@ impl Drop for Held {
     }
 }
 
+/// The file at `path`, made when there is none, to lock and to say in who holds it. What it
+/// says already stays until whoever takes the lock says otherwise ([`say`]).
+pub fn lock_file(path: &Path) -> io::Result<File> {
+    File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+}
+
+/// Whether an attempt at a lock (`try_lock`) took it: no when another holds it, and an error
+/// when that could not be asked.
+pub fn taken(tried: Result<(), TryLockError>) -> io::Result<bool> {
+    match tried {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Have the locked file `lock` say `said`, and nothing it said before.
+pub fn say(lock: &mut File, said: impl AsRef<[u8]>) -> io::Result<()> {
+    lock.set_len(0)?;
+    lock.rewind()?;
+    lock.write_all(said.as_ref())
+}
+
 /// Another descriptor of the open file `file`, to give to a process.
 pub fn lent(file: &impl AsFd) -> io::Result<OwnedFd> {
     Ok(rustix::io::fcntl_dupfd_cloexec(file, LOWEST)?)
@@ -73,7 +102,6 @@ pub fn since_left(pid: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::TryLockError;
 
     /// A holder may have written any number.
     #[test]

@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_manual_run_holds_the_host_shared_with_a_device_or_alone() {
-    use crate::roots::{ExclusiveError, exclusive, machine};
+    use crate::locks::{ExclusiveError, exclusive, machine};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let flake = tempfile::tempdir().unwrap();
@@ -85,7 +85,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
     // (they are taken in sorted order, and a lock taken names its holder), and for a
     // while longer than this check's timeout after that: so this check waits for `screen`
     // past its timeout however slow the machine is.
-    let held = crate::roots::exclusive(
+    let held = crate::locks::exclusive(
         cache.path(),
         &["screen".into()],
         "run earlier, check other, in /elsewhere",
@@ -129,7 +129,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         command: vec![tool.clone(), "again".into()],
         ..locking(&["screen"])
     }];
-    let held = crate::roots::exclusive(cache.path(), &["screen".into()], "another", None).unwrap();
+    let held = crate::locks::exclusive(cache.path(), &["screen".into()], "another", None).unwrap();
     let flag = options.interrupted.clone();
     let interrupter = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -156,7 +156,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
 /// other in it does not wait, and records no wait.
 #[test]
 fn a_step_passing_the_gate_beside_another_does_not_wait() {
-    use crate::roots::machine;
+    use crate::locks::machine;
     use std::sync::mpsc;
     use std::time::Duration;
     let cache = tempfile::tempdir().unwrap();
@@ -191,15 +191,15 @@ fn a_step_passing_the_gate_beside_another_does_not_wait() {
 #[test]
 fn a_holder_that_was_killed_is_not_said_to_hold_anything() {
     let cache = tempfile::tempdir().unwrap();
-    let live = crate::roots::store(cache.path(), "run live in /repo").unwrap();
-    let step = crate::roots::machine(cache.path(), false, "a live step", None).unwrap();
+    let live = crate::locks::store(cache.path(), "run live in /repo").unwrap();
+    let step = crate::locks::machine(cache.path(), false, "a live step", None).unwrap();
     let folders = ["store/held", "held", "waiting"].map(|name| cache.path().join("machine").join(name));
     for folder in &folders {
         fs::create_dir_all(folder).unwrap();
         // As a process that was killed leaves it: its text, and no lock.
         fs::write(folder.join("99999-7"), "run dead in .\n").unwrap();
     }
-    let said = |folder: &Path| crate::roots::notes_in(folder);
+    let said = |folder: &Path| crate::locks::notes_in(folder);
     assert!(matches!(said(&folders[0]).as_slice(), [one] if one.starts_with("run live in /repo, since 20")));
     assert_eq!(said(&folders[1]), ["a live step"]);
     assert!(said(&folders[2]).is_empty());
@@ -218,7 +218,7 @@ fn a_holder_that_was_killed_is_not_said_to_hold_anything() {
 /// after it has it only once the quiet one is done.
 #[test]
 fn an_exclusive_step_that_waits_is_certain_of_its_turn() {
-    use crate::roots::machine;
+    use crate::locks::machine;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     let cache = tempfile::tempdir().unwrap();
@@ -241,7 +241,7 @@ fn an_exclusive_step_that_waits_is_certain_of_its_turn() {
     // It is at the gate, and says so.
     let waiting = root.join("machine").join("waiting");
     let began = Instant::now();
-    while crate::roots::notes_in(&waiting).is_empty() {
+    while crate::locks::notes_in(&waiting).is_empty() {
         assert!(began.elapsed() < Duration::from_secs(20), "the quiet step never waited");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -970,7 +970,7 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
-    let notes = |name: &str| crate::roots::notes_in(&cache.path().join("machine").join(name));
+    let notes = |name: &str| crate::locks::notes_in(&cache.path().join("machine").join(name));
     let (_, _, later) = std::thread::scope(|scope| {
         let first = scope.spawn(|| check(&holding, &options(one.path())).unwrap());
         seen(&|| !notes("held").is_empty());

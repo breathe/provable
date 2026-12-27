@@ -5,6 +5,7 @@
 
 use crate::cache::{CacheConfig, Slot, sync_tree};
 use crate::confine::Confinement;
+use crate::locks;
 use crate::nix::Nix;
 use crate::phases::Phases;
 use crate::roots::{self, check_root};
@@ -45,9 +46,9 @@ pub struct Prepared {
     /// The check's own folders: all it may write, and what it is shown beside the store.
     pub own: Vec<PathBuf>,
     /// The machine-wide locks held until this is dropped, taken once it is prepared.
-    pub exclusive: Vec<roots::Exclusive>,
+    pub exclusive: Vec<locks::Exclusive>,
     /// The machine, held shared, or alone for an exclusive check, until this is dropped.
-    pub machine: Option<roots::Machine>,
+    pub machine: Option<locks::Machine>,
 }
 
 #[derive(Debug)]

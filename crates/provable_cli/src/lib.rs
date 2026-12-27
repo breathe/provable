@@ -39,6 +39,7 @@ pub mod inline_tests;
 pub mod inputs;
 pub mod judging;
 pub mod landed;
+pub mod locks;
 pub mod machine;
 pub mod nix;
 pub mod objects;

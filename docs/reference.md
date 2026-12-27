@@ -355,11 +355,11 @@ checkout on the machine shares it.
 | `collections/<started>-<pid>-<number>.json` | One collection of the store | `provable.collection` | [collect.rs](../crates/provable_cli/src/collect.rs) |
 | `collections/collected.jsonl` | Every store path a collection deleted; its older half cut past 32 MiB | | [collect.rs](../crates/provable_cli/src/collect.rs) |
 | `collections/cache/<cache>/` | The same of a binary cache: a record for each collection, `collected.jsonl`, and what was learned of its paths (`narinfos.json`, replaced) | `provable.cache_collection` | [holds.rs](../crates/provable_cli/src/holds.rs) |
-| `machine/` | The locks a step takes on the machine and on the store, with a note for each holder | | [roots.rs](../crates/provable_cli/src/roots.rs) |
-| `turns/<key>` | Who is running what the key names now, in whichever checkout; removed when let go | | [roots.rs](../crates/provable_cli/src/roots.rs) |
-| `locks/run-<flake hash>` | The lock of a checkout, held by its run | | [roots.rs](../crates/provable_cli/src/roots.rs) |
+| `machine/` | The locks a step takes on the machine and on the store, with a note for each holder | | [locks.rs](../crates/provable_cli/src/locks.rs) |
+| `turns/<key>` | Who is running what the key names now, in whichever checkout; removed when let go | | [locks.rs](../crates/provable_cli/src/locks.rs) |
+| `locks/run-<flake hash>` | The lock of a checkout, held by its run | | [locks.rs](../crates/provable_cli/src/locks.rs) |
 | `locks/recheck-<flake hash>` | The lock of a recheck, by which the next run stops it | | [recheck.rs](../crates/provable_cli/src/recheck.rs) |
-| `locks/exclusive-<name>` | A lock checks name in `exclusive` | | [roots.rs](../crates/provable_cli/src/roots.rs) |
+| `locks/exclusive-<name>` | A lock checks name in `exclusive` | | [locks.rs](../crates/provable_cli/src/locks.rs) |
 | `scratch/<check>-<flake hash>` | Where the scratch folder of a failed step was kept | | [scratch.rs](../crates/provable_computation/src/scratch.rs) |
 | `status.json` | The status of every repository here, for a program that shows it; replaced | `provable.status` | [status.rs](../crates/provable_cli/src/status.rs) |
 | `status/repositories/<id>` | One repository that has run checks here | | [status.rs](../crates/provable_cli/src/status.rs) |
