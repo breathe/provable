@@ -46,27 +46,14 @@ pub(super) fn turn(dir: &Path, name: &str) -> Result<Held, String> {
 /// when it began. To whoever has the deployment's turn, each of them was cut short.
 pub(super) fn left_open(dir: &Path) -> Result<Vec<(Run, String)>, String> {
     let mut open = vec![];
-    let mut newest = true;
     for run in runs::newest(dir).map_err(|e| e.to_string())? {
         let failed = |e: provable_records::Error| format!("run {} of the deployment: {e}", run.id);
-        let began = match run.began().map_err(failed)? {
-            Some(began) if began.of != "deploy" => continue,
-            Some(began) => match run.standing().map_err(failed)? {
-                Some(Standing::GoingOn | Standing::CutShort) => Some(began.began),
-                _ => None,
-            },
-            None => {
-                let Some(record) = run.record().ok().flatten().filter(|record| record.checks == ["deploy"]) else {
-                    continue;
-                };
-                // A provable from before a run said that it began made this one: it ended when
-                // its step has a record, and a deploy after it has settled it since.
-                let ended = run.step("deploy").map_err(failed)?.is_some();
-                (newest && !ended).then_some(record.started)
-            }
+        let Some(began) = run.began().map_err(failed)?.filter(|began| began.of == "deploy") else {
+            continue;
         };
-        newest = false;
-        open.extend(began.map(|began| (run, began)));
+        if let Some(Standing::GoingOn | Standing::CutShort) = run.standing().map_err(failed)? {
+            open.push((run, began.began));
+        }
     }
     Ok(open)
 }

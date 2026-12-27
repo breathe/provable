@@ -15,8 +15,6 @@ would answer it.
 
 ## Names
 
-- A deployment's run with no `began.json` is still read, to find one that was cut short:
-  remove **after** every deployment has been run by a provable that writes it.
 - The commands do not yet fully match the stages in [how_it_works.md](how_it_works.md).
   `provable show due` does not look at the builds a target requires. `provable deploy NAME`
   is still `deploy want` followed by `deploy run`.
