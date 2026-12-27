@@ -8,12 +8,14 @@ Then, unless interrupted, it does two more things a machine does of itself:
 - it collects the Nix store when provable has let something go since the last collection
   (see `provable machine gc --help`).
 
-  --due         This form
-  --flake DIR   The flake. Default: .
-  --state DIR   Where the runs are recorded. Default: .provable in the flake
-  --cache DIR   As for `provable prove`
-  --brief       As for `provable prove`
-  --jobs N      As for `provable prove`
+  --due                This form
+  --flake DIR          The flake. Default: .
+  --state DIR          Where the runs are recorded. Default: .provable in the flake
+  --cache DIR          As for `provable prove`, as are the rest
+  --brief              Say only what did not pass
+  --jobs N             How many steps may run at once
+  --observe            Have what the checks do watched by this machine's collector
+  --observer PROGRAM   Have PROGRAM watch it
 
 `provable gate` does this at each of its turns.
 

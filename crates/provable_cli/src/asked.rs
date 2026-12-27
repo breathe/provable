@@ -52,7 +52,7 @@ pub const USAGE: &str = "usage, what a person types:
        provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | --given VARIABLE=FOLDER ...] [CHECK ...]
-       provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
+       provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief] [--jobs N]
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -61,8 +61,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell [--flake DIR] [--cache DIR] [--last] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--request COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
-       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--observe | --observer PROGRAM] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
        provable ask [--withdraw] [--flake DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--hint HOST:PORT ...] TARGET [CHECK ...]
        provable show due [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] TARGET
        provable show taken [--json] INPUT [DIR ...]
@@ -78,7 +78,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable show run [--flake DIR] [--state DIR] [--json] RUN
        provable show attempt [--flake DIR] [--state DIR] [--json] TARGET [NAME]
@@ -108,7 +108,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable machine command stop --run DIR --check NAME [--job LABEL]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
-       provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
+       provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--observe | --observer PROGRAM] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
        provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
@@ -125,9 +125,8 @@ pub enum Request {
     Authority(AuthorityAsked),
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
-    /// And who watches the run, when it is to be watched.
     /// And what its checks are given in place of other checks' outputs.
-    Check(Options, Option<String>, bool, Option<Asked>, crate::inputs::Given),
+    Check(Options, Option<String>, bool, crate::inputs::Given),
     /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
     /// Admit each target that judges a branch, at the commit the branch names now.
@@ -152,7 +151,7 @@ pub enum Request {
         json: bool,
     },
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
-    Recheck(Options, std::time::Duration, Option<Asked>),
+    Recheck(Options, std::time::Duration),
     Build(BuildOptions),
     /// Take the newest admitted commit of an input through this repository's own target.
     Take(crate::take::TakeOptions, AdmitOptions),
@@ -224,7 +223,48 @@ pub struct GateTurn {
     pub branch: String,
     pub target: String,
     pub wait: Option<u64>,
+    /// Who watches the runs its commands make.
+    pub observer: Option<Asked>,
     pub inputs: Vec<GateInput>,
+}
+
+impl GateTurn {
+    /// The words of each command of the turn, in order: a take may move the branch, which
+    /// the admissions then judge. All that is said of the whole turn is said to each.
+    pub fn commands(&self) -> Vec<Vec<String>> {
+        let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
+        let flake = self.flake.display().to_string();
+        let begun = |of: &[&str]| {
+            let mut command = words(of);
+            command.extend(words(&["--brief", "--flake", &flake]));
+            command.extend(self.observer.iter().flat_map(Asked::words));
+            command
+        };
+        let admission = |of: &[&str]| {
+            let mut command = begun(of);
+            command.extend(words(&["--branch", &self.branch, "--remote", &self.remote]));
+            if let Some(wait) = self.wait {
+                command.extend(words(&["--wait", &wait.to_string()]));
+            }
+            command
+        };
+        let mut commands: Vec<Vec<String>> = self
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut take = admission(&["take"]);
+                take.extend(words(&["--channel", &input.channel, "--project", &input.project]));
+                for key in &input.signed_by {
+                    take.extend(words(&["--signed-by", key]));
+                }
+                take.extend(words(&[&input.name, &self.target]));
+                take
+            })
+            .collect();
+        commands.push(begun(&["prove", "--due"]));
+        commands.push(admission(&["admit", "--due"]));
+        commands
+    }
 }
 
 /// An input a gate takes.
@@ -403,7 +443,7 @@ fn of(given: &mut Given) -> Result<Of, String> {
     }
 }
 
-/// Who watches the run, when it is to be watched.
+/// Who watches what the command runs, when it is to be watched.
 fn observer(given: &mut Given) -> Result<Option<Asked>, String> {
     let program = given.path("--observer")?.map(Asked::Program);
     match (given.flag("--observe"), program) {
@@ -434,6 +474,7 @@ fn checks(given: &mut Given, bounds: bool) -> Result<Options, String> {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        observer: observer(given)?,
         select: Default::default(),
         of: Of::WorkingTree,
     })
@@ -469,15 +510,13 @@ fn prove(mut given: Given, brief: &mut bool) -> Result<Request, String> {
         let mut options = checks(&mut given, false)?;
         options.recheck = true;
         options.of = of(&mut given)?;
-        let observer = observer(&mut given)?;
         given.nothing_more()?;
-        return Ok(Request::Recheck(options, Duration::from_secs(budget), observer));
+        return Ok(Request::Recheck(options, Duration::from_secs(budget)));
     }
     let mut options = checks(&mut given, true)?;
     options.recheck = recheck;
     options.of = of(&mut given)?;
     options.jobs = jobs(&mut given)?;
-    let observer = observer(&mut given)?;
     let target = given.text("--target")?;
     let then_recheck = given.flag("--then-recheck");
     let inputs = given.all("--given")?;
@@ -487,7 +526,7 @@ fn prove(mut given: Given, brief: &mut bool) -> Result<Request, String> {
             .wrong("a --target requires what the commit names, and a run that is --given something is not of that"));
     }
     options.only = given.words()?;
-    Ok(Request::Check(options, target, then_recheck, observer, inputs))
+    Ok(Request::Check(options, target, then_recheck, inputs))
 }
 
 /// What an admission is given, but its target and the commit.
@@ -503,6 +542,7 @@ fn admission(given: &mut Given, bounds: bool) -> Result<AdmitOptions, String> {
         hints: hints(given)?,
         interrupted: Default::default(),
         jobs: jobs(given)?,
+        observer: observer(given)?,
         of: Of::WorkingTree,
     })
 }
@@ -641,6 +681,7 @@ fn gate(mut given: Given) -> Result<Request, String> {
         branch: given.text_or("--branch", "main")?,
         target: given.text_or("--target", "main")?,
         wait: given.seconds("--wait")?,
+        observer: observer(&mut given)?,
         inputs,
     };
     given.nothing_more()?;

@@ -42,6 +42,8 @@ next, from what the channel and the branch have.
   --jobs N                As for `provable prove`. Above 1, the checks and the builds are
                           made at the same time
   --then-recheck          As for `provable prove`
+  --observe               As for `provable prove`, as is the next. A fix's test run on the
+  --observer PROGRAM      parent's code is watched too
   --brief                 Say only what did not pass or is not met, and the answer
   --cache DIR             As for `provable prove`, as are the next two
   --cache-budget SIZE     The most that kept folders and outputs may take together

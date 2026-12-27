@@ -9,9 +9,7 @@ work planned. An entry is removed once it is built.
 1. **Every check of a target's systems is required unless left out by name.** A target may
    still list its checks by name (`checks`), and one that was forgotten is not reported.
    Remove that form **after** every project names its `systems`.
-2. **Any run can be observed.** Only `prove` can ask for it. The checks an admission or a
-   take runs, a deployment's command and verify, and what a machine starts on its own
-   cannot be watched.
+2. **Any run can be observed.** A deployment's command and verify cannot be watched.
 3. **Projects share what they have in common.** Each sets up its Rust toolchain, its pinned
    Xcode and its lints in its own way.
 4. **A take runs only when it can bring something.** One that gives the repository nothing

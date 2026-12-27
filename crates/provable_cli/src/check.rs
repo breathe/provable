@@ -59,6 +59,10 @@ pub struct Options {
     pub recheck: bool,
     /// How many steps may run at once (`crate::schedule`); 1 runs them one after another.
     pub jobs: usize,
+    /// Who is asked to watch what the run's processes do (`provable_observation::observer`):
+    /// each step that runs a command then says what was observed of it, or why nothing was.
+    /// Never part of a key.
+    pub observer: Option<provable_observation::observer::Asked>,
     /// For a check named here that declares `selectTests`, only these of its tests: they
     /// are written to the file its variable names, and are part of its key.
     pub select: BTreeMap<String, Vec<String>>,
@@ -91,20 +95,13 @@ pub(crate) struct Within<'a> {
 }
 
 /// [`check`], and with `until`, as a recheck behind another run does it: only a check that
-/// has a pass runs, to try the pass, and none starts once the time is up. `observer` is
-/// asked to watch it ([`check_observed`]).
-pub(crate) fn check_within(
-    nix: &dyn Nix,
-    options: &Options,
-    until: Option<Within>,
-    observer: Option<&provable_observation::observer::Asked>,
-) -> Result<Report, String> {
+/// has a pass runs, to try the pass, and none starts once the time is up.
+pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Within>) -> Result<Report, String> {
     // The run says that it is beginning before it evaluates the flake, which is where a
     // run's first seconds go: a reader waiting for it finds it then, and how long each
     // beginning took is recorded. And why it ended, when it ends with no report.
     let manner = Manner {
         until,
-        observer,
         ..Default::default()
     };
     check_run(nix, options, manner)
@@ -114,8 +111,6 @@ pub(crate) fn check_within(
 #[derive(Clone, Copy, Default)]
 struct Manner<'a> {
     until: Option<Within<'a>>,
-    /// Who watches what the run's processes do.
-    observer: Option<&'a provable_observation::observer::Asked>,
     /// The checks whose outputs the run is to leave in the store; the checks named, when
     /// nothing says.
     kept: Option<&'a [String]>,
@@ -125,22 +120,7 @@ struct Manner<'a> {
     given: Option<&'a crate::inputs::Given>,
 }
 
-/// [`check`], with an observer of the machine's asked to watch what the run's processes do
-/// (see `observe`): each step that runs a command then says what was observed of it, or why
-/// nothing was.
-pub fn check_observed(
-    nix: &dyn Nix,
-    options: &Options,
-    observer: Option<&provable_observation::observer::Asked>,
-) -> Result<Report, String> {
-    let manner = Manner {
-        observer,
-        ..Default::default()
-    };
-    check_ahead(nix, options, manner)
-}
-
-/// [`check_observed`], of the checks a target requires (`options.only`). A target requires
+/// [`check`], of the checks a target requires (`options.only`). A target requires
 /// that they passed, so only the outputs its channel offers (`offered`) are made again for
 /// being gone; the others' are when a check that may run consumes them. `attempt` is the one
 /// to admit a commit to it that the run is a part of.
@@ -148,11 +128,9 @@ pub fn check_required(
     nix: &dyn Nix,
     options: &Options,
     offered: &[String],
-    observer: Option<&provable_observation::observer::Asked>,
     attempt: Option<&runs::OfAttempt>,
 ) -> Result<Report, String> {
     let manner = Manner {
-        observer,
         kept: Some(offered),
         attempt,
         ..Default::default()
@@ -160,20 +138,14 @@ pub fn check_required(
     check_ahead(nix, options, manner)
 }
 
-/// [`check_observed`], of checks given what other checks would have made: its records are
+/// [`check`], of checks given what other checks would have made: its records are
 /// apart from those of the commit's own runs (`inputs::state`).
-pub fn check_given(
-    nix: &dyn Nix,
-    options: &Options,
-    given: &crate::inputs::Given,
-    observer: Option<&provable_observation::observer::Asked>,
-) -> Result<Report, String> {
+pub fn check_given(nix: &dyn Nix, options: &Options, given: &crate::inputs::Given) -> Result<Report, String> {
     let options = Options {
         state: crate::inputs::state(&options.state),
         ..options.clone()
     };
     let manner = Manner {
-        observer,
         given: Some(given),
         ..Default::default()
     };
@@ -402,8 +374,9 @@ fn check_begun(
         let (cache, state) = (options.cache.root.clone(), state.to_path_buf());
         *publishing = Some(std::thread::spawn(move || publish_status(&cache, &state)));
     }
-    let observing = manner
+    let observing = options
         .observer
+        .as_ref()
         .map(|asked| observing(asked, run, &run_dir, &options.cache.root));
 
     // A run that makes or reads outputs lets go of the ones a check held before, which

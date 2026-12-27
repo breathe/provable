@@ -21,6 +21,7 @@ use crate::subject::Of;
 use provable_effect::refs::Turn;
 use provable_judgement::declared::{Offered, Target};
 use provable_judgement::schedule::Task;
+use provable_observation::observer::Asked;
 use provable_steps::admission::Came;
 use provable_steps::runs::{OfAttempt, Subject};
 use std::path::PathBuf;
@@ -41,6 +42,9 @@ pub struct AdmitOptions {
     pub interrupted: Arc<AtomicBool>,
     /// How many of the target's checks may run at once (see `check::Options::jobs`).
     pub jobs: usize,
+    /// Who watches the checks' runs, those of a fix's test without the fix included (see
+    /// `check::Options::observer`).
+    pub observer: Option<Asked>,
     /// What is admitted (docs/design.md, A run's subject): a commit, `HEAD` unless one is
     /// named. The checks, the builds and the judgement are all of it.
     pub of: crate::subject::Of,
@@ -103,6 +107,7 @@ fn red(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Result<(), String
         cache: options.cache.clone(),
         interrupted: options.interrupted.clone(),
         jobs: options.jobs,
+        observer: options.observer.clone(),
     };
     crate::red::red(nix, &of, commit).map(drop)
 }
@@ -255,10 +260,11 @@ impl Admitting<'_> {
             interrupted: self.options.interrupted.clone(),
             recheck: false,
             jobs: self.options.jobs,
+            observer: self.options.observer.clone(),
             select: Default::default(),
             of: Of::Rev(self.commit.to_owned()),
         };
-        check_required(self.nix, &options, &self.required.offered, None, self.attempt)
+        check_required(self.nix, &options, &self.required.offered, self.attempt)
     }
 
     /// Every declared entry, not only the required ones: the lock names them all.

@@ -305,6 +305,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         hints: vec![],
         interrupted: Default::default(),
         jobs: 1,
+        observer: None,
         of: Default::default(),
     };
     let run = || {
@@ -356,6 +357,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
     // check that fails still ends it unjudged; the build begun beside it ran to its end.
     let beside = AdmitOptions {
         jobs: 2,
+        observer: None,
         of: Default::default(),
         target: "main".into(),
         ..unknown
@@ -641,6 +643,7 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
                 hints: vec![],
                 interrupted: Default::default(),
                 jobs: 1,
+                observer: None,
                 of: Default::default(),
             },
             &mut |step| match step {

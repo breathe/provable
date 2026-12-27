@@ -25,6 +25,8 @@ checkout made for it. The one you work in is not touched.
   --wait SECONDS          How long to wait for another system's checks and builds
   --hint HOST:PORT        A machine to tell to look at once
   --jobs N                How many steps may run at once
+  --observe               Have what the checks do watched, as is the next
+  --observer PROGRAM      Have PROGRAM watch it
   --brief                 Say only what is not met, and the answer
 
 The commit holds the lock, and what the flake's `takes.INPUT.also` command changes when it

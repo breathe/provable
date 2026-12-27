@@ -81,6 +81,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
         signed_by: vec![format!("{public} someone")],
         state: state.clone(),
         provable,
+        observer: Some(provable_observation::observer::Asked::Program("/bin/watch".into())),
         turn: turn("prove-app"),
     };
     let look = || answer(&proves, |_| {}).unwrap();
@@ -101,8 +102,9 @@ fn real_nix_a_machine_answers_each_signed_request() {
         )
     };
     let builds = |commit: &str| format!("machine's {commit}: prove --builds --flake app.checkout --state app.records");
-    let checks =
-        |by: &str, commit: &str| format!("{by} {commit}: prove --target main --flake app.checkout --state app.records");
+    let checks = |by: &str, commit: &str| {
+        format!("{by} {commit}: prove --target main --observer /bin/watch --flake app.checkout --state app.records")
+    };
     let judges = |by: &str, commit: &str| {
         format!(
             "{by} {commit}: admit --only-judge --flake app.checkout --state app.records --rev {commit} --no-channel main"
@@ -490,6 +492,7 @@ fn an_admission_asks_other_machines_at_its_start() {
             hints: vec![],
             interrupted: Default::default(),
             jobs,
+            observer: None,
             of: Default::default(),
         };
         let mut statuses = vec![];

@@ -180,25 +180,25 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
         store.path(),
         vec![spec("first", &pass, &src), spec("second", &pass, &src)],
     );
+    let observer = provable_observation::observer::Asked::Program(store.path().join("no_observer"));
     let options = |only: &[&str]| Options {
         only: only.iter().map(|name| name.to_string()).collect(),
         cache: CacheConfig {
             root: cache.path().into(),
             ..no_cache()
         },
+        observer: Some(observer.clone()),
         ..plain_options(state.path())
     };
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
     let mut reports = vec![];
-    let observer = provable_observation::observer::Asked::Program(store.path().join("no_observer"));
     let watched = std::cell::RefCell::new(vec![]);
     let behind = |seconds: u64, reports: &mut Vec<Vec<(String, State)>>| {
         run(
             &nix,
             &options(&[]),
             std::time::Duration::from_secs(seconds),
-            Some(&observer),
             &mut |report| {
                 reports.push(states(report));
                 watched.borrow_mut().extend(
@@ -325,7 +325,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     );
     let left = (quick_took + slow_took) / 2.0;
     let mut reports = vec![];
-    let done = crate::recheck::run_while(&nix, &options, &|| left, None, &mut |report| {
+    let done = crate::recheck::run_while(&nix, &options, &|| left, &mut |report| {
         let said: Vec<(String, State, String)> = report
             .outcomes
             .iter()

@@ -72,6 +72,7 @@ impl Place {
             hints: vec![],
             interrupted: Default::default(),
             jobs: 1,
+            observer: None,
             of: Default::default(),
         };
         Place {
@@ -541,4 +542,28 @@ fn an_attempt_says_in_a_word_why_each_requirement_was_not_met() {
     fs::remove_file(place.state.join(ended.found.admission.unwrap())).unwrap();
     let gone = place.show(Some("refused")).unwrap();
     assert!(gone.unmet.is_empty() && gone.unread.unwrap().contains("is not there"));
+}
+
+/// The checks an admission runs are watched when it is asked, as those of `provable prove`
+/// are. There is no such observer here, so the step says why nothing was observed.
+#[test]
+fn an_admissions_checks_are_watched_when_asked() {
+    let mut place = Place::new();
+    let store = place._all.path().join("store");
+    let src = store.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let unit = acts(&store, "unit", &["say ran"]);
+    *place.nix.specs.borrow_mut() = vec![spec("unit", &unit, &src)];
+    let required = [("test-system".to_owned(), vec!["unit".to_owned()])];
+    place.nix.targets.borrow_mut().get_mut("main").unwrap().checks = required.into();
+    let program = provable_observation::observer::Asked::Program("/nowhere/watch".into());
+    place.options.observer = Some(program);
+    let ended = place.admit("watched", 0).unwrap();
+    assert_eq!(ended.found.came, Came::Admitted, "{ended:#?}");
+    let runs = provable_steps::runs::newest(&place.state).unwrap();
+    let watched = runs.iter().find_map(|run| run.step("unit").unwrap()).unwrap();
+    let why = watched.read().unwrap().output["observed"]["not_observed"].clone();
+    let why = why.as_str().unwrap();
+    assert!(why.starts_with("/nowhere/watch: it could not be started"), "{why}");
 }

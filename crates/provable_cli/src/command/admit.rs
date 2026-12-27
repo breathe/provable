@@ -289,34 +289,13 @@ fn say_no_longer(report: &GateReport) {
     }
 }
 
-/// One turn of the repository's gate, each part by its own command and in this order: a
-/// take may move the branch, which the admissions then judge. A part that could not be done
-/// does not stop the rest: each says what it found, and the turn ends as the worst of them
-/// did.
+/// One turn of the repository's gate, each part by its own command ([`GateTurn::commands`]).
+/// A part that could not be done does not stop the rest: each says what it found, and the
+/// turn ends as the worst of them did.
 pub fn gate_turn(turn: &GateTurn) -> Done {
     let provable = this_program()?;
-    let flake = turn.flake.display().to_string();
-    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
-    let wait = turn.wait.map_or(vec![], |wait| words(&["--wait", &wait.to_string()]));
-    let mut parts: Vec<Vec<String>> = vec![];
-    for input in &turn.inputs {
-        let mut part = words(&["take", "--brief", "--flake", &flake]);
-        part.extend(words(&["--branch", &turn.branch, "--remote", &turn.remote]));
-        part.extend(words(&["--channel", &input.channel, "--project", &input.project]));
-        part.extend(wait.clone());
-        for key in &input.signed_by {
-            part.extend(words(&["--signed-by", key]));
-        }
-        part.extend(words(&[&input.name, &turn.target]));
-        parts.push(part);
-    }
-    parts.push(words(&["prove", "--due", "--brief", "--flake", &flake]));
-    let mut admit = words(&["admit", "--due", "--brief", "--flake", &flake]);
-    admit.extend(words(&["--remote", &turn.remote, "--branch", &turn.branch]));
-    admit.extend(wait);
-    parts.push(admit);
     let mut worst = 0u8;
-    for part in &parts {
+    for part in &turn.commands() {
         // 0: done, or nothing to do. 1: held or not admitted, which its records
         // say. Anything else: it could not be tried, which is said here.
         let ended = match std::process::Command::new(&provable).args(part).status() {
@@ -672,6 +651,7 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            observer: options.observer.clone(),
             select: Default::default(),
             of: provable_cli::subject::Of::Rev(subject.commit.clone()),
         };

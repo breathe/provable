@@ -1,6 +1,7 @@
 //! What is recorded of a step while it runs, and what is read from it later.
 
 use super::*;
+use provable_observation::observer::Asked;
 
 /// Each thing seen of a step is in its record though the step then ends early: what the
 /// store gained while it was made ready, when a lock it names is refused; and the outputs it
@@ -293,7 +294,6 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let unit = acts(store.path(), "unit", &["say running", &format!("await {watched}")]);
     let later = acts(store.path(), "later", &["say after"]);
     let specs = || vec![spec("later", &later, &src), spec("unit", &unit, &src)];
-    let options = |state: &Path| plain_options(state);
     // Started as `PROGRAM --root PID --out FILE`: $2 is this process, $4 the file. It says
     // it is ready, waits for the step `unit` to start, and says that this process started
     // one that opened three files; then something later than the step's end, so the step
@@ -339,8 +339,12 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     let state = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(store.path(), specs());
-    let program = |path: &str| Some(provable_observation::observer::Asked::Program(path.into()));
-    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&observer).as_ref()).unwrap();
+    let program = |path: &str| Some(Asked::Program(path.into()));
+    let watched_by = |path: &str, state: &Path| Options {
+        observer: program(path),
+        ..plain_options(state)
+    };
+    let ran = crate::check::check(&nix, &watched_by(&observer, state.path())).unwrap();
     assert_eq!(
         states(&ran),
         [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
@@ -465,7 +469,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
     );
     let state = tempfile::tempdir().unwrap();
-    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&busy).as_ref()).unwrap();
+    let ran = crate::check::check(&nix, &watched_by(&busy, state.path())).unwrap();
     assert!(
         ran.outcomes
             .iter()
@@ -483,12 +487,9 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // summed. A record of the version before, which could say nothing of it, still reads.
     let again = Options {
         recheck: true,
-        jobs: 1,
-        select: Default::default(),
-        of: Default::default(),
-        ..options(state.path())
+        ..watched_by(&observer, state.path())
     };
-    let ran = crate::check::check_observed(&nix, &again, program(&observer).as_ref()).unwrap();
+    let ran = crate::check::check(&nix, &again).unwrap();
     let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
     assert_eq!(unit_step.record.output["reuse"]["outcome"], "recheck", "{unit_step:#?}");
     let key = unit_step.record.key.clone().unwrap().to_string();
@@ -525,7 +526,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
     );
     let state = tempfile::tempdir().unwrap();
-    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&stops).as_ref()).unwrap();
+    let ran = crate::check::check(&nix, &watched_by(&stops, state.path())).unwrap();
     let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
     assert_eq!(unit_step.record.state, State::Succeeded);
     let why = unit_step.record.output["observed"]["not_observed"].as_str().unwrap();
@@ -554,7 +555,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         steps.push("await-input");
         let short = acts(store.path(), "short", &steps);
         let state = tempfile::tempdir().unwrap();
-        let ran = crate::check::check_observed(&nix, &options(state.path()), program(&short).as_ref()).unwrap();
+        let ran = crate::check::check(&nix, &watched_by(&short, state.path())).unwrap();
         assert!(
             ran.outcomes
                 .iter()
@@ -567,7 +568,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     }
     // And a run given none says nothing of it.
     let state = tempfile::tempdir().unwrap();
-    let ran = check(&nix, &options(state.path())).unwrap();
+    let ran = check(&nix, &plain_options(state.path())).unwrap();
     assert!(!ran.outcomes[0].record.output.contains_key("observed"));
 }
 
@@ -614,9 +615,12 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     let nix = FakeNix::new(store.path(), vec![unit]);
     let folder = tempfile::Builder::new().prefix("s").tempdir().unwrap();
     let socket = socket_in(folder.path());
-    let asked = provable_observation::observer::Asked::Collector(socket.clone());
+    let options = Options {
+        observer: Some(Asked::Collector(socket.clone())),
+        ..options
+    };
 
-    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    let ran = crate::check::check(&nix, &options).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
     let why = ran.outcomes[0].record.output["observed"]["not_observed"]
         .as_str()
@@ -701,7 +705,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
             .unwrap();
         (words, rest)
     });
-    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    let ran = crate::check::check(&nix, &options).unwrap();
     let (words, rest) = collector.join().unwrap();
     assert_eq!(words[..2], ["observe+usage".to_owned(), std::process::id().to_string()]);
     assert!(
@@ -836,8 +840,11 @@ fn steps_beside_one_another_are_each_observed_for_what_they_did_themselves() {
             .write_all(b"{\"kind\":\"observed\",\"ended\":\"lease\"}\n")
             .unwrap();
     });
-    let asked = provable_observation::observer::Asked::Collector(socket);
-    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    let options = Options {
+        observer: Some(Asked::Collector(socket)),
+        ..options
+    };
+    let ran = crate::check::check(&nix, &options).unwrap();
     collector.join().unwrap();
     assert!(ran.all_passed(), "{ran:#?}");
     let paths = |name: &str| {
@@ -2357,4 +2364,36 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert_eq!(verified(), Proof::Verified);
     let stood = machine();
     assert!(stood.machine.noise.is_empty() && stood.notices.is_empty());
+}
+
+/// Whoever starts a turn of a gate can have what it runs watched: the choice reaches each
+/// command of the turn, and with none each says nothing of it.
+#[test]
+fn each_command_of_a_gates_turn_is_watched_when_the_turn_is() {
+    use crate::asked::{Request, read};
+    let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let program = "/nowhere/watch";
+    let asked = Some(Asked::Program(program.into()));
+    // A turn's own words, and those of each command it starts, read back as they are typed.
+    let turn = |observing: &str| {
+        let line = format!("gate --flake /nowhere{observing} --input dep --project dep --wait 7");
+        match read(words(&line)).unwrap().0 {
+            Request::Gate(turn) => turn,
+            _ => panic!("not a turn"),
+        }
+    };
+    for (observing, expected) in [(String::new(), None), (format!(" --observer {program}"), asked.clone())] {
+        let watched: Vec<(&str, Option<Asked>)> = turn(&observing)
+            .commands()
+            .into_iter()
+            .map(|command| match read(command).unwrap().0 {
+                Request::Take(_, options) => ("take", options.observer),
+                Request::Due(options) => ("due", options.observer),
+                Request::Landed(_, options) => ("landed", options.observer),
+                _ => panic!("not a command of a turn"),
+            })
+            .collect();
+        let each = ["take", "due", "landed"].map(|name| (name, expected.clone()));
+        assert_eq!(watched, each);
+    }
 }

@@ -818,7 +818,7 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
         // As `prove --target` runs what a target requires, when checks are given.
         match only {
             [] => check(&NixCli, &options),
-            _ => check_required(&NixCli, &options, &[], None, None),
+            _ => check_required(&NixCli, &options, &[], None),
         }
         .unwrap()
     };

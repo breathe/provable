@@ -133,12 +133,9 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
             flake: checkout.folder.clone(),
             state: parent_state(&options.state),
             only: vec![check_name.to_owned()],
-            cache: options.cache.clone(),
-            interrupted: options.interrupted.clone(),
             recheck: true,
-            jobs: options.jobs,
-            select: Default::default(),
             of: Default::default(),
+            ..options.clone()
         },
     )
 }
@@ -223,15 +220,9 @@ pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
         ));
     }
     let named = Options {
-        flake: options.flake.clone(),
-        state: options.state.clone(),
         only: due,
-        cache: options.cache.clone(),
-        interrupted: options.interrupted.clone(),
-        recheck: false,
-        jobs: options.jobs,
-        select: Default::default(),
         of: Default::default(),
+        ..options.clone()
     };
     check(nix, &named).map(|report| Due::Ran(Box::new(report)))
 }

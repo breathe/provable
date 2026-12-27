@@ -302,9 +302,9 @@ impl Drop for Lease {
 /// Who a run asks to watch it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// The machine's collector, which listens on this socket (`prove --observe`).
+    /// The machine's collector, which listens on this socket (`--observe`).
     Collector(PathBuf),
-    /// A program of the machine's own (`prove --observer PROGRAM`).
+    /// A program of the machine's own (`--observer PROGRAM`).
     Program(PathBuf),
 }
 
@@ -314,6 +314,15 @@ impl Asked {
     pub fn collector_here() -> Option<Asked> {
         let socket = Path::new(provable_observe::SOCKET);
         socket.exists().then(|| Asked::Collector(socket.into()))
+    }
+
+    /// The words that ask the same of another provable, for a command that starts one to do
+    /// its work.
+    pub fn words(&self) -> Vec<String> {
+        match self {
+            Asked::Collector(_) => vec!["--observe".into()],
+            Asked::Program(program) => vec!["--observer".into(), program.display().to_string()],
+        }
     }
 }
 

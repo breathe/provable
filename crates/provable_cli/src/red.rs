@@ -20,6 +20,7 @@ use crate::cache::CacheConfig;
 use crate::check::{Options, check};
 use crate::nix::Nix;
 use crate::report::Report;
+use provable_observation::observer::Asked;
 use provable_records::{DirectoryStore, Name, Schema, files};
 use provable_supervise::git::{Checkout, given};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,8 @@ pub struct RedOptions {
     pub cache: CacheConfig,
     pub interrupted: Arc<AtomicBool>,
     pub jobs: usize,
+    /// Who watches its run (see `check::Options::observer`).
+    pub observer: Option<Asked>,
 }
 
 /// The newest red record of `commit` in `state`.
@@ -216,6 +219,7 @@ impl Red<'_> {
                 interrupted: options.interrupted.clone(),
                 recheck: false,
                 jobs: options.jobs,
+                observer: options.observer.clone(),
                 select: BTreeMap::from([(check_name.to_owned(), names.to_vec())]),
                 // The checkout is of the parent's code, so its working tree is that commit.
                 of: Default::default(),

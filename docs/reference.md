@@ -563,7 +563,7 @@ file named, and the head of each file has an example.
 | Under | Options | For | Described in |
 |---|---|---|---|
 | `provable` | `package`, `flake.path`, `routes`, `capacity`, `hint.listen`, `namedAgents` | The machine, on macOS | [nix/home_manager.nix](../nix/home_manager.nix) |
-| `provable` | `package`, `user`, `flake.path`, `routes`, `capacity`, `hint.listen` | The machine, on NixOS | [nix/nixos.nix](../nix/nixos.nix) |
+| `provable` | `package`, `user`, `flake.path`, `routes`, `observe`, `capacity`, `hint.listen` | The machine, on NixOS | [nix/nixos.nix](../nix/nixos.nix) |
 | `provable.gate.<name>` | `path`, `inputs.<input>.signedBy`, `inputs.<input>.project`, `inputs.<input>.channel`, `inputs`, `target`, `branch`, `remote`, `binaryCache`, `wait`, `interval` | A repository this machine gates | [nix/gate_options.nix](../nix/gate_options.nix) |
 | `provable.prove.<name>` | `url`, `project`, `target`, `signedBy`, `binaryCache`, `interval` | A repository it proves for when a gate elsewhere asks | [nix/prove_options.nix](../nix/prove_options.nix) |
 | `provable.deploy.<name>` | `url`, `project`, `target`, `offer`, `signedBy`, `binaryCache`, `cacheAuthority`, `interval` | A deployment that asks a channel what it wants | [nix/deploy_channel_options.nix](../nix/deploy_channel_options.nix) |

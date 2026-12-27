@@ -20,6 +20,8 @@
   routes ? null,
   binaryCache ? null,
   wait ? 900,
+  # Whether the machine's collector watches the checks it runs.
+  observe ? false,
   # How many jobs the machine runs at a time, and the seconds until this one is started again.
   capacity ? 2,
   interval ? 60,
@@ -63,6 +65,7 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
         "--wait"
         (toString wait)
       ]
+      ++ lib.optional observe "--observe"
       ++ lib.concatLists (
         lib.mapAttrsToList (
           input: of:

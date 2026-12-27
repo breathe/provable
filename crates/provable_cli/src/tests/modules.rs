@@ -187,6 +187,7 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
         }};
         provable.prove.far = {{ url = "/srv/git/far"; project = "far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
         provable.hint.listen = "100.64.0.7:7411";
+        provable.observe = true;
       }})
     ];
   }};
@@ -214,6 +215,7 @@ in {{
   }}) (named config.systemd.user.sockets);
   all = (package "provable-look").text;
   gate = (package "provable-gate-tool").text;
+  prove = (package "provable-prove-far").text;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
@@ -316,13 +318,20 @@ in {{
     );
     assert!(
         gate.contains(
-            "provable gate --flake /home/me/tool --remote origin --branch main --target main --wait 120 \
+            "provable gate --flake /home/me/tool --remote origin --branch main --target main --wait 120 --observe \
              --input dep --channel main --project dep --signed-by 'ssh-ed25519 AAAA' --input other --channel release \
              --project other || status=$?"
         ),
         "{gate}"
     );
     assert!(gate.find("machine turn") < gate.find("provable gate --flake"), "{gate}");
+    // A machine that has what it runs of itself watched says so to each program that runs
+    // checks.
+    let prove = declared["prove"].as_str().unwrap();
+    assert!(
+        prove.contains("machine answer far ") && prove.contains(" --observe "),
+        "{prove}"
+    );
     // A unit starts with a bare PATH, so the program brings every command its turn runs:
     // without `curl`, what the channel holds is never said in a binary cache that is an
     // object store, and a collection of that cache does not know to keep it.

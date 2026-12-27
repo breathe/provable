@@ -86,9 +86,15 @@ pub fn start(options: &Options, budget: Duration) -> Result<u32, String> {
         .arg("--cache")
         .arg(&options.cache.root)
         .args(["--budget", &budget.as_secs().to_string()])
-        // Watched, on a machine that has a collector: watching costs time, and nobody waits
-        // for this.
-        .args(Asked::collector_here().map(|_| "--observe"))
+        // Watched as its run was, and otherwise on a machine that has a collector: watching
+        // costs time, and nobody waits for this.
+        .args(
+            options
+                .observer
+                .clone()
+                .or_else(Asked::collector_here)
+                .map_or(vec![], |observer| observer.words()),
+        )
         // The very commit its run was of, a snapshot's included: what the checkout became
         // since is not what is rechecked.
         .args(match &options.of {
@@ -156,13 +162,11 @@ pub fn order(names: &[String], seen: &BTreeMap<String, (usize, usize)>) -> Vec<V
         .collect()
 }
 
-/// Try again the passes of the checkout `options` names, for `budget` at most, watched by
-/// `observer` when one is given.
+/// Try again the passes of the checkout `options` names, for `budget` at most.
 pub fn run(
     nix: &dyn Nix,
     options: &Options,
     budget: Duration,
-    observer: Option<&Asked>,
     said: &mut dyn FnMut(&crate::report::Report),
 ) -> Result<Rechecked, String> {
     let until = Instant::now() + budget;
@@ -170,7 +174,6 @@ pub fn run(
         nix,
         options,
         &|| until.saturating_duration_since(Instant::now()).as_secs_f64(),
-        observer,
         said,
     )
 }
@@ -181,7 +184,6 @@ pub(crate) fn run_while(
     nix: &dyn Nix,
     options: &Options,
     left: &(dyn Fn() -> f64 + Sync),
-    observer: Option<&Asked>,
     said: &mut dyn FnMut(&crate::report::Report),
 ) -> Result<Rechecked, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
@@ -212,19 +214,13 @@ pub(crate) fn run_while(
         let report = check_within(
             nix,
             &Options {
-                flake: options.flake.clone(),
-                state: options.state.clone(),
                 only,
-                cache: options.cache.clone(),
-                interrupted: options.interrupted.clone(),
                 recheck: true,
                 // One at a time: a recheck spends a time it is given, check by check.
                 jobs: 1,
-                select: Default::default(),
-                of: options.of.clone(),
+                ..options.clone()
             },
             Some(Within { left, overrun }),
-            observer,
         )?;
         said(&report);
         if let Some((now, _)) = report.rechecked {

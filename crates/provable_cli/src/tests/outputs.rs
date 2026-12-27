@@ -475,7 +475,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         cache: options.cache.clone(),
         ..plain_options(&options.state)
     };
-    let required = crate::check::check_required(&NixCli, &named, &[], None, None).unwrap();
+    let required = crate::check::check_required(&NixCli, &named, &[], None).unwrap();
     assert_eq!(states(&required), [("answer".into(), State::Reused)], "{required:#?}");
     assert!(!path.exists());
 
@@ -886,7 +886,7 @@ fn missing_outputs_are_made_again_for_a_check_whose_pass_is_not_taken() {
         left: &|| 1000.0,
         overrun: false,
     };
-    let behind = crate::check::check_within(&nix, &options(true), Some(within), None).unwrap();
+    let behind = crate::check::check_within(&nix, &options(true), Some(within)).unwrap();
     assert_eq!(states(&behind), ended(State::Reused, State::NotStarted));
     assert_eq!(behind.outcomes[1].record.cause.as_ref().unwrap().code, "not_rechecked");
     assert!(!made.exists());
@@ -2033,6 +2033,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
                 hints: vec![],
                 interrupted: Default::default(),
                 jobs: 1,
+                observer: None,
                 of: Default::default(),
             },
             &mut |step| match step {

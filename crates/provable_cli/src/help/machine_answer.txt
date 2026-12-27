@@ -13,6 +13,8 @@ configuration makes call this; nobody types it.
   --signed-by KEY      A key it must be signed by. Repeatable: one of the SSH keys given,
                        and every co-signing key (`mldsa65 ...`). With no SSH key nothing is
                        answered
+  --observe            Have the checks it runs watched, as `provable prove` does
+  --observer PROGRAM   Have PROGRAM watch them
   --capacity COUNT     How many jobs may run at once. Default: 2
   --interval SECONDS   How often this is run. Default: 60
   --state DIR          What it keeps. Default: ~/.local/state/provable-prove

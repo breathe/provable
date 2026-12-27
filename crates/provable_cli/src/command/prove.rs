@@ -7,7 +7,6 @@ use provable_cli::check::Options;
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::report::Report;
 use provable_cli::{eprintln, println};
-use provable_observation::observer::Asked as Observer;
 use std::process::ExitCode;
 
 /// Seconds as a person reads them: `3d 4h`, `5h 12m`, `40m`, `20s`.
@@ -219,7 +218,6 @@ pub fn prove(
     mut options: Options,
     target: Option<String>,
     then_recheck: bool,
-    observer: Option<Observer>,
     given: &provable_cli::inputs::Given,
 ) -> Done {
     warn_if_stale(&NixCli);
@@ -258,9 +256,9 @@ pub fn prove(
     }
     options.interrupted = interrupts()?;
     let report = match &offered {
-        Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref(), None),
-        None if !given.is_empty() => provable_cli::check::check_given(&NixCli, &options, given, observer.as_ref()),
-        None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
+        Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, None),
+        None if !given.is_empty() => provable_cli::check::check_given(&NixCli, &options, given),
+        None => provable_cli::check::check(&NixCli, &options),
     }?;
     print(&report, "prove", "checks");
     // Asked for here, or by the flake for every run; a run that was itself a recheck has
@@ -345,9 +343,9 @@ pub fn prove_due(mut options: Options) -> Done {
     }
 }
 
-pub fn prove_recheck(mut options: Options, budget: std::time::Duration, observer: Option<Observer>) -> Done {
+pub fn prove_recheck(mut options: Options, budget: std::time::Duration) -> Done {
     options.interrupted = interrupts()?;
-    let done = provable_cli::recheck::run(&NixCli, &options, budget, observer.as_ref(), &mut |report| {
+    let done = provable_cli::recheck::run(&NixCli, &options, budget, &mut |report| {
         print(report, "prove", "checks")
     })?;
     match done.another {

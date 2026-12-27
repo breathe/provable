@@ -703,6 +703,7 @@ fn plain_options(state: &Path) -> Options {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        observer: None,
         select: Default::default(),
         of: Default::default(),
     }

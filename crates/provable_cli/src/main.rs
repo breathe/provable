@@ -151,13 +151,11 @@ fn main() -> ExitCode {
         Request::Gate(turn) => ended("gate", admit::gate_turn(&turn)),
         Request::Answer(proves) => ended("machine answer", machine::machine_answer(&proves)),
         Request::Turn(asked, command) => ended("machine turn", machine::machine_turn(&asked, &command)),
-        Request::Check(options, target, then_recheck, observer, given) => {
-            ended("prove", prove::prove(options, target, then_recheck, observer, &given))
+        Request::Check(options, target, then_recheck, given) => {
+            ended("prove", prove::prove(options, target, then_recheck, &given))
         }
         Request::Due(options) => ended("prove --due", prove::prove_due(options)),
-        Request::Recheck(options, budget, observer) => {
-            ended("prove --recheck", prove::prove_recheck(options, budget, observer))
-        }
+        Request::Recheck(options, budget) => ended("prove --recheck", prove::prove_recheck(options, budget)),
         Request::Build(options) => ended(
             "prove --builds",
             build(&NixCli, &options).map(|built| prove::say_built(&built, &options.state)),

@@ -76,24 +76,19 @@ impl Checkout {
     fn options(&self, only: &[&str]) -> Options {
         Options {
             flake: self.all.path().join("project"),
-            state: self.state(),
             only: only.iter().map(|name| (*name).to_owned()).collect(),
             cache: CacheConfig {
                 root: self.all.path().join("cache"),
                 budget: Some(1 << 30),
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
-            interrupted: Default::default(),
-            recheck: false,
-            jobs: 1,
-            select: Default::default(),
-            of: Default::default(),
+            ..plain_options(&self.state())
         }
     }
 
     fn given(&self, only: &[&str], variable: &str, folder: &Path) -> Result<Report, String> {
         let given: Given = [(variable.to_owned(), folder.to_path_buf())].into();
-        check_given(&self.nix, &self.options(only), &given, None)
+        check_given(&self.nix, &self.options(only), &given)
     }
 }
 
@@ -245,7 +240,7 @@ fn what_a_pipeline_begins_with_is_given_to_its_last_check() {
     let ran = here.given(&["report"], "SCORES", &scores).unwrap();
     assert_eq!(states(&ran), [("report".into(), State::Succeeded)]);
     let both: Given = [("SCORES".to_owned(), scores), ("RECORDING".to_owned(), day)].into();
-    let refused = check_given(&here.nix, &here.options(&["report"]), &both, None).unwrap_err();
+    let refused = check_given(&here.nix, &here.options(&["report"]), &both).unwrap_err();
     assert!(
         refused.contains("the outputs of record would be read by no check"),
         "{refused}"

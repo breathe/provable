@@ -63,7 +63,7 @@ let
         binaryCache
         interval
         ;
-      inherit (cfg) routes capacity;
+      inherit (cfg) routes capacity observe;
       provable = cfg.package;
     };
   # The collection of a binary cache this machine collects (`gc.nix`).
@@ -88,7 +88,7 @@ let
         wait
         interval
         ;
-      inherit (cfg) routes capacity;
+      inherit (cfg) routes capacity observe;
       provable = cfg.package;
     };
   # The machine's look, over each part's program in the current system (`look.nix`), when
@@ -211,6 +211,11 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the programs this module installs are told here.";
+    };
+    observe = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch the checks this machine runs of itself: for each repository it gates and each it proves for. Each step then records what its processes read and used, or why that was not seen. It costs some time, and changes no result.";
     };
     deployments = own.option;
     deploy = import ./deploy_channel_options.nix { inherit lib; };

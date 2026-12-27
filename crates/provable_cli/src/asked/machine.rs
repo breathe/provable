@@ -82,6 +82,7 @@ pub(super) fn machine(command: &str, mut given: Given) -> Result<Request, String
                 signed_by: given.all("--signed-by")?,
                 state: state.ok_or_else(|| given.wrong("HOME is not set"))?,
                 provable: std::env::current_exe().map_err(|error| given.wrong(error))?,
+                observer: super::observer(&mut given)?,
                 turn: turn(&mut given)?,
             };
             proves.name = job(given)?;

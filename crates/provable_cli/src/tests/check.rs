@@ -525,6 +525,7 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
             hints: vec![],
             interrupted: Default::default(),
             jobs: 1,
+            observer: None,
             of,
         };
         let ended = admit(&NixCli, &options, &mut |step| {

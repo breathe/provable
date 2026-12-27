@@ -822,6 +822,7 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
         hints: vec![],
         interrupted: Default::default(),
         jobs: 1,
+        observer: None,
         of: Default::default(),
     };
     // Commit what is written with `message`, admit it, and return what its claims came to.
@@ -1090,6 +1091,7 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         hints: vec![],
         interrupted: Default::default(),
         jobs: 1,
+        observer: None,
         of: Default::default(),
     };
     let admitted = |message: &str| -> Option<Judgement> {

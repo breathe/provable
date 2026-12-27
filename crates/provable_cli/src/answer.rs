@@ -26,6 +26,7 @@ use crate::shared::{Place, place_of};
 use crate::turn;
 use provable_effect::signing::pass_signer;
 use provable_judgement::schedule::Wait;
+use provable_observation::observer::Asked;
 use provable_records::files;
 use provable_supervise::git::Checkout;
 use std::collections::BTreeSet;
@@ -48,6 +49,8 @@ pub struct Proves {
     pub state: PathBuf,
     /// The provable that builds, and checks what is not checked by one it builds.
     pub provable: PathBuf,
+    /// Who watches the checks it runs.
+    pub observer: Option<Asked>,
     /// How its turn is asked for.
     pub turn: turn::Asked,
 }
@@ -360,7 +363,9 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
     let checks = match unbuilt {
         None => {
             let mut words = vec!["--target", proves.target.as_str()];
+            let observer = proves.observer.as_ref().map_or(vec![], Asked::words);
             words.extend(named.iter().map(String::as_str));
+            words.extend(observer.iter().map(String::as_str));
             run(&judge, &words)
         }
         Some(_) => 0,
