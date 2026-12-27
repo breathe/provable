@@ -702,7 +702,6 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.project",
             "provable.targets.<name>.systems",
             "provable.targets.<name>.except.<system>.<check>",
-            "provable.targets.<name>.checks.<system>",
             "provable.targets.<name>.builds.<system>",
             "provable.targets.<name>.channel.<system>",
             "provable.targets.<name>.channelRemote",

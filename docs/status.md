@@ -6,40 +6,37 @@ work planned. An entry is removed once it is built.
 
 ## Next, in order
 
-1. **Every check of a target's systems is required unless left out by name.** A target may
-   still list its checks by name (`checks`), and one that was forgotten is not reported.
-   Remove that form **after** every project names its `systems`.
-2. **Projects share what they have in common.** Each sets up its Rust toolchain, its pinned
+1. **Projects share what they have in common.** Each sets up its Rust toolchain, its pinned
    Xcode and its lints in its own way.
-3. **A take runs only when it can bring something.** One that gives the repository nothing
+2. **A take runs only when it can bring something.** One that gives the repository nothing
    new still runs all of it. One refused because a newer provable wrote a pass is held even
    if this machine will soon run that provable. A take refused on another machine is not
    reported back to the input.
-4. **A gate overtaken by a later commit says so and stops.** It keeps waiting for its own
+3. **A gate overtaken by a later commit says so and stops.** It keeps waiting for its own
    commit and is not told what to merge. A machine busy with another commit of the
    repository acknowledges a request only once it is done with that one, and reports a wait
    without saying for how long.
-5. **Everything a machine does is a step of one schedule.** Build entries, takes and
+4. **Everything a machine does is a step of one schedule.** Build entries, takes and
    deployments are not, and publishing leaves no step record. A run does not record the
    steps its checks resolved to. `provable show due` leaves out a target's builds, and
    `provable deploy NAME` is still two commands (`deploy want`, `deploy run`).
-6. **A check that became slower is reported, with the commit it began at.** A change in a
+5. **A check that became slower is reported, with the commit it began at.** A change in a
    metric is reported only for a commit that claims it. A measurement names its check but
    not the build or deployment it measured. A contradiction found after a commit was
    admitted is not recorded against it.
-7. **On Linux a control group holds what a command starts.** A process that leaves its
+6. **On Linux a control group holds what a command starts.** A process that leaves its
    process group is not followed, and can go on after provable is killed and its locks are
    free.
-8. **A failure is explained by what changed.** It is not compared with the last success, and
+7. **A failure is explained by what changed.** It is not compared with the last success, and
    a changed shell is reported without what changed in it. A deployment that is in place but
    not verified is not reported as such.
-9. **An update of provable reruns only what it changed.** Every test of a Rust project
+8. **An update of provable reruns only what it changed.** Every test of a Rust project
    that uses one of provable's crates by commit runs again at each update, because its
    binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
    compile time are specific to their checkout.
-10. **Restarting a service** works on macOS only, and its verify does not check that the
-    build that is running is the one expected.
-11. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
+9. **Restarting a service** works on macOS only, and its verify does not check that the
+   build that is running is the one expected.
+10. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
     a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may

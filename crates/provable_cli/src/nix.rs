@@ -266,9 +266,9 @@ let
       except = target.except or { };
       elsewhere = builtins.filter (system: !builtins.elem system systems) (builtins.attrNames except);
     in
-    if target ? checks && (target ? systems || target ? except) then throw "${said} has both checks and systems: systems requires every check, and except leaves one out"
+    if target ? checks then throw "${said} lists checks: a target names its systems, every check of them is required, and except leaves one out"
     else if elsewhere != [ ] then throw "${said}.except names ${toString elsewhere}, which its systems do not"
-    else target.checks or (builtins.listToAttrs (map (system: { name = system; value = required said systems except system; }) systems));
+    else builtins.listToAttrs (map (system: { name = system; value = required said systems except system; }) systems);
 in builtins.mapAttrs (name: target:
   target // { project = provable.project or null; checks = checks "provable.targets.${name}" target; }) (provable.targets or { })
 "#;

@@ -773,7 +773,7 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
         testFiles = [ "project/tests/**" ];
         args = [ "-q" ];
       }};
-      provable.targets.main.checks.{system:?} = [ "tests" ];
+      provable.targets.main.systems = [ {system:?} ];
     }};
 }}
 "#,
@@ -1046,10 +1046,13 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
       shell = pkgs.mkShell {{
         packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
       }};
+      # Only the tests are required.
+      others = nixpkgs.lib.genAttrs [ "fmt" "clippy" "compile" ] (_: "it is not what is tried here");
     in {{
       provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
       provable.targets.main = {{
-        checks.{system:?} = [ "tests" ];
+        systems = [ {system:?} ];
+        except.{system:?} = others;
         claims = "uncontradicted";
       }};
     }};
@@ -1176,8 +1179,8 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
             ),
         )
         .replace(
-            "        claims = \"uncontradicted\";",
-            &format!("        checks.{other:?} = [ \"tests\" ];\n        claims = \"uncontradicted\";"),
+            &format!("systems = [ {system:?} ];"),
+            &format!("systems = [ {system:?} {other:?} ];\n        except.{other:?} = others;"),
         );
     assert_ne!(both, declared);
     fs::write(&flake_file, both).unwrap();

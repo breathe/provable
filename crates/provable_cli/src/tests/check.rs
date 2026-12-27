@@ -492,8 +492,8 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
       other = {{ command = [ ./tool "--steps" "say other" ]; inputs = ./src; }};
       stamped = {{ command = [ ./tool "--steps" "say ${{self.rev or "none"}}" ]; inputs = ./src; }};
     }};
-    provable.targets.main.checks.{system:?} = [ "answer" "other" ];
-    provable.targets.stamped.checks.{system:?} = [ "answer" "other" "stamped" ];
+    provable.targets.main.systems = [ {system:?} ]; provable.targets.main.except.{system:?}.stamped = "it reads the revision";
+    provable.targets.stamped.systems = [ {system:?} ];
   }};
 }}
 "#

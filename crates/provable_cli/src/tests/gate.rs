@@ -440,7 +440,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
       manifest = builtins.toFile "manifest" "hello";
     }};
     provable.targets.main = {{
-      checks.{system:?} = [ "answer" ];
+      systems = [ {system:?} ];
       builds.{system:?} = [ "greeting" ];
     }};
     # A package named provable, as provable's own flake has: <flake>#provable finds it
@@ -1342,12 +1342,30 @@ fn real_nix_a_target_requires_every_check_it_does_not_leave_out() {
             format!("{covers} except.none.answer = \"r\";"),
             "names none, which its systems do not",
         ),
-        (
-            format!("{covers} checks.{system:?} = [ ];"),
-            "has both checks and systems",
-        ),
     ] {
         let said = refused(&target);
+        assert!(said.contains(why), "{target}: {said}");
+    }
+}
+
+/// A gate admits nothing on a target it does not wholly understand: one that lists its
+/// checks, where one that is forgotten is never missed, or that asks for something this
+/// provable does not know, is refused by name and not admitted without it.
+#[test]
+fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
+    let repo = tempfile::tempdir().unwrap();
+    git_in(repo.path(), &["init", "-q", "-b", "main"]);
+    for (target, why) in [
+        ("checks.here = [ \"answer\" ];", "provable.targets.main lists checks"),
+        ("systems = [ ]; checks = { };", "provable.targets.main lists checks"),
+        ("sytems = [ \"here\" ];", "unknown field `sytems`"),
+        ("on = { branch = \"main\"; tag = \"v*\"; };", "unknown field `tag`"),
+    ] {
+        let flake = format!("{{ outputs = {{ self }}: {{ provable.targets.main = {{ {target} }}; }}; }}\n");
+        fs::write(repo.path().join("flake.nix"), flake).unwrap();
+        git_in(repo.path(), &["add", "."]);
+        let reference = NixCli.resolve(repo.path()).unwrap().reference;
+        let said = NixCli.targets(&reference).map(|_| ()).unwrap_err();
         assert!(said.contains(why), "{target}: {said}");
     }
 }

@@ -174,8 +174,11 @@ pub struct ShellRef {
     pub drv: String,
 }
 
-/// What a target requires, by system: `provable.targets.<name>`.
+/// What a target requires, by system: `provable.targets.<name>`. An attribute that is none of
+/// these is refused: a target that asks for what this provable does not know would
+/// otherwise be admitted without it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     /// The name of the project it is a target of: the flake's `provable.project`, said once
     /// for all its targets. What is signed of the target names it, and what follows the
@@ -192,8 +195,7 @@ pub struct Target {
     #[serde(default)]
     pub except: BTreeMap<String, BTreeMap<String, String>>,
     /// The names of the checks that must have passed, by system: what `systems` and `except`
-    /// come to where the flake is evaluated. A flake that has not moved to those lists them
-    /// here itself.
+    /// come to where the flake is evaluated. No flake declares them itself.
     #[serde(default)]
     pub checks: BTreeMap<String, Vec<String>>,
     /// Build entries the binary cache must hold, by system.
@@ -306,6 +308,7 @@ impl Target {
 
 /// `provable.targets.<name>.land`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Land {
     /// A Git remote of the gating checkout, by name or URL.
     pub remote: String,
@@ -314,6 +317,7 @@ pub struct Land {
 
 /// `provable.targets.<name>.on`: the target judges each commit that lands on a branch.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OnBranch {
     /// The branch, as a machine that runs what is due finds it on the remote it is told.
     pub branch: String,
@@ -321,6 +325,7 @@ pub struct OnBranch {
 
 /// `provable.targets.<name>.channelSource`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChannelSource {
     /// A store path holding everything the flake's outputs other than its packages are made
     /// of; without it, the whole source.
