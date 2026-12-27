@@ -2,7 +2,7 @@
 //! of what a check needs, a development shell's variables, and garbage-collection roots.
 //! [`NixCli`] runs the `nix` command; tests supply their own.
 
-use provable_judgement::declared::{Builds, Sessions, ShellRef, Spec, TakesWith, Target};
+use provable_judgement::declared::{Builds, Differs, Sessions, ShellRef, Spec, TakesWith, Target};
 use provable_observation::building::{BuildLog, Building};
 use provable_observation::store::{Garbage, Registrations, garbage, registered_in};
 use provable_trust::Acquired;
@@ -141,6 +141,9 @@ pub trait Nix: Sync {
     /// What the flake in the folder `flake` says moves with `input` when the input is taken
     /// (`provable.takes.<input>`).
     fn takes_with(&self, flake: &Path, input: &str) -> Result<TakesWith, String>;
+    /// What the flake at `reference` has at another version than provable gives, by what it
+    /// is (`provable.differs`).
+    fn differs(&self, reference: &str) -> Result<BTreeMap<String, Differs>, String>;
     /// The newest registration in the store, and every path registered after `after`
     /// (none when `after` is none), as the store itself numbers them.
     fn registered(&self, _after: Option<u64>) -> Result<Registrations, String> {
@@ -692,6 +695,25 @@ impl Nix for NixCli {
             &expression,
         ]))?;
         serde_json::from_str(&json).map_err(|e| format!("the authorities of {reference} evaluated to: {e}"))
+    }
+
+    fn differs(&self, reference: &str) -> Result<BTreeMap<String, Differs>, String> {
+        let expression = format!(
+            "((builtins.getFlake {}).provable or {{ }}).differs or {{ }}",
+            nix_string(reference)
+        );
+        let json = run(nix().args([
+            "eval",
+            "--json",
+            "--impure",
+            "--option",
+            "flake-registry",
+            "",
+            "--expr",
+            &expression,
+        ]))?;
+        serde_json::from_str(&json)
+            .map_err(|e| format!("provable.differs of {reference} is not a `version` and a `why` for each: {e}"))
     }
 
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {

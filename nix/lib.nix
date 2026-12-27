@@ -2,12 +2,17 @@
 # as `provable.lib`; they are plain functions over nixpkgs' `lib`. `crates` is provable's
 # own crates folder, which the flake gives: the event tools are built from two of them.
 # Imported alone, with none, there are no event tools and `cargo` runs its tests without
-# sending their results.
+# sending their results. `rustBin` gives Rust's releases for a nixpkgs (rust-overlay's
+# `mkRustBin { }`), which `rust` picks from.
 {
   lib,
   crates ? null,
+  rustBin ? null,
 }:
 let
+  # The version `rust` gives. It is changed here, with `nix flake update rust-overlay` when
+  # the locked rust-overlay does not have it yet.
+  rustVersion = "1.100.0";
   # Every attribute a check may have: see docs/reference.md, Flake attributes.
   known = [
     "command"
@@ -186,6 +191,52 @@ rec {
           '') elsewhere}
         '')
       ];
+    };
+
+  # The Rust toolchain every project uses: cargo, rustc, clippy and rustfmt, one package, at
+  # the version provable has. A new version therefore reaches a project as a take, which its
+  # own gate tries. A project adds the systems it compiles for beside the machine's own
+  # (`targets`) and further parts of the release (`components`).
+  #
+  # One that has to stay at another version says so in its flake, with the reason:
+  # `provable.differs.rust = { version = "1.99.0"; why = "…"; };`. It is read from there, so
+  # what a project says of itself is what it uses, and `provable converge` lists it.
+  # Removing that line is all it takes to be at provable's version again.
+  rust =
+    {
+      # The project's flake.
+      self,
+      pkgs,
+      targets ? [ ],
+      components ? [ ],
+    }:
+    let
+      declared = self.provable.differs or { };
+      unknown = lib.subtractLists [ "rust" ] (builtins.attrNames declared);
+      differs = declared.rust or null;
+      version = if differs == null then rustVersion else differs.version;
+      releases = (rustBin pkgs).stable;
+    in
+    assert lib.assertMsg (rustBin != null)
+      "provable.lib.rust: this library was imported without Rust's releases; take it from provable's flake (provable.lib)";
+    assert lib.assertMsg (
+      unknown == [ ]
+    ) "provable.differs: provable gives no ${list unknown} a project could differ from; it has rust";
+    assert lib.assertMsg (
+      differs == null
+      ||
+        builtins.attrNames differs == [
+          "version"
+          "why"
+        ]
+        && builtins.all (said: builtins.isString said && said != "") (builtins.attrValues differs)
+    ) "provable.differs.rust is { version = \"1.99.0\"; why = \"the reason\"; }, and both are needed";
+    assert lib.assertMsg (
+      releases ? ${version}
+    ) "provable.differs.rust: the locked rust-overlay has no stable Rust ${version}";
+    releases.${version}.default.override {
+      inherit targets;
+      extensions = components;
     };
 
   # The programs that send events for what cannot send its own (docs/design.md, Sampling a

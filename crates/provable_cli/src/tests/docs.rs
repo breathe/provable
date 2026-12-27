@@ -753,7 +753,8 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.requireConfined",
             "provable.takes.<input>.also",
             "provable.takes.<input>.crates",
-            "provable.recheckAfter"
+            "provable.recheckAfter",
+            "provable.differs.rust"
         ]
     );
     assert!(nix.contains(".provable or {{ }}).takes or {{ }})"));

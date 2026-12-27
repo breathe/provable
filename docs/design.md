@@ -816,7 +816,10 @@ two scripts that check the same thing slightly differently.
   and their own copies are deleted. One project's need is not enough: until a second has it,
   nobody knows which part is common.
 - **A project that has to differ declares the difference and why**, so a difference that
-  is meant can be told from one that nobody noticed.
+  is meant can be told from one that nobody noticed. It keeps nothing from being converged,
+  and is listed whenever someone asks what is.
+- **A new version of what is shared arrives as any new provable does**: with a take, which
+  the project's own gate tries. One that breaks a project is held there and nowhere else.
 
 ### Builds
 

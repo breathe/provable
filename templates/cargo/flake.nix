@@ -23,16 +23,14 @@
       mainSystems = systems;
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       system = pkgs: pkgs.stdenv.hostPlatform.system;
-      # What the checks run with. provable is not in it, so a new provable does not make
-      # every check run again.
+      # What the checks run with: the Rust that provable gives every project. The provable
+      # command is not in it, so a new provable makes every check run again only when it
+      # brings a new Rust.
       toolchain =
         pkgs:
         pkgs.mkShell {
           packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.rustfmt
-            pkgs.clippy
+            (provable.lib.rust { inherit self pkgs; })
             pkgs.cargo-nextest
           ];
         };

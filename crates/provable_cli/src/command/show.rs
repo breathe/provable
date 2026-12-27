@@ -239,7 +239,7 @@ pub fn converge(cache: PathBuf, machines: Vec<String>, hints: Vec<String>, wait:
         hints,
         wait: std::time::Duration::from_secs(wait),
     };
-    let found = converge::wait(&options, &mut |line| eprintln!("{line}"));
+    let found = converge::wait(&provable_cli::nix::NixCli, &options, &mut |line| eprintln!("{line}"));
     say(json, &found, || converge::said(&found));
     Ok(match found.stands {
         State::Done => ExitCode::SUCCESS,

@@ -105,7 +105,7 @@ Helper functions in `provable.lib` cover common setups. For a Cargo workspace:
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest
+        packages = [ (provable.lib.rust { inherit self pkgs; }) pkgs.cargo-nextest
                      provable.packages.${system}.provable ];
       };
       provable.checks.${system} = provable.lib.cargo {

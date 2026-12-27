@@ -6,6 +6,10 @@ is not there, with what others wait on first. What is `held` wants a commit or a
 each line says where and whose it is to act. What is `waiting` moves by itself. Nothing is
 run and nothing is judged: whoever is to act does it, and runs this again.
 
+A project that says it stays at another version of something provable gives every project
+(its flake's `provable.differs`) is listed as `differs`, with the version and its reason.
+That is meant, and keeps nothing from being converged.
+
   --machine HOST    Also ask this machine, over ssh, what it deploys and takes. Repeatable
   --hint HOST:PORT  A machine to tell to look at once, when something waits. Repeatable.
                     Default: those the machine's file names
@@ -15,8 +19,9 @@ run and nothing is judged: whoever is to act does it, and runs this again.
   --cache DIR       The cache folder, which says what has run on this machine.
                     Default: as for `provable prove`
   --json            Print one JSON document (provable.converge.v1): `stands`, `channels`,
-                    `between`, one entry for each thing that is not there, and `unread`,
-                    what gave no answer
+                    `between`, one entry for each thing that is not there, `unread`,
+                    what gave no answer, and `differing`, what a project has at another
+                    version and why
 
 Bring everything up to date: run this, commit what it says is held, and run it again.
 

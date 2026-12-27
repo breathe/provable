@@ -32,9 +32,13 @@
       key = file: lib.removeSuffix "\n" (builtins.readFile file);
       lib = nixpkgs.lib;
 
-      # The one Rust toolchain (cargo, rustc, clippy, rustfmt) the shell and the package use.
-      # A new release is a new version here and `nix flake update rust-overlay`.
-      rust = pkgs: (rust-overlay.lib.mkRustBin { } pkgs).stable."1.100.0".default;
+      # The one Rust toolchain (cargo, rustc, clippy, rustfmt) the shell and the package use,
+      # which is the one every project is given (`rust` in nix/lib.nix).
+      rust =
+        pkgs:
+        self.lib.rust {
+          inherit self pkgs;
+        };
 
       # What the Rust workspace reads: nothing else changes the tests' key.
       source = lib.fileset.toSource {
@@ -196,6 +200,7 @@
       lib = import ./nix/lib.nix {
         lib = nixpkgs.lib;
         crates = ./crates;
+        rustBin = rust-overlay.lib.mkRustBin { };
       };
 
       # A new project that provable checks from its first commit: `nix flake init -t`.

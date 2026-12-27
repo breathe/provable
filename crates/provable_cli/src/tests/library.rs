@@ -683,6 +683,91 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     }
 }
 
+/// The version of Rust that the library at `library` gives every project.
+fn shared_rust(library: &Path) -> String {
+    let text = fs::read_to_string(library).unwrap();
+    let after = text.split("rustVersion = \"").nth(1).unwrap();
+    after.split('"').next().unwrap().to_owned()
+}
+
+/// Real Nix: `lib.rust` gives provable's own version until the project's flake declares
+/// another with a reason, and then that one, which provable reads from the same place. A
+/// declaration it does not understand is refused, and not taken for the shared version.
+#[test]
+fn real_nix_a_project_has_provables_rust_until_it_says_why_not() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let library = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix/lib.nix")
+        .canonicalize()
+        .unwrap();
+    // Stands for Rust's releases: each says which it is and what was added to it.
+    let given = |declared: &str| {
+        crate::nix::asked(&[
+            "--extra-experimental-features",
+            "nix-command",
+            "eval",
+            "--impure",
+            "--json",
+            "--expr",
+            &format!(
+                r#"let
+                  lib = import {nixpkgs}/lib;
+                  release = version: {{ default.override = added: added // {{ inherit version; }}; }};
+                  plib = import {library} {{
+                    inherit lib;
+                    rustBin = _: {{ stable = lib.genAttrs [ "1.99.0" "{shared}" ] release; }};
+                  }};
+                in plib.rust {{
+                  self.provable = {{ {declared} }};
+                  pkgs = {{ }};
+                  targets = [ "aarch64-apple-ios" ];
+                }}"#,
+                library = library.display(),
+                shared = shared_rust(&library)
+            ),
+        ])
+    };
+    let read = |said: String| serde_json::from_str::<serde_json::Value>(&said).unwrap();
+    let ours = read(given("").unwrap());
+    assert_eq!(ours["version"], shared_rust(&library));
+    assert_eq!(ours["targets"], serde_json::json!(["aarch64-apple-ios"]));
+
+    let declared = r#"differs.rust = { version = "1.99.0"; why = "a later one miscompiles the parser"; };"#;
+    assert_eq!(read(given(declared).unwrap())["version"], "1.99.0");
+    let project = tempfile::tempdir().unwrap();
+    let flake = |declared: &str| {
+        let text = format!("{{ outputs = {{ self }}: {{ provable = {{ {declared} }}; }}; }}\n");
+        fs::write(project.path().join("flake.nix"), text).unwrap();
+        NixCli.differs(&format!("path:{}", project.path().canonicalize().unwrap().display()))
+    };
+    let differs = flake(declared).unwrap();
+    assert_eq!(
+        (differs["rust"].version.as_str(), differs["rust"].why.as_str()),
+        ("1.99.0", "a later one miscompiles the parser")
+    );
+    assert_eq!(flake("").unwrap(), Default::default());
+
+    for (declared, why) in [
+        (r#"differs.rust = { version = "1.99.0"; };"#, "both are needed"),
+        (
+            r#"differs.rust = { version = "1.99.0"; why = ""; };"#,
+            "both are needed",
+        ),
+        (
+            r#"differs.rust = { version = "1.2.0"; why = "old"; };"#,
+            "no stable Rust 1.2.0",
+        ),
+        (
+            r#"differs.rsut = { version = "1.99.0"; why = "a slip"; };"#,
+            "gives no rsut",
+        ),
+    ] {
+        let refused = given(declared).unwrap_err();
+        assert!(refused.contains(why), "{declared}: {refused}");
+    }
+}
+
 /// Real Nix: a project made from provable's cargo template is checked, committed and admitted
 /// by the gate from its first commit. Its `provable` input is a local stand-in for a published
 /// provable: the real Nix helpers and a placeholder package, which the checks never build.
@@ -701,13 +786,25 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     fs::create_dir(stand_in.path().join("nix")).unwrap();
     fs::copy(repository.join("nix/lib.nix"), stand_in.path().join("nix/lib.nix")).unwrap();
     let nixpkgs_input = nixpkgs_input(stand_in.path());
+    let shared = shared_rust(&repository.join("nix/lib.nix"));
     fs::write(
         stand_in.path().join("flake.nix"),
         format!(
             r#"{{
   inputs.nixpkgs.url = "{nixpkgs_input}";
   outputs = {{ self, nixpkgs }}: {{
-    lib = import ./nix/lib.nix {{ lib = nixpkgs.lib; }};
+    lib = import ./nix/lib.nix {{
+      lib = nixpkgs.lib;
+      # nixpkgs' own Rust stands for every release.
+      rustBin = pkgs: {{
+        stable = nixpkgs.lib.genAttrs [ "{shared}" ] (_: {{
+          default.override = _: pkgs.symlinkJoin {{
+            name = "rust";
+            paths = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy ];
+          }};
+        }});
+      }};
+    }};
     packages.{system:?}.provable = builtins.derivation {{
       name = "provable-stand-in"; system = {system:?}; builder = "builtin:buildenv";
       derivations = [ ]; manifest = builtins.toFile "manifest" "";

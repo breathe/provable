@@ -6,12 +6,15 @@
 //! read as `provable show change` reads one, with only what is not done kept and put in the
 //! order the repositories take each other. Nothing is run, and nothing is judged again.
 
-use crate::brought::Fetched;
+use crate::brought::{Fetched, have};
 use crate::change::{Asked, Change, Follows, Part, State, change, named, published};
 use crate::machine::{Machine, plain};
+use crate::nix::{Nix, at_commit};
+use provable_judgement::declared::Differs;
 use provable_steps::short;
 use provable_supervise::git::git;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,6 +29,40 @@ pub struct Around<'a> {
     pub machines: &'a [(String, Result<serde_json::Value, String>)],
     /// The machine's file, which names who else takes what, or why it could not be read.
     pub machine: &'a Result<Machine, String>,
+    pub flakes: &'a Flakes<'a>,
+}
+
+/// What the flakes at admitted commits declare. A commit's never changes, so each is
+/// evaluated once however often this looks.
+pub struct Flakes<'a> {
+    nix: &'a dyn Nix,
+    read: RefCell<BTreeMap<String, BTreeMap<String, Differs>>>,
+}
+
+impl<'a> Flakes<'a> {
+    pub fn of(nix: &'a dyn Nix) -> Flakes<'a> {
+        Flakes {
+            nix,
+            read: RefCell::default(),
+        }
+    }
+
+    /// What the flake of the repository in `folder` has at another version than provable
+    /// gives, at `commit`. A commit that is gone from the repository and its remotes says
+    /// nothing: a target that was given up leaves such a channel behind, and the newest
+    /// commit of the one that took its place is asked too.
+    fn differs(&self, folder: &Path, commit: &str, fetched: &Fetched) -> Result<BTreeMap<String, Differs>, String> {
+        if let Some(read) = self.read.borrow().get(commit) {
+            return Ok(read.clone());
+        }
+        let reference = at_commit(&format!("git+file://{}", folder.display()), commit);
+        let read = match have(folder, commit, fetched)? {
+            true => self.nix.differs(&reference)?,
+            false => BTreeMap::new(),
+        };
+        self.read.borrow_mut().insert(commit.to_owned(), read.clone());
+        Ok(read)
+    }
 }
 
 /// The newest admitted commit of one channel.
@@ -66,6 +103,17 @@ pub struct Unread {
     pub said: String,
 }
 
+/// Something a repository has at another version than provable gives every project, and why
+/// it says it does. It is meant, so it keeps nothing from being converged.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Differing {
+    pub repository: String,
+    /// What it is: `rust`.
+    pub what: String,
+    #[serde(flatten)]
+    pub differs: Differs,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Converged {
     pub schema: &'static str,
@@ -77,6 +125,7 @@ pub struct Converged {
     /// Those that others wait on first.
     pub between: Vec<Between>,
     pub unread: Vec<Unread>,
+    pub differing: BTreeSet<Differing>,
 }
 
 /// The targets of `repository` that have a channel, by its own refs and its remotes'.
@@ -224,6 +273,20 @@ pub fn converge(around: &Around) -> Converged {
                 commit,
                 subject: found.subject.clone(),
             };
+            match around.flakes.differs(folder, &newest.commit, &fetched) {
+                Ok(differs) => {
+                    let of = differs.into_iter().map(|(what, differs)| Differing {
+                        repository: newest.repository.clone(),
+                        what,
+                        differs,
+                    });
+                    looking.differing.extend(of);
+                }
+                Err(why) => looking.unread(
+                    newest.repository.clone(),
+                    format!("what it has at another version than provable is not known: {why}"),
+                ),
+            }
             looking.channel(newest, found);
         }
     }
@@ -242,6 +305,7 @@ struct Looking {
     /// Each repository followed, with one that takes it.
     takes: BTreeSet<(String, String)>,
     unread: Vec<Unread>,
+    differing: BTreeSet<Differing>,
 }
 
 impl Looking {
@@ -341,6 +405,7 @@ impl Looking {
             mut between,
             takes,
             unread,
+            differing,
             ..
         } = self;
         between.extend(rest);
@@ -365,6 +430,7 @@ impl Looking {
             channels,
             between,
             unread,
+            differing,
         }
     }
 }
@@ -396,6 +462,12 @@ pub fn said(found: &Converged) -> Vec<String> {
     }
     for one in &found.unread {
         lines.push(format!("unread  {}: {}", one.who, one.said));
+    }
+    for one in &found.differing {
+        lines.push(format!(
+            "differs  {} has {} {}: {}",
+            one.repository, one.what, one.differs.version, one.differs.why
+        ));
     }
     let count = |state: State| found.between.iter().filter(|one| one.state == state).count();
     let unread = match count(State::Unread) + found.unread.len() {
@@ -431,9 +503,10 @@ pub struct Options {
 
 /// Look, tell whoever is to act to look too, and look again every few seconds while what is
 /// left moves by itself. `news` is told what changed between looks.
-pub fn wait(options: &Options, news: &mut dyn FnMut(&str)) -> Converged {
+pub fn wait(nix: &dyn Nix, options: &Options, news: &mut dyn FnMut(&str)) -> Converged {
     let began = Instant::now();
     let machine = crate::machine::here();
+    let flakes = Flakes::of(nix);
     let mut before: Option<Vec<String>> = None;
     // What was on its way when the machines were last told: what is new is told of again.
     let mut told_of: BTreeSet<(Newest, String)> = BTreeSet::new();
@@ -444,6 +517,7 @@ pub fn wait(options: &Options, news: &mut dyn FnMut(&str)) -> Converged {
             deploy: options.deploy.as_deref(),
             machines: &options.machines.iter().map(asked).collect::<Vec<_>>(),
             machine: &machine,
+            flakes: &flakes,
         });
         let waits = found.between.iter().filter(|one| one.state == State::Waiting);
         let waits: BTreeSet<_> = waits.map(|one| (one.newest.clone(), one.who.clone())).collect();

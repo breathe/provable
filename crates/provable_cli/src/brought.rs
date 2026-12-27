@@ -76,6 +76,19 @@ fn fetch(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `folder` has `commit`, once its remotes were asked for it when it did not.
+pub fn have(folder: &Path, commit: &str, fetched: &Fetched) -> Result<bool, String> {
+    if has(folder, commit) {
+        return Ok(true);
+    }
+    let mut asked = fetched.0.borrow_mut();
+    asked
+        .entry(folder.to_owned())
+        .or_insert_with(|| fetch(folder))
+        .clone()?;
+    Ok(has(folder, commit))
+}
+
 /// What each commit in `wanted`, none of them ours, brings, as the checkouts in `folders`
 /// say.
 pub fn brought(

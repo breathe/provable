@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::change::State;
-use crate::converge::{Around, Converged, converge, said};
+use crate::converge::{Around, Converged, Flakes, converge, said};
 use provable_steps::admission::Came::{Error, Interrupted, NotPublished, OffLine, Refused};
 use provable_steps::take::{Came, Found, Unmade};
 
@@ -11,12 +11,14 @@ use provable_steps::take::{Came, Found, Unmade};
 /// take each other in: `tool` is taken by `middle`, and `middle` by `app`.
 struct Machine {
     all: tempfile::TempDir,
+    nix: FakeNix,
 }
 
 impl Machine {
     fn new(names: &[&str]) -> Machine {
         let machine = Machine {
             all: tempfile::tempdir().unwrap(),
+            nix: FakeNix::new(Path::new("/"), vec![]),
         };
         for name in names {
             let folder = machine.at(name);
@@ -87,6 +89,7 @@ impl Machine {
             deploy: None,
             machines,
             machine: &Ok(Default::default()),
+            flakes: &Flakes::of(&self.nix),
         })
     }
 }
@@ -238,6 +241,7 @@ fn what_does_not_answer_is_not_converged() {
         deploy: None,
         machines: &[],
         machine: &file,
+        flakes: &Flakes::of(&machine.nix),
     });
     assert_eq!(unread(found), ["this machine's file"]);
     // `app` has no channel here, and may have one there.
@@ -398,4 +402,48 @@ fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
         .map(|(_, took)| took)
         .collect();
     assert_eq!(read, [last, first]);
+}
+
+/// A project that says it differs from what provable gives every project is listed with its
+/// version and its reason, and is converged all the same. Each commit is evaluated once,
+/// however often it is looked at.
+#[test]
+fn a_project_that_differs_is_listed_and_is_converged() {
+    let machine = Machine::new(&["tool", "app"]);
+    let tool = machine.admits("tool", "one", None);
+    let app = machine.admits("app", "takes one", Some(&tool));
+    machine.took("app", "tool", &tool);
+    // Two targets of one project are one line.
+    machine.moves("app", "other", &app);
+    let declared = provable_judgement::declared::Differs {
+        version: "1.99.0".into(),
+        why: "a later one miscompiles the parser".into(),
+    };
+    let declared = [("rust".to_owned(), declared)].into();
+    machine.nix.differs.borrow_mut().insert(app.clone(), declared);
+    let flakes = Flakes::of(&machine.nix);
+    for _ in 0..2 {
+        let found = converge(&Around {
+            cache: &machine.cache(),
+            deploy: None,
+            machines: &[],
+            machine: &Ok(Default::default()),
+            flakes: &flakes,
+        });
+        assert_eq!(found.stands, State::Done, "{found:#?}");
+        let lines = said(&found);
+        let differs: Vec<&String> = lines.iter().filter(|line| line.starts_with("differs")).collect();
+        assert_eq!(
+            differs,
+            ["differs  app has rust 1.99.0: a later one miscompiles the parser"]
+        );
+        let json = serde_json::to_value(&found).unwrap();
+        assert_eq!(json["differing"][0]["version"], "1.99.0", "{json}");
+    }
+    let mut evaluated = machine.nix.evaluated_at.borrow().clone();
+    evaluated.sort_unstable_by_key(|reference| !reference.ends_with(&tool));
+    assert!(
+        evaluated.len() == 2 && evaluated[0].ends_with(&tool) && evaluated[1].ends_with(&app),
+        "{evaluated:?}"
+    );
 }

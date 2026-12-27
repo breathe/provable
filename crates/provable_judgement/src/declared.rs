@@ -359,6 +359,15 @@ pub enum Offered {
     Build { build: String },
 }
 
+/// Why a project is not at the version of something that provable gives every project
+/// (`provable.differs.<what>`), and which it uses.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Differs {
+    pub version: String,
+    pub why: String,
+}
+
 /// What a flake says moves with an input when it is taken (`provable.takes.<input>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TakesWith {

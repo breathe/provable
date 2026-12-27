@@ -124,6 +124,10 @@ struct FakeNix {
     /// What the flake says moves with an input that is taken (`provable.takes`).
     also: Shared<Vec<String>>,
     crates: SharedCell<bool>,
+    /// What the flake at each commit has at another version than provable (`provable.differs`).
+    differs: Shared<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, provable_judgement::declared::Differs>>,
+    >,
     /// What was signed where the cache holds it, and whether that makes signatures verify:
     /// it does when they failed for lack of this key's signature, not for another reason.
     signed: Shared<Vec<String>>,
@@ -190,6 +194,7 @@ impl FakeNix {
             updates_to: Default::default(),
             also: Default::default(),
             crates: SharedCell::new(false),
+            differs: Default::default(),
             signed: Default::default(),
             signing_cures: Default::default(),
             built: Default::default(),
@@ -241,6 +246,15 @@ impl Nix for FakeNix {
             also: self.also.borrow().clone(),
             crates: self.crates.get(),
         })
+    }
+    fn differs(
+        &self,
+        reference: &str,
+    ) -> Result<std::collections::BTreeMap<String, provable_judgement::declared::Differs>, String> {
+        self.evaluated_at.borrow_mut().push(reference.to_owned());
+        let commit = reference.rsplit("rev=").next().unwrap();
+        let declared = self.differs.borrow().get(commit).cloned();
+        Ok(declared.unwrap_or_default())
     }
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
         // What the input's source names now, as the test says it.

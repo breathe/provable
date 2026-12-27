@@ -285,6 +285,7 @@ not starting with `.`:
 | `provable.takes.<input>.also` | no | A command, as a list of words, that moves whatever else in the repository names the commit of the flake input `<input>`: another lock file that pins the same source. `provable take` runs it in the flake's development shell, in the checkout it made, after the lock file is moved and before the commit; a word's `{commit}` is the commit taken. What it changes goes in the same commit. When it fails, nothing is committed and the take ends `companion_failed`. |
 | `provable.takes.<input>.crates` | no | `true`: Cargo has crates from the repository of the flake input `<input>` too, and `provable take` moves them with it, in `Cargo.lock` and the manifests that name them by `rev`, when what they are built from changed ([crates.rs](../crates/provable_cli/src/crates.rs)). Crates that are the same at the new commit stay where they are, so nothing is built again for them. After a move it runs `cargo update --workspace` in the flake's development shell, which adds to `Cargo.lock` what the moved crates newly use and leaves the versions already locked as they are. When that fails, nothing is committed and the take ends `companion_failed`. |
 | `provable.recheckAfter` | no | `true`: every `provable prove` and `provable admit` of this flake starts a recheck behind itself once it has reported, as `--then-recheck` does, whatever the run came to (but an interrupt, and a `prove --recheck`, which is one). The flake is asked once the run has reported. The same name on a target (`provable.targets.<name>.recheckAfter`) asks it of an `admit` of that target only. |
+| `provable.differs.rust` | no | `{ version = "1.99.0"; why = "the reason"; }`: this project stays at another stable Rust than provable gives every project. `provable.lib.rust` then gives that one, and `provable converge` lists it. Both are needed. |
 
 ## Files
 
@@ -547,6 +548,7 @@ Each helper and its arguments are described in [nix/lib.nix](../nix/lib.nix).
 | `pin` | An authority's public key, read from `authorities.lock` |
 | `pytest` | A pytest suite's check |
 | `routes` | A machine's routes file, from the authorities the flake declares |
+| `rust` | The Rust toolchain every project uses, at provable's version unless `provable.differs.rust` says another |
 
 A flake declares an authority as `provable.authorities.<name>`, with its `holder` (the
 machine), `algorithm` and `presence` (whether the key asks for its holder at each
