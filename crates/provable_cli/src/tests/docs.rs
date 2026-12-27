@@ -136,7 +136,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         admit answer ask asked attempt authorities binary_cache brought build change channel check claims collect
         converge crates deploy due elsewhere evidence gate given help hint hold holds hook inline_tests inputs judging
         landed locks machine nix objects offered old_runs outputs outstanding passes phases prepared print publish reach recheck red report resources root roots run
-        schedule shared shell stands status step steps subject take told tree turn
+        run_view schedule shared shell stands status step steps subject take told tree turn
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
         .lines()
@@ -298,6 +298,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     // Documents a command prints, which no file holds: its `--json` describes them.
     let printed = [
         "provable.attempt_shown",
+        "provable.run_shown",
         "provable.change",
         "provable.converge",
         "provable.check_costs",

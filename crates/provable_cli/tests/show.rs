@@ -24,6 +24,84 @@ fn said(output: &Output) -> (String, String) {
 }
 
 #[test]
+fn show_run_reads_old_steps_without_filling_gaps_from_the_checkout() {
+    use serde_json::{Value, json};
+    use std::fs;
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().to_str().unwrap();
+    let ask = |id| run(&["show", "run", "--state", root, "--json", id]);
+    assert_eq!(ask("missing").status.code(), Some(1));
+    assert!(!state.path().join("runs").exists());
+    for id in ["..", "a/b", "/tmp"] {
+        assert_eq!(ask(id).status.code(), Some(2));
+    }
+    let run_dir = provable_steps::runs::Run::of(state.path(), "old");
+    let (_open, _lock) = run_dir
+        .place()
+        .begin_locked(
+            "check",
+            "old",
+            std::time::SystemTime::now(),
+            provable_steps::runs::Making { attempt: None },
+        )
+        .unwrap();
+    let folder = run_dir.folder;
+    fs::create_dir(folder.join("steps")).unwrap();
+    fs::create_dir(folder.join("events")).unwrap();
+    let write = |file: &str, value: Value| fs::write(folder.join(file), value.to_string()).unwrap();
+    write(
+        "run.json",
+        json!({"schema":"provable.run.v1","run":"old","pid":std::process::id(),"started":"then","command":"check","checks":["compile","tests"]}),
+    );
+    fs::write(folder.join("events/tests.slow.jsonl"), "").unwrap();
+    let mut record = json!({"schema":"provable.step.v1","step":"compile","position":1,"attempt":1,
+        "run":"old","kind":"build","acts_as":"nobody","state":"Reused","key":"key","reused_from":"passes/key.json",
+        "output":{"reuse":{"outcome":"hit","run":"earlier","pass":"passes/key.json"},
+        "supervision":{"reason":"exited","strays":true,"gone":true},"unrelated":"hidden"}});
+    write("steps/01_compile.json", record.clone());
+    write("steps/02_other.json", record.clone());
+    record["schema"] = json!("provable.step.v999");
+    write("steps/03_future.json", record);
+    let read = || {
+        let out = ask("old");
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let view = read();
+    assert_eq!(view["schema"], "provable.run_shown.v1");
+    assert_eq!(view["state"], "running");
+    assert_eq!(view["command"], "check");
+    assert!(view["subject"].is_null());
+    let steps = &view["steps"];
+    assert_eq!(steps[0]["state"], "Reused", "{view}");
+    assert_eq!(steps[0]["output"]["reuse"]["run"], "earlier");
+    assert_eq!(steps[0]["output"]["supervision"]["strays"], true);
+    assert!(steps[0]["output"].get("unrelated").is_none());
+    assert_eq!(steps[1]["record"], "unread");
+    assert!(steps[2]["why"].as_str().unwrap().contains("v999"));
+    assert_eq!(steps[3], json!({"step":"tests.slow","record":"pending"}));
+    write(
+        "ended.json",
+        json!({"schema":"provable.attempt_end.v2","ended":"later","said":"","came":"reported"}),
+    );
+    assert_eq!(read()["state"], "ended");
+    let out = run(&["show", "run", "old", "--state", root]);
+    assert!(said(&out).0.contains("compile Reused passes/key.json"));
+
+    // A run we cannot identify must not supply a partial answer.
+    fs::create_dir(state.path().join("runs/future")).unwrap();
+    fs::write(
+        state.path().join("runs/future/began.json"),
+        r#"{"schema":"provable.run.v999"}"#,
+    )
+    .unwrap();
+    let future = ask("future");
+    assert_eq!(future.status.code(), Some(2));
+    assert!(future.stdout.is_empty());
+    assert!(said(&future).1.contains("v999"));
+}
+
+#[test]
 fn show_is_each_report_under_one_name() {
     let state = tempfile::tempdir().unwrap();
     let state = state.path().to_str().unwrap();

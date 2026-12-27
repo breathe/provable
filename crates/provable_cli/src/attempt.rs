@@ -424,6 +424,19 @@ pub struct StepShown {
     pub state: Option<State>,
 }
 
+impl RunStands {
+    pub(crate) fn of(standing: &Standing, running: bool, beginning: bool) -> Self {
+        match standing {
+            Standing::GoingOn if !running => RunStands::CutShort,
+            Standing::GoingOn if beginning => RunStands::Beginning,
+            Standing::GoingOn => RunStands::Running,
+            Standing::Ended => RunStands::Ended,
+            Standing::Stopped(_) => RunStands::Stopped,
+            Standing::CutShort => RunStands::CutShort,
+        }
+    }
+}
+
 impl Part {
     /// `run`, of an attempt that is `running` or not. Where it is not, nor is any run of it,
     /// whichever process has its process id now.
@@ -454,14 +467,7 @@ impl Part {
             run: run.id.clone(),
             command: beginning.as_ref().map(|beginning| beginning.of.clone()),
             started: beginning.map(|beginning| beginning.began),
-            state: match &standing {
-                Standing::GoingOn if !running => RunStands::CutShort,
-                Standing::GoingOn if record.is_none() => RunStands::Beginning,
-                Standing::GoingOn => RunStands::Running,
-                Standing::Ended => RunStands::Ended,
-                Standing::Stopped(_) => RunStands::Stopped,
-                Standing::CutShort => RunStands::CutShort,
-            },
+            state: RunStands::of(&standing, running, record.is_none()),
             why: match standing {
                 Standing::Stopped(why) => Some(why),
                 _ => None,

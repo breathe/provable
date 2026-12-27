@@ -580,6 +580,21 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     );
     assert_eq!(third.outcomes[0].record.output["outputs"]["path"], made["path"]);
     assert_eq!(third.outcomes[1].record.key.as_deref(), Some(key.as_str()));
+    // This run used today's producer and an earlier link result. Reading it still
+    // distinguishes the two after the checkout changes.
+    let view = crate::run_view::read(state.path(), &third.run).unwrap().unwrap();
+    let shown = serde_json::to_value(view).unwrap();
+    let link_step = &shown["steps"][1];
+    assert_eq!(link_step["step"], "a_link");
+    assert_eq!(
+        link_step["output"]["consumes"]["OBJECTS"]["step"],
+        third.outcomes[0].record_name.as_str()
+    );
+    assert_eq!(link_step["output"]["reuse"]["run"], first.run);
+    assert_eq!(
+        link_step["output"]["scheduled"],
+        third.outcomes[1].record.output["scheduled"]
+    );
 
     // The outputs differ: the consumer runs, and says which outputs and which files.
     let changed = vec![consumer(), producer(&source("src3", "two\n", "y"))];

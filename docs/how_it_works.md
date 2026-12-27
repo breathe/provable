@@ -22,6 +22,9 @@ came from—only because of the signature it carries.
 - A **take** and a **deploy** are **transactions**: an effect, the observation that
   confirms it, and how it ended.
 
+Use `provable show run RUN` to see the steps of one run. To follow one step as it
+runs, use `provable sample --run RUN STEP`.
+
 ## What a change goes through
 
 A change is either a new commit in a repository or a new admitted commit on a channel that

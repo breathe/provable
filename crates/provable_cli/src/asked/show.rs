@@ -26,6 +26,8 @@ pub enum ShowAsked {
     /// Lean term.
     /// The options, the file Lean is given the chain in, and whether it is said as JSON.
     Evidence(crate::evidence::Options, Option<PathBuf>, bool),
+    /// One run and its steps, from its own records: `show run`.
+    Run { state: PathBuf, run: String, json: bool },
     Attempt {
         flake: PathBuf,
         state: PathBuf,
@@ -168,6 +170,12 @@ pub(super) fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
             };
             options.target = given.one("one target")?;
             Ok(ShowAsked::Evidence(options, lean, json))
+        }
+        "run" => {
+            let (_, state) = place(&mut given)?;
+            let json = given.flag("--json");
+            let run = given.one("one run")?;
+            Ok(ShowAsked::Run { state, run, json })
         }
         "attempt" => {
             let (flake, state) = place(&mut given)?;

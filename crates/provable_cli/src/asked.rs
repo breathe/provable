@@ -47,7 +47,7 @@ pub const USAGE: &str = "usage, what a person types:
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable ask TARGET [CHECK ...]       ask other machines for evidence of a commit, and go on
        provable show due TARGET              what a commit still lacks, what of it is asked for, and since when it is put off
-       provable show taken|costs|keys|signal|evidence|attempt ...   what the records say, one view at a time
+       provable show taken|costs|keys|signal|evidence|attempt|run ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
        provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
@@ -80,6 +80,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
+       provable show run [--flake DIR] [--state DIR] [--json] RUN
        provable show attempt [--flake DIR] [--state DIR] [--json] TARGET [NAME]
        provable sample [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
@@ -238,8 +239,8 @@ pub struct GateInput {
 }
 
 /// What `provable show` shows: each reads records and is typed only after `show`.
-const SHOWN: [&str; 9] = [
-    "due", "taken", "costs", "keys", "signal", "evidence", "attempt", "change", "board",
+const SHOWN: [&str; 10] = [
+    "due", "taken", "costs", "keys", "signal", "evidence", "attempt", "change", "board", "run",
 ];
 
 /// What a machine's upkeep runs, typed only after `machine`: no person types these in

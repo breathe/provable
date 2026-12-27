@@ -19,6 +19,7 @@ pub fn command(asked: ShowAsked) -> ExitCode {
         ShowAsked::Change(asked) => ended("show change", show_change(asked)),
         ShowAsked::Due(options) => ended("show due", show_due(&options)),
         ShowAsked::Evidence(options, lean, json) => ended("show evidence", show_evidence(&options, lean, json)),
+        ShowAsked::Run { state, run, json } => ended("show run", show_run(&state, &run, json)),
         ShowAsked::Attempt {
             flake,
             state,
@@ -264,6 +265,20 @@ fn show_due(options: &GateOptions) -> Done {
         println!("{line}");
     }
     Ok(passed(&outstanding).map_or(ExitCode::from(2), zero_if))
+}
+
+fn show_run(state: &Path, run: &str, json: bool) -> Done {
+    let Some(view) = provable_cli::run_view::read(state, run)? else {
+        eprintln!("provable show run: no run {run} is recorded here");
+        return Ok(ExitCode::from(1));
+    };
+    if json {
+        let bytes = provable_records::encode(&view).map_err(|e| e.to_string())?;
+        println!("{}", String::from_utf8_lossy(&bytes));
+    } else {
+        println!("{}", view.said());
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn show_attempt(flake: &Path, state: &Path, target: &str, name: Option<&str>, json: bool) -> Done {

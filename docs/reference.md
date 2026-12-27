@@ -42,6 +42,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable show keys` | Says how right each check's key has been | [show_keys.txt](../crates/provable_cli/src/help/show_keys.txt) |
 | `provable show signal` | Says how long runs take to say something | [show_signal.txt](../crates/provable_cli/src/help/show_signal.txt) |
 | `provable show evidence` | Reads the records behind an admitted commit together | [show_evidence.txt](../crates/provable_cli/src/help/show_evidence.txt) |
+| `provable show run` | Reads one run and its steps | [show_run.txt](../crates/provable_cli/src/help/show_run.txt) |
 | `provable show attempt` | Says what came of one `provable admit` | [show_attempt.txt](../crates/provable_cli/src/help/show_attempt.txt) |
 | `provable sample` | Reads a step while it runs or after it ended | [sample.txt](../crates/provable_cli/src/help/sample.txt) |
 | `provable guide docs` | Prints the rules a repository's documents keep | [guide_docs.txt](../crates/provable_cli/src/help/guide_docs.txt) |
@@ -86,6 +87,7 @@ A field that is not known is left out or null, as its type says. A name that end
 | `provable.signal` | `provable show signal --json` | `json` in [signal.rs](../crates/provable_observation/src/signal.rs) |
 | `provable.evidence` | `provable show evidence --json` | `Chain` in [evidence.rs](../crates/provable_cli/src/evidence.rs) |
 | `provable.attempt_shown` | `provable show attempt --json` | `Shown` in [attempt.rs](../crates/provable_cli/src/attempt.rs) |
+| `provable.run_shown` | `provable show run --json` | `View` in [run_view.rs](../crates/provable_cli/src/run_view.rs) |
 
 `provable sample` prints JSON that its help describes, and `provable deploy status` one line
 of it.

@@ -697,6 +697,11 @@ that was read, and misses any tool that hides it.
 
 ### Sampling a run
 
+A reader can ask what one run planned, which steps began, what they waited for and
+whose outputs or passes they used. It answers from that run's records alone. A later
+change to the flake cannot alter the answer. A step whose record cannot be read says
+why and leaves the other steps visible.
+
 Whoever waits on a step needs evidence before it ends: what has happened so far, and
 whether waiting longer will tell them anything. A shell loop over a log answers this badly:
 it shows nothing until the end, mistakes printed words for signals, and cannot tell slow

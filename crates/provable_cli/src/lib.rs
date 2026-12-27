@@ -59,6 +59,7 @@ pub mod resources;
 pub mod root;
 pub mod roots;
 pub mod run;
+pub mod run_view;
 pub mod schedule;
 pub mod shared;
 pub mod shell;
