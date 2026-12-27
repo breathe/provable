@@ -204,6 +204,7 @@ fn activity(first: &Totals, last: &Totals, seconds: f64, own: f64, run: f64) -> 
             rest_of_run: rest,
             outside_run: (last.busy - first.busy - own - rest).max(0.0),
         },
+        processors: (last.processors > 0).then_some(last.processors),
         covered_seconds: covered,
         step_seconds: seconds,
         memory: first.memory.zip(last.memory).map(|(first, last)| MachineMemory {
@@ -348,6 +349,26 @@ mod tests {
         };
         let seen = activity(&first, &silent, 4.0, 2.0, 3.0).unwrap();
         assert_eq!((seen.memory, seen.disk), (None, None));
+    }
+
+    /// A share of the machine is of the processors its time was counted over, so the record
+    /// says how many, and says nothing where the system does not.
+    #[test]
+    fn the_machines_time_is_recorded_with_how_many_processors_it_is_over() {
+        let counted = |processors| {
+            let first = Totals {
+                processors,
+                ..Totals::default()
+            };
+            let last = Totals {
+                busy: 6.0,
+                all: 12.0,
+                ..first.clone()
+            };
+            activity(&first, &last, 4.0, 2.0, 3.0).unwrap()
+        };
+        assert_eq!((counted(4).processors, counted(4).covered_seconds), (Some(4), 3.0));
+        assert_eq!(counted(0).processors, None);
     }
 
     /// Other programs are named by what they did between the readings, and not by what they

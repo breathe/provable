@@ -24,7 +24,8 @@ sample --run RUN STEP for events and log tails.
 
 machine_activity says how busy the whole machine was while a step's command ran:
 cpu_seconds of the step, of rest_of_run (other steps and provable itself) and of outside_run
-(everything else, builds by the Nix daemon included), memory, disk, gpu, and other_programs,
+(everything else, builds by the Nix daemon included), processors, how many online processors
+of the machine that time is over, memory, disk, gpu, and other_programs,
 the busiest and largest programs outside the run by name. The processor numbers are of
 covered_seconds of the command's step_seconds, and the rest is unknown: low numbers with
 little covered do not mean a quiet machine. Steps overlap: do not add these over steps.

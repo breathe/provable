@@ -145,6 +145,11 @@ pub struct Usage {
 pub struct MachineActivity {
     /// Processor time, over every processor.
     pub cpu_seconds: MachineCpu,
+    /// How many processors that is over: those the system counts as online, whatever this
+    /// command may use of them. Absent in a record made before this was kept, or when the
+    /// system does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processors: Option<usize>,
     /// For how much of the command's time the machine's own count was up to date, and how
     /// long the command ran. macOS brings it up to date about once a second. What happened in
     /// the rest is unknown.
