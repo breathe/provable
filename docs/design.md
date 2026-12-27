@@ -649,6 +649,14 @@ Resource totals do not count work done by other processes on the step's behalf (
 build by the Nix daemon or a service it called), nor GPU time and energy. And numbers alone
 do not explain causes: one run costing less than another does not prove a change caused it.
 
+How busy the machine was meanwhile is recorded beside what the step used, so a slow time can
+be read against what else was running: processor time of the step, of the rest of its run,
+and of everything else on the machine. It covers only the time that was counted while the
+step ran, and says how much of the step that is; the rest is unknown, not quiet. It names
+no other process, needs an observer already watching the run, and is only context: it never
+makes a measurement invalid or a check fail. The time outside the run includes builds the
+Nix daemon does for it, so it does not by itself show that something unrelated ran.
+
 What each phase of a step added to or removed from the Nix store is also recorded by where
 each path came from, so a step slowed by garbage collection can be told apart from a slow
 step.

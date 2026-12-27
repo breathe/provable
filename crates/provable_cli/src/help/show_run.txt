@@ -22,4 +22,11 @@ left after the command exited (strays), and whether all were gone in the end (go
 Missing fields establish nothing. These links do not cover all dependencies. Use
 sample --run RUN STEP for events and log tails.
 
+machine_activity says how busy the machine was during a step of an observed run (prove
+--observe): cpu_seconds of the step, of rest_of_run (other steps and provable itself) and
+outside_run (everything else, including builds by the Nix daemon), counted over
+covered_seconds of the command's step_seconds. What happened in the rest is unknown, so a
+low number with little covered does not mean a quiet machine. Steps overlap: do not add
+these numbers over steps.
+
 Exit status: 0 when shown, 1 for no such run, 2 for an invalid request or unreadable run.

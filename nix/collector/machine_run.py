@@ -142,6 +142,41 @@ with subtest("a recheck behind a run is watched, though nobody asked for that"):
     step = json.loads(machine.succeed(f"cat /home/asker/fixture/.provable/runs/{run}/steps/*_step.json"))
     assert step["output"]["observed"].get("observer") == "provable-collector", step["output"]["observed"]
 
+
+def activity():
+    """How busy the machine was during the step that mostly waits, by its newest run."""
+    run = machine.succeed("ls /home/asker/idle/.provable/runs | sort | tail -n 1").strip()
+    step = json.loads(machine.succeed(f"cat /home/asker/idle/.provable/runs/{run}/steps/*_idle.json"))
+    print(json.dumps(step["output"].get("machine_activity")), step["output"]["observed"]["used"])
+    return step["output"]["machine_activity"]
+
+
+with subtest("a step that waits says how busy the machine was meanwhile, and who with"):
+    machine.succeed("su - asker -c 'cp -rL /etc/observed_idle idle && chmod -R u+w idle'")
+    machine.succeed("su - asker -c 'cd idle && provable prove --observe 2>&1'")
+    alone = activity()
+    # A load of a known size that is none of the run's: one loop, which holds one of the
+    # machine's two processors while the same step runs again.
+    machine.succeed("systemd-run --unit=known-load /bin/sh -c 'while :; do :; done'")
+    stolen_before = stolen()
+    machine.succeed("su - asker -c 'cd idle && provable prove --recheck --observe 2>&1'")
+    stolen_meanwhile = stolen() - stolen_before
+    machine.succeed("systemctl stop known-load")
+    loaded = activity()
+    for seen in (alone, loaded):
+        # The six seconds of waiting are covered, but for the counts at either end that
+        # hold part of what came before or after the step.
+        assert 4 <= seen["covered_seconds"] <= seen["step_seconds"], seen
+        assert seen["step_seconds"] >= 6, seen
+        # The step itself hardly ran, and nor did the rest of its run.
+        assert seen["cpu_seconds"]["step"] + seen["cpu_seconds"]["rest_of_run"] < 0.5 * seen["covered_seconds"], seen
+    # The loop ran for as long as is covered, less what was stolen from this machine, and
+    # without it there was much less.
+    covered = loaded["covered_seconds"]
+    outside = loaded["cpu_seconds"]["outside_run"]
+    assert 0.8 * covered - stolen_meanwhile <= outside <= 1.6 * covered, (loaded, stolen_meanwhile)
+    assert alone["cpu_seconds"]["outside_run"] / alone["covered_seconds"] < 0.5 * outside / covered, (alone, loaded)
+
 with subtest("nothing is followed once the run is over"):
     machine.succeed("systemctl is-active provable-collector")
     assert attached() == without, (attached(), without)

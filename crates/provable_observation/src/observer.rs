@@ -42,8 +42,10 @@
 //!     something later than its end is written, and a quiet tree writes nothing later;
 //!   - `{"kind":"usage","at_ms":…,"cpu_us":…,"machine_cpu_us":…,"pids":[[PID,US],…]}`, with
 //!     `"energy_uj"` and `"cores_uj"` or `"package_uj"`, for one that covers `usage`: what
-//!     the tree used since the last such line. Provable writes `{"count":true}` on the pipe
-//!     as each step's command ends, and such an observer answers with one at once;
+//!     the tree used since the last such line. With `"over_ms"`, how long ago that was, it
+//!     also shows how busy the rest of the machine was; time in which the tree did not run
+//!     needs its line too, or that time is not covered. Provable writes `{"count":true}`
+//!     on the pipe as each step's command ends, and such an observer answers with one at once;
 //!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…,"ended":…}`, where
 //!     `ended` is why it stopped: `lease`, or what stopped it while its lease was held.
 //!
@@ -58,7 +60,7 @@
 //! they are in, and by path. That is a finding, as marked data is: recorded, and deciding
 //! nothing.
 
-use provable_steps::output::{Observed, System, Unplaced, Used};
+use provable_steps::output::{MachineActivity, MachineCpu, Observed, System, Unplaced, Used};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -132,6 +134,9 @@ pub enum Line {
     /// time in all and by process, in microseconds, and energy in microjoules.
     Usage {
         at_ms: i64,
+        /// How long that time was, where it says.
+        #[serde(default)]
+        over_ms: Option<i64>,
         #[serde(default)]
         cpu_us: u64,
         #[serde(default)]
@@ -530,7 +535,7 @@ impl Observer {
         own: &[PathBuf],
         inputs: Option<&Path>,
         hidden: Option<&Path>,
-    ) -> Result<(Observed, Option<BTreeSet<String>>), String> {
+    ) -> Result<Seen, String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
         // Only what it wrote since the step before is read: a step's events come after
@@ -590,7 +595,11 @@ impl Observer {
             not_system: NOT_SYSTEM,
             hidden,
         };
-        let (mut observed, within) = attributed(
+        let Part {
+            mut observed,
+            within,
+            activity,
+        } = attributed(
             &lines,
             i64::from(std::process::id()),
             started_ms,
@@ -638,7 +647,11 @@ impl Observer {
         // only when nothing of the step's was lost, late or unplaced there.
         let within = (inputs.is_some() && within.whole && !observed.lost && !behind && observed.unread == 0)
             .then_some(within.paths);
-        Ok((observed, within))
+        Ok(Seen {
+            observed,
+            within,
+            activity,
+        })
     }
 
     /// Close the lease and wait for the observer to write its last line and exit; whether
@@ -828,6 +841,28 @@ pub struct Within {
     pub whole: bool,
 }
 
+/// What an observer saw of a step: what its record says of it, the paths in the folder its
+/// command worked in when they are known to be all of them, and how busy the machine was.
+#[derive(Debug)]
+pub struct Seen {
+    pub observed: Observed,
+    pub within: Option<BTreeSet<String>>,
+    pub activity: Option<MachineActivity>,
+}
+
+/// A step's part of an observer's lines ([`attributed`]).
+pub struct Part {
+    pub observed: Observed,
+    pub within: Within,
+    pub activity: Option<MachineActivity>,
+}
+
+/// The tree's time as it is counted by processor, or by process: the two are read one after
+/// the other, and a part is never more than the whole.
+fn tree_time(cpu_us: u64, pids: &[(i64, u64)]) -> u64 {
+    pids.iter().map(|(_, ran)| ran).sum::<u64>().max(cpu_us)
+}
+
 /// What `processes` used, from the counts in `lines`: their part of what the tree used is
 /// their part of the time it ran. A stretch in which none of them ran is none of theirs.
 /// It is asked once all of the step's processes are known, since a count may hold one whose
@@ -863,9 +898,7 @@ fn used_by(lines: &[Result<Line, ()>], processes: &BTreeSet<i64>) -> Option<Used
         if own == 0 {
             continue;
         }
-        // The tree's time as it is counted by processor, or by process: the two are read
-        // one after the other, and a part is never more than the whole.
-        let tree = pids.iter().map(|(_, ran)| ran).sum::<u64>().max(*cpu_us);
+        let tree = tree_time(*cpu_us, pids);
         let used = all.get_or_insert_default();
         used.cpu_seconds += own as f64 / 1e6;
         used.machine_cpu_seconds += *machine_cpu_us as f64 / 1e6;
@@ -879,6 +912,56 @@ fn used_by(lines: &[Result<Line, ()>], processes: &BTreeSet<i64>) -> Option<Used
     all
 }
 
+/// Who used the machine's processors from `started_ms` to `ended_ms`, by the counts in
+/// `lines` that lie wholly between the two: the step's `processes`, the rest of the run's
+/// tree, and everything else. A count that crosses either end cannot be divided, so it is
+/// left out and its time is not covered. A count in which the step did not run is counted.
+/// None when no count lies wholly in the step.
+fn activity(
+    lines: &[Result<Line, ()>],
+    processes: &BTreeSet<i64>,
+    started_ms: i64,
+    ended_ms: i64,
+) -> Option<MachineActivity> {
+    let (mut covered_ms, mut step, mut rest, mut outside) = (0, 0, 0, 0);
+    for line in lines.iter().flatten() {
+        let Line::Usage {
+            at_ms,
+            over_ms: Some(over_ms),
+            cpu_us,
+            machine_cpu_us,
+            pids,
+            ..
+        } = line
+        else {
+            continue;
+        };
+        if *over_ms <= 0 || *at_ms > ended_ms || at_ms.saturating_sub(*over_ms) < started_ms {
+            continue;
+        }
+        let own: u64 = pids
+            .iter()
+            .filter(|(pid, _)| processes.contains(pid))
+            .map(|(_, ran)| ran)
+            .sum();
+        let tree = tree_time(*cpu_us, pids);
+        covered_ms += over_ms;
+        step += own;
+        rest += tree - own;
+        outside += machine_cpu_us.saturating_sub(tree);
+    }
+    let seconds = |microseconds: u64| microseconds as f64 / 1e6;
+    (covered_ms > 0).then(|| MachineActivity {
+        cpu_seconds: MachineCpu {
+            step: seconds(step),
+            rest_of_run: seconds(rest),
+            outside_run: seconds(outside),
+        },
+        covered_seconds: covered_ms as f64 / 1e3,
+        step_seconds: (ended_ms - started_ms) as f64 / 1e3,
+    })
+}
+
 /// [`attributed`], of a step whose reads of its inputs are not asked about.
 #[cfg(test)]
 fn attribute(
@@ -889,7 +972,7 @@ fn attribute(
     places: &Places,
     proven: usize,
 ) -> Observed {
-    attributed(lines, root, started_ms, ended_ms, places, proven, None).0
+    attributed(lines, root, started_ms, ended_ms, places, proven, None).observed
 }
 
 /// A step's part of `lines`: the processes descended from one `root` started from
@@ -905,7 +988,7 @@ pub fn attributed(
     places: &Places,
     proven: usize,
     inputs: Option<&Path>,
-) -> (Observed, Within) {
+) -> Part {
     let mut within = Within {
         paths: BTreeSet::new(),
         whole: true,
@@ -1100,7 +1183,15 @@ pub fn attributed(
         .take(PATH_LIMIT)
         .map(|(path, modes)| (path, modes.into_iter().collect()))
         .collect();
-    (observed, within)
+    // With events lost, a process of the step's may be counted as the rest of the run's.
+    let activity = (!observed.lost && observed.unread == 0)
+        .then(|| activity(lines, &processes, started_ms, ended_ms))
+        .flatten();
+    Part {
+        observed,
+        within,
+        activity,
+    }
 }
 
 #[cfg(test)]
@@ -1304,7 +1395,7 @@ not a line
 {more}
 "#
             ));
-            attributed(&said, 1, 100, 200, &places, 400, Some(work)).1
+            attributed(&said, 1, 100, 200, &places, 400, Some(work)).within
         };
         let all = within("");
         assert!(all.whole);
@@ -1327,7 +1418,7 @@ not a line
             assert_eq!(cut.paths, all.paths);
         }
         // Asked for no folder, nothing is gathered.
-        let none = attributed(&lines(""), 1, 100, 200, &places, 400, None).1;
+        let none = attributed(&lines(""), 1, 100, 200, &places, 400, None).within;
         assert!(none.whole && none.paths.is_empty());
     }
 
@@ -1440,6 +1531,52 @@ not a line
             (used.cpu_seconds, used.energy_joules, used.drawn_joules),
             (1.0, None, None)
         );
+    }
+
+    /// A step says who used the processors while it ran: its own processes, the rest of its
+    /// run, and everything else, over the counts that lie wholly within it. One in which it
+    /// slept is counted, with what others did then. One that crosses its start or its end is
+    /// not, and its time is not covered.
+    #[test]
+    fn a_step_says_who_kept_the_machine_busy_and_for_how_much_of_it_that_is_known() {
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+            hidden: None,
+        };
+        let forks = r#"{"kind":"fork","at_ms":50,"pid":7,"ppid":1}
+{"kind":"fork","at_ms":1000,"pid":10,"ppid":1}
+"#;
+        let of = |more: &str| attributed(&lines(&format!("{forks}{more}")), 1, 1000, 5000, &places, 400, None).activity;
+        let crosses_the_start = r#"{"kind":"usage","at_ms":1500,"over_ms":1000,"cpu_us":900000,"machine_cpu_us":900000,"pids":[[10,900000]]}"#;
+        let ran = r#"{"kind":"usage","at_ms":2500,"over_ms":1000,"cpu_us":1500000,"machine_cpu_us":2000000,"pids":[[1,250000],[7,250000],[10,1000000]]}"#;
+        let slept = r#"{"kind":"usage","at_ms":3500,"over_ms":1000,"cpu_us":0,"machine_cpu_us":4000000,"pids":[]}"#;
+        let crosses_the_end = r#"{"kind":"usage","at_ms":5001,"over_ms":1501,"cpu_us":900000,"machine_cpu_us":900000,"pids":[[10,900000]]}"#;
+        let seen = of(&[crosses_the_start, ran, slept, crosses_the_end].join("\n")).unwrap();
+        assert_eq!(
+            seen,
+            MachineActivity {
+                cpu_seconds: MachineCpu {
+                    step: 1.0,
+                    rest_of_run: 0.5,
+                    outside_run: 4.5
+                },
+                covered_seconds: 2.0,
+                step_seconds: 4.0,
+            }
+        );
+        // A count from the step's very start to its very end is within it.
+        let all = r#"{"kind":"usage","at_ms":5000,"over_ms":4000,"cpu_us":0,"machine_cpu_us":0,"pids":[]}"#;
+        assert_eq!(of(all).unwrap().covered_seconds, 4.0);
+        // Nothing is said when nothing within the step was counted, when a count does not say
+        // over how long, and when events were lost: whose time it was is then not known.
+        assert_eq!(of(crosses_the_start), None);
+        assert_eq!(
+            of(r#"{"kind":"usage","at_ms":2500,"cpu_us":0,"machine_cpu_us":5,"pids":[]}"#),
+            None
+        );
+        assert_eq!(of(&format!("{ran}\n{{\"kind\":\"lost\",\"at_ms\":2000}}")), None);
     }
 
     /// What a step sent and received is what its own processes did, whoever else's bytes

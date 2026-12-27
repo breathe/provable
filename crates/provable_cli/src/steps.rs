@@ -16,6 +16,7 @@ use provable_judgement::keying::{
 };
 use provable_judgement::order::{before, each_source, producers};
 use provable_judgement::{Consumed, Pass, Tally, find_pass, read_manifest, rechecked, seen_since};
+use provable_observation::observer::Seen;
 use provable_records::{Name, Store, files};
 use provable_steps::{Cause, State, StepRecord};
 use serde_json::json;
@@ -478,9 +479,16 @@ impl<'a> Steps<'a> {
         });
         let passed = process.exit_code == Some(0);
         match seen {
-            Ok((observed, within)) => {
+            Ok(Seen {
+                observed,
+                within,
+                activity,
+            }) => {
                 let covers = observed.covers.clone();
                 record.observe("observed", serde_json::to_value(observed).unwrap_or_default());
+                if let Some(activity) = activity {
+                    record.observe("machine_activity", json!(activity));
+                }
                 // What the step read of its inputs, as the observer saw it, in place of what
                 // access times showed: kept for the check's next run to predict from (`reads`).
                 if let Some(within) = within {

@@ -459,10 +459,7 @@ fn used<S: Source>(asker: &mut Asker, source: &mut S, last: bool) -> Result<(), 
         return Ok(());
     };
     let mut out = vec![];
-    usage.take(&mut out, counts, now_ms(), asked);
-    if out.is_empty() {
-        return Ok(());
-    }
+    usage.take(&mut out, counts, now_ms());
     asker.stream.write_all(&out).map_err(|_| None)
 }
 

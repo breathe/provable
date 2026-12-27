@@ -211,6 +211,32 @@ pub struct Used {
     pub whole: bool,
 }
 
+/// How busy the machine was while a step ran, as an observer that covers `usage` counted it
+/// (`output.machine_activity`). It is context for reading the step's times and decides
+/// nothing. Counts are taken about once a second, and one that crosses the step's start or
+/// end is left out, so `covered_seconds` may be well short of `step_seconds`: what happened
+/// in the rest is unknown. Steps overlap, so these are not to be added over steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineActivity {
+    /// Processor time in the part that is covered, over every processor.
+    pub cpu_seconds: MachineCpu,
+    /// How much of the step the counts cover, and how long its command ran.
+    pub covered_seconds: f64,
+    pub step_seconds: f64,
+}
+
+/// Whose processor time it was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineCpu {
+    /// The step's own processes.
+    pub step: f64,
+    /// Everything else in the run's tree: other steps, and the provable that runs them.
+    pub rest_of_run: f64,
+    /// Everything else on the machine, whatever started it: other runs, a build by the Nix
+    /// daemon (for this run too), the observer, and any other program.
+    pub outside_run: f64,
+}
+
 /// The opens of files the operating system shipped: the system's `build`, how many, and
 /// how many by folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -196,14 +196,12 @@ impl Usage {
         self.at_ms
     }
 
-    /// Take `counts` at `at_ms` and write what the tree used since the last taking. A
-    /// stretch in which the tree did not run has no line, since nothing is its, unless the
-    /// count was `asked` for: whoever asked waits for the answer.
-    pub fn take(&mut self, out: &mut Vec<u8>, counts: Counts, at_ms: i64, asked: bool) {
+    /// Take `counts` at `at_ms` and write what the tree used since the last taking. Time in
+    /// which the tree did not run has its line too: it says what the rest of the machine did
+    /// then, and without it that time could not be told from time nobody counted.
+    pub fn take(&mut self, out: &mut Vec<u8>, counts: Counts, at_ms: i64) {
         let used = used(&self.before, &counts);
-        if asked || used.cpu_us > 0 || !used.pids.is_empty() || !used.network.is_empty() {
-            line::usage(out, at_ms, at_ms - self.at_ms, &used);
-        }
+        line::usage(out, at_ms, at_ms - self.at_ms, &used);
         self.before = counts;
         self.at_ms = at_ms;
     }
@@ -274,7 +272,7 @@ mod tests {
         assert_eq!(used(&before, &now).network, [(7, 3_000, 0), (9, 5, 6)]);
         // It is said though none of them ran for as much as a microsecond.
         let mut out = vec![];
-        Usage::begin(before, 1_000).take(&mut out, now, 2_000, false);
+        Usage::begin(before, 1_000).take(&mut out, now, 2_000);
         let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(said["network"], serde_json::json!([[7, 3_000, 0], [9, 5, 6]]));
     }
@@ -333,28 +331,24 @@ mod tests {
     }
 
     #[test]
-    fn a_stretch_in_which_the_tree_did_not_run_has_no_line() {
+    fn time_in_which_the_tree_did_not_run_says_what_the_rest_of_the_machine_did() {
         let mut usage = Usage::begin(counts(&[], &[[0, 0]]), 1_000);
         let mut out = vec![];
-        usage.take(&mut out, counts(&[], &[[5_000_000, 0]]), 2_000, false);
-        assert!(out.is_empty());
-        usage.take(
-            &mut out,
-            counts(&[(7, 2_000_000)], &[[9_000_000, 2_000_000]]),
-            3_500,
-            false,
+        usage.take(&mut out, counts(&[], &[[5_000_000, 0]]), 2_000);
+        let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            said,
+            serde_json::json!({"kind": "usage", "at_ms": 2_000, "over_ms": 1_000, "cpu_us": 0,
+                "machine_cpu_us": 5_000, "pids": []})
         );
+        // What was said is not said again.
+        out.clear();
+        usage.take(&mut out, counts(&[(7, 2_000_000)], &[[9_000_000, 2_000_000]]), 3_500);
         let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(
             said,
             serde_json::json!({"kind": "usage", "at_ms": 3_500, "over_ms": 1_500, "cpu_us": 2_000,
                 "machine_cpu_us": 4_000, "pids": [[7, 2_000]]})
         );
-        // One that was asked for is said all the same.
-        out.clear();
-        let still = usage.before.clone();
-        usage.take(&mut out, still, 3_600, true);
-        let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!((&said["cpu_us"], &said["at_ms"]), (&0.into(), &3_600.into()));
     }
 }

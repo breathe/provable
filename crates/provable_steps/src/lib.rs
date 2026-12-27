@@ -211,6 +211,8 @@ pub struct StepRecord {
     ///   `inputs_read_error`: why what it read could not be kept for a prediction.
     /// - `observed`: what the machine's observer saw of it ([`output::Observed`]),
     ///   or why it was `not_observed`.
+    /// - `machine_activity`: how busy the machine was while it ran, where an observer counted
+    ///   that ([`output::MachineActivity`]).
     /// - `store`: what the Nix store gained and lost during each part of the step
     ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:
     ///   how many `paths` and `bytes`, `from` where, the `largest`, what was `removed` and

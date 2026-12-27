@@ -13,7 +13,9 @@
 # - the watch ends when its lease closes, and nothing is followed after;
 # - with `provable`: provable's own proof of an observer passes, the step's record says what
 #   the step opened outside its own folders, with a file looked for and not there among
-#   them, and nothing is lost.
+#   them, and nothing is lost;
+# - and a step that mostly waits (fixture_idle/) says how busy the machine was meanwhile,
+#   with a load of a known size beside it and without.
 {
   kernel,
   module,
@@ -44,6 +46,7 @@
       ]
       ++ lib.optional (provable != null) provable;
       environment.etc."observed_fixture".source = ./fixture;
+      environment.etc."observed_idle".source = ./fixture_idle;
       nix.settings.experimental-features = [
         "nix-command"
         "flakes"

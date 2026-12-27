@@ -323,6 +323,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             // And one of the step's own inputs asked about, in the folder its command works
             // in ($6 is the run's scratch folder): what it read of its inputs.
             r#"append $4 {"kind":"look","at_ms":$NOW_MS,"pid":4242,"path":"$6/unit/inputs/a.txt"}"#,
+            // While the step's command waits, others on the machine run for 2 ms in one.
+            "sleep 0.01",
+            r#"append $4 {"kind":"usage","at_ms":$NOW_MS,"over_ms":1,"cpu_us":0,"machine_cpu_us":2000,"pids":[]}"#,
+            "sleep 0.01",
             &format!("append {watched} yes"),
             // The run asks for a count as each step ends, and this is the second to.
             "await-input 2 count",
@@ -380,6 +384,17 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     // And the bytes that were its own.
     assert_eq!((used.received_bytes, used.sent_bytes), (Some(3_000_000), Some(42)));
+    // How busy the machine was is said of the count that lies within the step, and not of the
+    // one that goes past its end.
+    let unit = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
+    let activity: provable_steps::output::MachineActivity =
+        serde_json::from_value(unit.record.output["machine_activity"].clone()).unwrap();
+    let cpu = &activity.cpu_seconds;
+    assert_eq!((cpu.step, cpu.rest_of_run, cpu.outside_run), (0.0, 0.0, 0.002));
+    assert!(
+        activity.covered_seconds == 0.001 && activity.step_seconds >= 0.02,
+        "{activity:?}"
+    );
     // `provable show costs` says it where the system says none of its own.
     let costs = provable_observation::costs::costs(state.path(), 10);
     let unit_costs = costs.checks.iter().find(|check| check.check == "unit").unwrap();
@@ -773,7 +788,7 @@ fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() 
                 not_system: &["/a/b"],
                 hidden: None,
             };
-            let observed = attributed(&lines, 1, from, to, &places, proven, None).0;
+            let observed = attributed(&lines, 1, from, to, &places, proven, None).observed;
             let of_system = observed.system.as_ref().map_or(0, |system| system.opens);
             prop_assert!(observed.outside.values().sum::<usize>() + of_system <= observed.opens);
             prop_assert!(

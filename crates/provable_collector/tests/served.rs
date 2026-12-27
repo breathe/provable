@@ -558,19 +558,27 @@ fn a_count_that_is_asked_for_is_said() {
     let daemon = Daemon::start("count", LONG, Some(Ok(())));
     let me = std::process::id();
     let (mut lease, asker) = daemon.ask_with("observed.jsonl", me, true);
-    let used = || of_kind(&daemon.lines("observed.jsonl"), "usage").len();
     until("the first line", || !daemon.lines("observed.jsonl").is_empty());
-    // Nothing the tree did is counted, so no line comes of itself, however long it waits:
-    // each that comes is the answer.
-    for asked in 1..=5 {
+    for _ in 1..=5 {
+        let asked_ms = provable_observe::now_ms();
         lease.write_all(b"{\"count\":true}\n").unwrap();
-        until("the count that was asked for", || used() == asked);
+        until("the count that was asked for", || {
+            of_kind(&daemon.lines("observed.jsonl"), "usage")
+                .iter()
+                .any(|line| line["at_ms"].as_i64().unwrap() >= asked_ms)
+        });
     }
     let said = daemon.lines("observed.jsonl");
+    let counts = of_kind(&said, "usage");
     assert!(
-        of_kind(&said, "usage").iter().all(|line| line["cpu_us"] == 0),
+        counts
+            .iter()
+            .all(|line| line["cpu_us"] == 0 && line["pids"] == json!([])),
         "{said:?}"
     );
+    // One that comes of itself is of a whole second, and an answer does not wait for that.
+    let answers = counts.iter().filter(|line| line["over_ms"].as_i64().unwrap() < 900);
+    assert!(answers.count() > 0, "{said:?}");
     drop(lease);
     asker.join().unwrap().unwrap();
 }

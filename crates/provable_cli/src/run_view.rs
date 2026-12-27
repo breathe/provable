@@ -71,6 +71,7 @@ fn result(mut r: StepRecord) -> ResultShown {
                 | "borrows"
                 | "usage"
                 | "unobserved"
+                | "machine_activity"
                 | "consumes"
                 | "item"
                 | "found_in"
