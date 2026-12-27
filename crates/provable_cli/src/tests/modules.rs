@@ -146,6 +146,43 @@ in {{
     );
 }
 
+/// Real Nix: a machine whose collector its one user may ask has its own work watched, and
+/// says so to the programs that do it. One with no collector, or whose user may not ask it,
+/// does not, and neither does one that says it is not to.
+#[test]
+fn real_nix_a_machine_with_a_collector_watches_its_own_work_unless_told_not_to() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let helpers = helpers.display();
+    let expression = format!(
+        r#"let
+  observes = more: (import ({nixpkgs} + "/nixos/lib/eval-config.nix") {{
+    system = "x86_64-linux";
+    modules = [ {helpers}/nixos.nix {{ provable.user = "me"; }} ] ++ more;
+  }}).config.provable.observe;
+  collector = users: [ {helpers}/collector.nix {{ provable.collector = {{ enable = true; inherit users; }}; }} ];
+in [
+  (observes [ ])
+  (observes [ {helpers}/collector.nix ])
+  (observes (collector [ "me" ]))
+  (observes (collector [ "another" ]))
+  (observes (collector [ "me" ] ++ [ {{ provable.observe = false; }} ]))
+]"#
+    );
+    let output = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes"])
+        .args(["eval", "--impure", "--json", "--expr", &expression])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let observes: Vec<bool> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(observes, [false, false, true, false, false]);
+}
+
 /// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The
 /// machine's one user gets a unit that looks and one for each deployment, started through
 /// the current system, and may run exactly one command as root.

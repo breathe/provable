@@ -708,9 +708,12 @@ too.
 - **Watching does not change how a run is scheduled.** Steps still run beside one another: a
   process belongs to the step whose command it descends from, not to whichever step was
   running when it started.
-- **It has a cost**, so a run somebody waits for is watched only when they ask. A recheck
-  running behind a run is watched whenever the machine has a collector: nobody waits for
-  it, and over time it covers every check.
+- **A machine's own work is watched** wherever the machine has a collector that work may ask,
+  unless its configuration says otherwise, and so is a recheck running behind a run: over
+  time that covers every check. A run a person starts is watched when they ask.
+- **It costs little.** Each event is read once, as it comes, and only counts of it are kept,
+  so what a run holds grows with how many different files its steps reach and not with how
+  often.
 
 What an observer sees audits a declaration and never decides reuse. The first watched runs
 here showed why it is worth having: 47 of the 53 looked outside their key, mostly for files
