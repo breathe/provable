@@ -8,6 +8,8 @@
 # - a second collector does not start, and one who may not ask cannot;
 # - a file copied with no byte of it read is seen, and what a tree uses is said, to the byte
 #   for what it had from another machine and gave it;
+# - runs are watched at once, one of them inside another, and each is told its own and no
+#   other's;
 # - processes that take processors from each other, however readily the kernel lets them, are
 #   each seen to make processes, run programs and ask for files, under their own names;
 # - the watch ends when its lease closes, and nothing is followed after;

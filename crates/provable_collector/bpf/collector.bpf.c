@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 //
-// What the collector runs in the kernel: it follows one process tree and sends what the tree's
+// What the collector runs in the kernel: it follows process trees and sends what their
 // processes start and open to the daemon, through one ring buffer.
 //
-// - A map (`followed`) holds the processes of the tree. A process made by one in the map
+// - A map (`followed`) holds the processes of the trees. A process made by one in the map
 //   is put in it as it is made, here, so following never waits on the daemon and does not
 //   depend on the ring buffer: a record that is dropped loses a line, never the tree.
+// - Each tree is followed for a watch, and one tree may be inside another: a run that is
+//   watched may itself start one that is. A process therefore has a set of watches, which
+//   it gives to those it makes. A record is sent once, with the set, and the daemon gives it
+//   to each.
 // - A record that does not fit in the ring buffer is counted (`dropped`), and the daemon
 //   says so (`lost`).
 // - The path of a file that was opened is the kernel's own (`bpf_d_path`), taken at the
@@ -118,12 +122,13 @@ struct msghdr {
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
 
-// The processes of the tree, by process id as the first process namespace has it.
+// The processes of the trees, by process id as the first process namespace has it, each with
+// the set of watches it is followed for, which is never empty.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 262144);
 	__type(key, __u32);
-	__type(value, __u8);
+	__type(value, __u32);
 } followed SEC(".maps");
 
 // Its size is set by the daemon when it loads this.
@@ -191,10 +196,10 @@ struct {
 } ran SEC(".maps");
 
 // For each processor: how long anything but its idle task ran on it (COLLECTOR_BUSY_ALL), and
-// how long the tree did (COLLECTOR_BUSY_TREE), in nanoseconds since the watch began.
+// how long each watch's tree did (from COLLECTOR_BUSY_TREES on), in nanoseconds.
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 2);
+	__uint(max_entries, COLLECTOR_BUSY_PLACES);
 	__type(key, __u32);
 	__type(value, __u64);
 } busy SEC(".maps");
@@ -214,12 +219,15 @@ static __always_inline __u32 this_process(void)
 	return bpf_get_current_pid_tgid() >> 32;
 }
 
-static __always_inline int is_followed(__u32 process)
+// The watches a process is followed for: none for one that is of no tree.
+static __always_inline __u32 watches_of(__u32 process)
 {
-	return bpf_map_lookup_elem(&followed, &process) != 0;
+	__u32 *watches = bpf_map_lookup_elem(&followed, &process);
+
+	return watches ? *watches : 0;
 }
 
-static __always_inline struct scratch *start(__u32 kind, __u32 process)
+static __always_inline struct scratch *start(__u32 kind, __u32 process, __u32 watches)
 {
 	struct scratch *s = bpf_map_lookup_elem(&scratches, &kind);
 
@@ -233,7 +241,7 @@ static __always_inline struct scratch *start(__u32 kind, __u32 process)
 	s->record.flags = 0;
 	s->record.name_bytes = 0;
 	s->record.walk_bytes = 0;
-	s->record.unused = 0;
+	s->record.watches = watches;
 	return s;
 }
 
@@ -349,7 +357,7 @@ int BPF_KPROBE(on_fork, struct task_struct *child)
 {
 	__u32 from = this_process();
 	__u32 made = BPF_CORE_READ(child, tgid);
-	__u8 yes = 1;
+	__u32 watches;
 	struct scratch *s;
 
 	// A new thread of a process is not a new process.
@@ -358,10 +366,11 @@ int BPF_KPROBE(on_fork, struct task_struct *child)
 	// A number that a process of the tree had before, and whose time the daemon has not
 	// yet taken away, starts from nothing: the time is not the new process's.
 	bpf_map_delete_elem(&ran, &made);
-	if (!is_followed(from))
+	watches = watches_of(from);
+	if (!watches)
 		return 0;
-	bpf_map_update_elem(&followed, &made, &yes, BPF_ANY);
-	s = start(COLLECTOR_FORK, made);
+	bpf_map_update_elem(&followed, &made, &watches, BPF_ANY);
+	s = start(COLLECTOR_FORK, made, watches);
 	if (!s)
 		return 0;
 	s->record.other = from;
@@ -375,15 +384,16 @@ SEC("kprobe")
 int BPF_KPROBE(on_exec, struct linux_binprm *bprm)
 {
 	__u32 process = this_process();
+	__u32 watches = watches_of(process);
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct scratch *s;
 	struct file *file;
 	struct path path;
 	long wrote;
 
-	if (!is_followed(process))
+	if (!watches)
 		return 0;
-	s = start(COLLECTOR_EXEC, process);
+	s = start(COLLECTOR_EXEC, process, watches);
 	if (!s)
 		return 0;
 	// The name as the process gave it, and the file the kernel opened for it.
@@ -403,9 +413,11 @@ int BPF_KPROBE(on_exit, struct task_struct *task)
 {
 	__u64 id = bpf_get_current_pid_tgid();
 	__u32 process = id >> 32;
+	__u32 watches = watches_of(process);
+	struct collector_ran *of;
 	struct scratch *s;
 
-	if (!is_followed(process))
+	if (!watches)
 		return 0;
 	// The kernel let go of a name elsewhere than in the task that asked by it.
 	if (!bpf_map_delete_elem(&notes, &id))
@@ -413,8 +425,13 @@ int BPF_KPROBE(on_exit, struct task_struct *task)
 	// A thread's end is the process's end when no thread of it is left.
 	if (BPF_CORE_READ(task, signal, live.counter) != 0)
 		return 0;
+	// Whose its time is stays known after it: said before it is taken from the others, so
+	// that whoever does not find it there finds it here.
+	of = bpf_map_lookup_elem(&ran, &process);
+	if (of)
+		of->watches = watches;
 	bpf_map_delete_elem(&followed, &process);
-	s = start(COLLECTOR_EXIT, process);
+	s = start(COLLECTOR_EXIT, process, watches);
 	if (!s)
 		return 0;
 	send(s);
@@ -423,18 +440,19 @@ int BPF_KPROBE(on_exit, struct task_struct *task)
 
 // One task leaves a processor and another takes it. The time since the last switch on
 // this processor is the leaving task's: counted for the processor when the task is not
-// its idle one, and for the tree and the task's process when the process is of the tree.
+// its idle one, and for the task's process and each tree it is of when it is of any.
 // Attached only for a watch that asked what the tree uses: it runs at every switch on the
 // machine, whoever's.
 SEC("tp_btf/sched_switch")
 int BPF_PROG(on_switch, int preempt, struct task_struct *prev, struct task_struct *next)
 {
 	__u64 now = bpf_ktime_get_ns();
-	__u32 zero = 0, all = COLLECTOR_BUSY_ALL, tree = COLLECTOR_BUSY_TREE;
+	__u32 zero = 0, all = COLLECTOR_BUSY_ALL, tree, watches;
 	__u32 process = prev->tgid;
 	struct collector_running *running;
 	struct collector_ran *of, new = {};
 	__u64 *count, spent;
+	int watch;
 
 	running = bpf_map_lookup_elem(&since, &zero);
 	if (!running)
@@ -450,21 +468,30 @@ int BPF_PROG(on_switch, int preempt, struct task_struct *prev, struct task_struc
 		*count += spent;
 	// A process that ended is no longer followed and still has its last moments to
 	// leave the processor: it is of the tree as long as its time is kept.
+	watches = watches_of(process);
 	of = bpf_map_lookup_elem(&ran, &process);
 	if (!of) {
-		if (!is_followed(process))
+		if (!watches)
 			return 0;
 		new.born_ns = now - spent;
+		new.watches = watches;
 		bpf_map_update_elem(&ran, &process, &new, BPF_NOEXIST);
 		of = bpf_map_lookup_elem(&ran, &process);
 		if (!of)
 			return 0;
 	}
+	if (!watches)
+		watches = of->watches;
 	// Threads of one process run on several processors at once.
 	__sync_fetch_and_add(&of->ns, spent);
-	count = bpf_map_lookup_elem(&busy, &tree);
-	if (count)
-		*count += spent;
+	for (watch = 0; watch < COLLECTOR_WATCHES && watches; watch++, watches >>= 1) {
+		if (!(watches & 1))
+			continue;
+		tree = COLLECTOR_BUSY_TREES + watch;
+		count = bpf_map_lookup_elem(&busy, &tree);
+		if (count)
+			*count += spent;
+	}
 	return 0;
 }
 
@@ -525,13 +552,15 @@ static __always_inline int stayed(struct socket *sock, struct msghdr *msg)
 static __always_inline int moved(struct socket *sock, struct msghdr *msg, int bytes, int out)
 {
 	__u32 process = this_process();
+	__u32 watches = watches_of(process);
 	struct collector_ran *of, new = {};
 
-	if (bytes <= 0 || !is_followed(process) || stayed(sock, msg))
+	if (bytes <= 0 || !watches || stayed(sock, msg))
 		return 0;
 	of = bpf_map_lookup_elem(&ran, &process);
 	if (!of) {
 		new.born_ns = bpf_ktime_get_ns();
+		new.watches = watches;
 		bpf_map_update_elem(&ran, &process, &new, BPF_NOEXIST);
 		of = bpf_map_lookup_elem(&ran, &process);
 		if (!of)
@@ -602,7 +631,7 @@ static __always_inline int asks(__u32 kind, int dfd, void *name, __u32 flags)
 	struct note note = { .name = (unsigned long)name, .kind = kind, .flags = flags, .dfd = dfd };
 	struct note *before;
 
-	if (!is_followed(id >> 32))
+	if (!watches_of(id >> 32))
 		return 0;
 	// One asked for before it, whose name the kernel still holds: a program that is started
 	// keeps its name while what it is run with is opened.
@@ -642,13 +671,14 @@ SEC("kprobe")
 int BPF_KPROBE(on_open_begun, struct file *file)
 {
 	__u64 id = bpf_get_current_pid_tgid();
+	__u32 watches = watches_of(id >> 32);
 	struct task_struct *task;
 	struct scratch *s;
 	struct note *note;
 	struct path path;
 	int placed;
 
-	if (!is_followed(id >> 32))
+	if (!watches)
 		return 0;
 	task = (struct task_struct *)bpf_get_current_task();
 	if (BPF_CORE_READ_INTO(&path, file, f_path))
@@ -662,7 +692,7 @@ int BPF_KPROBE(on_open_begun, struct file *file)
 		note->placed = 1;
 		return 0;
 	}
-	s = start(COLLECTOR_OPEN_UNNAMED, id >> 32);
+	s = start(COLLECTOR_OPEN_UNNAMED, id >> 32, watches);
 	if (!s)
 		return 0;
 	s->record.other = BPF_CORE_READ(file, f_flags);
@@ -681,12 +711,13 @@ int BPF_PROG(on_open, struct file *file, int refused)
 {
 	__u64 id = bpf_get_current_pid_tgid();
 	__u32 process = id >> 32;
+	__u32 watches = watches_of(process);
 	struct task_struct *task;
 	struct scratch *s;
 	int placed;
 	long wrote;
 
-	if (refused || !is_followed(process))
+	if (refused || !watches)
 		return 0;
 	// One with no note was sent as it began.
 	if (!bpf_map_lookup_elem(&notes, &id))
@@ -695,7 +726,7 @@ int BPF_PROG(on_open, struct file *file, int refused)
 	placed = where(task, file->f_path.mnt);
 	if (placed == NOWHERE)
 		return 0;
-	s = start(COLLECTOR_OPEN, process);
+	s = start(COLLECTOR_OPEN, process, watches);
 	if (!s)
 		return 0;
 	s->record.other = file->f_flags;
@@ -724,15 +755,16 @@ int BPF_PROG(on_open, struct file *file, int refused)
 static __always_inline int asked(__u32 kind, int dfd, void *pathname, __u32 flags, long result)
 {
 	__u32 process = this_process();
+	__u32 watches = watches_of(process);
 	struct task_struct *task;
 	struct scratch *s;
 	const char *name = 0;
 	struct path path;
 	long wrote;
 
-	if (!is_followed(process))
+	if (!watches)
 		return 0;
-	s = start(kind, process);
+	s = start(kind, process, watches);
 	if (!s)
 		return 0;
 	s->record.result = result;
@@ -824,6 +856,7 @@ int BPF_PROG(on_look, int dfd, void *pathname, unsigned int flags, struct path *
 	     int result)
 {
 	__u32 process = this_process();
+	__u32 watches = watches_of(process);
 	struct task_struct *task;
 	struct scratch *s;
 	struct path path;
@@ -833,9 +866,9 @@ int BPF_PROG(on_look, int dfd, void *pathname, unsigned int flags, struct path *
 		came_out();
 		return 0;
 	}
-	if (!is_followed(process))
+	if (!watches)
 		return 0;
-	s = start(COLLECTOR_LOOK, process);
+	s = start(COLLECTOR_LOOK, process, watches);
 	if (!s)
 		return 0;
 	task = (struct task_struct *)bpf_get_current_task();

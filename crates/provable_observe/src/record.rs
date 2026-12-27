@@ -21,6 +21,9 @@ pub const ELSEWHERE: u32 = 2;
 
 /// The bytes of the record before its name and walk: one word of 8 and eight of 4.
 pub const HEAD: usize = 40;
+/// The most trees watched at once. A set of watches is a word with the bit of each one's
+/// number.
+pub const WATCHES: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {
@@ -34,6 +37,8 @@ pub struct Record<'a> {
     /// For an open that failed, the error, negative.
     pub result: i32,
     pub flags: u32,
+    /// The set of watches the process is of.
+    pub watches: u32,
     /// A name or a path, without its end.
     pub name: &'a [u8],
     /// Names from a file up to the root, each with its end after it.
@@ -65,9 +70,15 @@ pub fn read(bytes: &[u8]) -> Option<Record<'_>> {
         other: word(16)?,
         result: word(20)? as i32,
         flags: word(24)?,
+        watches: word(36)?,
         name: name.split(|byte| *byte == 0).next().unwrap_or_default(),
         walk,
     })
+}
+
+/// The set of watches the record in `bytes` is of, or none when they are too short to say.
+pub fn watches(bytes: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(HEAD - 4..HEAD)?.try_into().ok()?))
 }
 
 /// The bytes of a record, as the kernel would send it: for tests, and for a source of
@@ -87,7 +98,7 @@ pub fn write(record: &Record<'_>) -> Vec<u8> {
     bytes.extend(record.flags.to_le_bytes());
     bytes.extend(u32::try_from(name_bytes).unwrap_or(0).to_le_bytes());
     bytes.extend(u32::try_from(record.walk.len()).unwrap_or(0).to_le_bytes());
-    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(record.watches.to_le_bytes());
     if name_bytes > 0 {
         bytes.extend(record.name);
         bytes.push(0);
@@ -128,6 +139,8 @@ mod tests {
             ("COLLECTOR_OPEN_UNNAMED", OPEN_UNNAMED),
             ("COLLECTOR_WHOLE", WHOLE),
             ("COLLECTOR_ELSEWHERE", ELSEWHERE),
+            ("COLLECTOR_WATCHES", WATCHES),
+            ("COLLECTOR_BUSY_PLACES", WATCHES + 1),
         ] {
             assert_eq!(defined(name), i64::from(here), "{name}");
         }
@@ -161,6 +174,7 @@ mod tests {
             other: 2,
             result: -2,
             flags: WHOLE,
+            watches: 0b101,
             name: b"rel/name",
             walk: b"unit\0scratch\0",
         };
@@ -176,6 +190,7 @@ mod tests {
             other: 0,
             result: 0,
             flags: 0,
+            watches: 1,
             name: b"/etc/hosts",
             walk: b"",
         });

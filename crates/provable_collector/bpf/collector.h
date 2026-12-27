@@ -28,9 +28,15 @@
 #define COLLECTOR_LOST_NO_ROOM 2
 #define COLLECTOR_LOSSES 3
 
-/* The places of a processor's two counts of time (`busy`). */
+/* The most trees watched at once. Each has a number below this, and a set of them is a word
+ * with the bit of each number. */
+#define COLLECTOR_WATCHES 32
+
+/* The places of a processor's counts of time (`busy`): all of it, and from the second place on
+ * each watch's tree, by the watch's number. */
 #define COLLECTOR_BUSY_ALL 0
-#define COLLECTOR_BUSY_TREE 1
+#define COLLECTOR_BUSY_TREES 1
+#define COLLECTOR_BUSY_PLACES 33
 
 /* How long a process of the tree has run, when it was first seen to run or to use the
  * network, and how many bytes it had from other machines and gave them. */
@@ -39,6 +45,9 @@ struct collector_ran {
 	__u64 born_ns;
 	__u64 received;
 	__u64 sent;
+	/* Whose it is: while it lives `followed` says, and this from its end on. */
+	__u32 watches;
+	__u32 unused;
 };
 
 /* What runs on a processor now: since when, which process, and whether it is the
@@ -74,7 +83,7 @@ struct collector_record {
 	__u32 flags;
 	__u32 name_bytes; /* a name or a path, with its end */
 	__u32 walk_bytes; /* then names from the file up to the root, each with its end */
-	__u32 unused;
+	__u32 watches;    /* the watches the process is of */
 };
 
 #endif

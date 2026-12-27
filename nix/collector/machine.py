@@ -171,6 +171,51 @@ with subtest("a watch that asks what the tree uses is told how long it ran"):
         assert all(line["energy_uj"] <= line.get("cores_uj", line.get("package_uj")) for line in lines), lines
     assert used[-1]["ended"] == "lease", used[-1]
 
+with subtest("runs are watched at once, one of them inside another, and each is told its own"):
+    # Each holds a processor for a second of its own, and the inner one's is the outer's too.
+    # One apart from both is watched meanwhile.
+    machine.succeed("cd /tmp && echo x > of_outer && echo x > of_both && echo x > of_apart && echo x > of_after")
+    watched = """
+        out=$1; shift
+        (until test -e $out.over; do sleep 0.1; done | collector_machine ask observe+usage $$ $out &)
+        until grep -q ready $out 2>/dev/null; do sleep 0.1; done
+        for each in "$@"; do eval "$each"; done
+        touch $out.over; until test -e $out.whole; do sleep 0.1; done
+    """
+    (machine.shared_dir / "watched.sh").write_text(watched)
+    loop = 'timeout 1 sh -c "while :; do :; done"'
+    (machine.shared_dir / "at_once.sh").write_text(
+        f"""
+        sh /tmp/shared/watched.sh /tmp/apart.jsonl 'cat /tmp/of_apart' '{loop}' &
+        inner() {{ sh /tmp/shared/watched.sh /tmp/inner.jsonl 'cat /tmp/of_both' '{loop}'; }}
+        (
+          set -- /tmp/outer.jsonl $(exec sh -c 'echo $PPID')
+          (until test -e $1.over; do sleep 0.1; done | collector_machine ask observe+usage $2 $1 &)
+          until grep -q ready $1 2>/dev/null; do sleep 0.1; done
+          cat /tmp/of_outer; inner; cat /tmp/of_after; {loop}
+          touch $1.over; until test -e $1.whole; do sleep 0.1; done
+        )
+        wait
+        """
+    )
+    machine.succeed("su - asker -c 'sh /tmp/shared/at_once.sh'")
+    told = {name: lines_of(f"/tmp/{name}.jsonl") for name in ("outer", "inner", "apart")}
+    opened = {
+        name: {line["path"] for line in lines if line["kind"] == "open" and line["path"].startswith("/tmp/of_")}
+        for name, lines in told.items()
+    }
+    print(opened)
+    assert opened == {
+        "outer": {"/tmp/of_outer", "/tmp/of_both", "/tmp/of_after"},
+        "inner": {"/tmp/of_both"},
+        "apart": {"/tmp/of_apart"},
+    }, opened
+    ran = {name: sum(line["cpu_us"] for line in lines if line["kind"] == "usage") for name, lines in told.items()}
+    print(ran)
+    assert 1_700_000 <= ran["outer"] <= 2_500_000, ran
+    assert all(800_000 <= ran[name] <= 1_400_000 for name in ("inner", "apart")), ran
+    assert all(lines[-1]["ended"] == "lease" and lines[-1]["lost"] == 0 for lines in told.values()), told
+
 with subtest("what a tree has from another machine and gives it is counted to the byte"):
     # Another network of this machine's, joined to its own by a wire: what goes to an address
     # there leaves by it, as it would to another machine.

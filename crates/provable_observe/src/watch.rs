@@ -185,6 +185,7 @@ mod tests {
             other,
             result,
             flags,
+            watches: 1,
             name,
             walk,
         })

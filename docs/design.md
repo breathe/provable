@@ -678,8 +678,9 @@ Which files a step opened and which programs it started is evidence of what it d
 Observing this requires privileges, so the work is split by who needs them:
 
 - **The collector** is a small per-OS program run under its own user with the single
-  privilege of reading the kernel. It writes one process tree's events as lines. It judges
-  nothing, keeps nothing, and reads nothing when no run is being watched.
+  privilege of reading the kernel. It writes the events of each run's process tree as
+  lines, for as many runs as ask. It judges nothing, keeps nothing, and reads nothing when
+  no run is being watched.
 - **The observer's logic** is ordinary provable code, identical across systems: which
   process belongs to a step, what each path means, and what fell outside the key.
 - **A surface** (a menu bar or web page) displays what provable recorded and does no
@@ -697,6 +698,9 @@ too.
   the command itself is a process. None of these ever reads as "opened nothing".
 - **It lives no longer than the run.** The run holds a pipe open, and when the pipe closes
   the observer stops.
+- **Runs are watched independently.** A watched run may start another. Each is told
+  everything its own processes did and nothing else, and a run that stops reading holds up
+  no other.
 - **Any run of steps can be watched**, whatever started it: a person's prove, the checks of
   an admission or a take, a deployment's command and verify, or what a machine starts on
   its own. Whoever starts the run says so, and a machine's configuration says it for the

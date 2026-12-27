@@ -1,6 +1,8 @@
 //! The programs that run in the kernel (`bpf/collector.bpf.c`): loaded once, when the daemon
-//! starts, and attached only while a tree is followed. With no tree followed nothing of the
-//! collector's runs in the kernel.
+//! starts, and attached only while a tree is followed: once, for however many are. With no
+//! tree followed nothing of the collector's runs in the kernel.
+//!
+//! Each tree is followed for a watch, which has a number while it lasts.
 //!
 //! Loading asks the kernel to check each program, which needs CAP_BPF and CAP_PERFMON and a
 //! kernel that describes its own types (`/sys/kernel/btf/vmlinux`). The error, when there
@@ -13,6 +15,7 @@ use aya::programs::kprobe::KProbeLinkId;
 use aya::programs::tp_btf::BtfTracePointLinkId;
 use aya::programs::{BtfTracePoint, FExit, KProbe};
 use aya::{Btf, Ebpf, EbpfLoader};
+use provable_observe::record::WATCHES;
 use provable_observe::usage::{Counts, Ran};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -40,6 +43,8 @@ const OPEN_ASKED: &str = "on_open_asked";
 /// How many times the counts of time are read at most, for a reading during which no task
 /// switched.
 const READINGS: usize = 4;
+/// Write to a table of the kernel's only where there is something already.
+const BPF_EXIST: u64 = 2;
 /// The one that counts time, attached only for a watch that asked what the tree uses: it
 /// runs at every switch of tasks on the machine.
 const SWITCH: (&str, &str) = ("on_switch", "sched_switch");
@@ -69,8 +74,11 @@ struct RanFor {
     born_ns: u64,
     received: u64,
     sent: u64,
+    /// The watches it was of when it ended, or first ran.
+    watches: u32,
+    unused: u32,
 }
-// SAFETY: four numbers, with no bytes between or after them.
+// SAFETY: six numbers, with no bytes between or after them.
 unsafe impl aya::Pod for RanFor {}
 
 /// What runs on a processor now, as the kernel keeps it (`struct collector_running`).
@@ -101,18 +109,31 @@ enum Link {
     Tracepoint(&'static str, BtfTracePointLinkId),
 }
 
+/// One tree that is followed.
+struct Watching {
+    /// Whether what it uses is counted.
+    usage: bool,
+    /// How many records had been lost in each way when it began.
+    lost_before: Vec<u64>,
+    /// The processes whose time was read last for it and that were no longer followed then:
+    /// once it has read each a second time it has all of it.
+    ended: std::collections::BTreeSet<Process>,
+}
+
+/// A process by its number and when it was first seen to run, since a number is given again.
+type Process = (u32, u64);
+
 pub struct Kernel {
     programs: Ebpf,
-    followed: HashMap<MapData, u32, u8>,
+    /// Each process that is followed, with the set of watches it is followed for.
+    followed: HashMap<MapData, u32, u32>,
     /// What each task asks for now (`struct note`): only taken away here, never read.
     notes: HashMap<MapData, u64, [u8; 24]>,
     records: RingBuf<MapData>,
     dropped: Dropped,
     /// What the kernel says of each program, read again each time.
     said: Vec<(String, File)>,
-    /// How many had been lost in each way when the watch began.
-    lost_before: Vec<u64>,
-    /// How long each process of the tree ran, each processor's two counts of time, and
+    /// How long each process of a tree ran, each processor's counts of time, and
     /// when each processor last switched (`bpf/collector.bpf.c`).
     ran: HashMap<MapData, u32, RanFor>,
     busy: PerCpuArray<MapData, u64>,
@@ -121,12 +142,19 @@ pub struct Kernel {
     open_failed: (&'static str, &'static str),
     /// Whether it took the programs that count what is sent and received.
     network: bool,
+    /// What sees what processes do, attached while any tree is followed, and what counts what
+    /// they use, while any watch asks for that.
     links: Vec<Link>,
+    counting: Vec<Link>,
     /// The energy counters, open while a watch asks what the tree uses.
     energy: Option<Energy>,
-    /// The processes whose time was read last and that were no longer followed then: read
-    /// once more, they are taken out of the kernel's table.
-    ended: std::collections::BTreeSet<u32>,
+    /// The watches there are, by their numbers.
+    watching: BTreeMap<u32, Watching>,
+    /// The number the next is given, if no watch has it: not that of one that just ended.
+    next: u32,
+    /// The watches that have read all the time of a process that ended: when each it was of
+    /// has, it is taken out of the kernel's table.
+    done: BTreeMap<Process, u32>,
 }
 
 impl Kernel {
@@ -201,7 +229,6 @@ impl Kernel {
         let since = PerCpuArray::try_from(map(&mut programs, "since")?).map_err(|error| whole(&error))?;
         Ok(Kernel {
             said: said_of(&programs)?,
-            lost_before: vec![],
             programs,
             followed,
             notes,
@@ -213,32 +240,55 @@ impl Kernel {
             open_failed,
             network,
             links: vec![],
+            counting: vec![],
             energy: None,
-            ended: Default::default(),
+            watching: BTreeMap::new(),
+            next: 0,
+            done: BTreeMap::new(),
         })
     }
 
     /// Follow `root` and every process that descends from it, from now. What is given back
-    /// is each process that already descended from it, with the one that made it, in the
-    /// order they were made: those are followed too. With `usage`, the time the tree runs
-    /// and what it sends and receives are counted from now, and the energy counters are
-    /// opened.
-    pub fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
-        self.release();
-        self.lost_before = self.losses().map(|(_, count)| count).collect();
-        self.followed
-            .insert(root, 1, 0)
-            .map_err(|error| format!("the process {root} could not be followed: {}", whole(&error)))?;
-        if usage {
-            if let Err(error) = self.count_from_nothing() {
-                self.release();
-                return Err(error);
+    /// is the watch's number, and each process that already descended from `root`, with the
+    /// one that made it, in the order they were made: those are followed too. With `usage`,
+    /// the time the tree runs and what it sends and receives are counted from now, and the
+    /// energy counters are opened.
+    pub fn follow(&mut self, root: u32, usage: bool) -> Result<(u32, Vec<(u32, u32)>), String> {
+        let watch = (0..WATCHES)
+            .map(|after| (self.next + after) % WATCHES)
+            .find(|watch| !self.watching.contains_key(watch))
+            .ok_or_else(|| format!("it watches {WATCHES} runs now, and no more at once"))?;
+        // A process that was made as the last watch of this number ended may have been given it.
+        self.forget(watch);
+        self.next = (watch + 1) % WATCHES;
+        let lost_before = self.losses().map(|(_, count)| count).collect();
+        self.watching.insert(
+            watch,
+            Watching {
+                usage,
+                lost_before,
+                ended: Default::default(),
+            },
+        );
+        match self.begin(watch, root, usage) {
+            Ok(already) => Ok((watch, already)),
+            Err(error) => {
+                self.release(watch);
+                Err(error)
             }
-            self.energy = Some(Energy::open());
         }
-        if let Err(error) = self.attach(usage) {
-            self.release();
-            return Err(error);
+    }
+
+    fn begin(&mut self, watch: u32, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
+        self.add(root, watch)
+            .map_err(|error| format!("the process {root} could not be followed: {}", whole(&error)))?;
+        if self.links.is_empty() {
+            self.attach()?;
+        }
+        if usage && self.counting.is_empty() {
+            self.count_from_nothing()?;
+            self.energy = Some(Energy::open());
+            self.attach_counting()?;
         }
         if usage && !visit_each_processor() {
             eprintln!(
@@ -249,37 +299,82 @@ impl Kernel {
         // this is found by what the system says of each process's parent.
         let already = descendants(root, &parents());
         for (process, _) in &already {
-            let _ = self.followed.insert(*process, 1, 0);
+            let _ = self.add(*process, watch);
         }
         Ok(already)
     }
 
-    /// Put every count of time back to nothing: what an earlier watch counted is not this
-    /// one's.
+    /// Follow `process` for `watch` too. The kernel changes the set of no process that has
+    /// one, so nothing is lost between reading it and writing it.
+    fn add(&mut self, process: u32, watch: u32) -> Result<(), aya::maps::MapError> {
+        let before = self.followed.get(&process, 0).unwrap_or(0);
+        self.followed.insert(process, before | 1 << watch, 0)
+    }
+
+    /// Follow no process for `watch` any more. One that is made meanwhile is given what the
+    /// process that makes it has, so this looks until none has it.
+    fn forget(&mut self, watch: u32) {
+        loop {
+            let of_it: Vec<(u32, u32)> = self
+                .followed
+                .iter()
+                .filter_map(Result::ok)
+                .filter(|(_, watches)| watches & (1 << watch) != 0)
+                .collect();
+            if of_it.is_empty() {
+                break;
+            }
+            for (process, watches) in of_it {
+                let _ = match watches & !(1 << watch) {
+                    0 => self.followed.remove(&process),
+                    // Only if it is still there: one that has ended meanwhile is not put back.
+                    left => self.followed.insert(process, left, BPF_EXIST),
+                };
+            }
+        }
+        // What a task that is no longer followed was asking for: nothing more is seen of it.
+        let notes: Vec<u64> = self.notes.keys().filter_map(Result::ok).collect();
+        for task in notes {
+            if self.followed.get(&((task >> 32) as u32), 0).is_err() {
+                let _ = self.notes.remove(&task);
+            }
+        }
+    }
+
+    /// The set of the watches that asked what their trees use.
+    fn count_for(&self) -> u32 {
+        let with_usage = self.watching.iter().filter(|(_, watching)| watching.usage);
+        with_usage.fold(0, |set, (watch, _)| set | 1 << watch)
+    }
+
+    /// Put every count of time back to nothing, when none has been counted for a while.
     fn count_from_nothing(&mut self) -> Result<(), String> {
         let processors = aya::util::nr_cpus().map_err(|(_, error)| format!("the processors: {error}"))?;
         let nothing = || PerCpuValues::try_from(vec![0u64; processors]).map_err(|error| whole(&error));
         let nobody = PerCpuValues::try_from(vec![Running::default(); processors]).map_err(|error| whole(&error))?;
         self.since.set(0, nobody, 0).map_err(|error| whole(&error))?;
-        for place in 0..2 {
+        for place in 0..=WATCHES {
             self.busy.set(place, nothing()?, 0).map_err(|error| whole(&error))?;
         }
         let held: Vec<u32> = self.ran.keys().filter_map(Result::ok).collect();
         for process in held {
             let _ = self.ran.remove(&process);
         }
-        self.ended.clear();
+        self.done.clear();
         Ok(())
     }
 
-    /// The counters now, for a watch that asked what the tree uses.
-    pub fn counts(&mut self) -> Option<Counts> {
-        undisturbed(|| self.counts_read())
+    /// The counters now, for a watch that asked what its tree uses. What was counted before
+    /// it began is in them.
+    pub fn counts(&mut self, watch: u32) -> Option<Counts> {
+        undisturbed(|| self.counts_read(watch))
     }
 
-    fn counts_read(&mut self) -> Option<Counts> {
-        let energy = self.energy.as_mut()?;
-        let (cores, package) = energy.read();
+    fn counts_read(&mut self, watch: u32) -> Option<Counts> {
+        if !self.watching.get(&watch)?.usage {
+            return None;
+        }
+        let (cores, package) = self.energy.as_mut()?.read();
         // The counts are several, and are not read in one instant. They change only when
         // tasks switch, so they are read again when a switch was seen on any processor
         // meanwhile: what is kept was all true at one moment. On a machine that switches
@@ -289,19 +384,32 @@ impl Kernel {
             |running: &PerCpuValues<Running>| -> Vec<u64> { running.iter().map(|running| running.began_ns).collect() };
         let mut before = self.since.get(&0, 0).ok()?;
         let mut tries = 0;
-        let (mut ran, mut busy, running, now_ns) = loop {
+        let (followed, ran, mut busy, running, now_ns) = loop {
+            // Who is followed is read first: a process that ends has whose it was written
+            // with its time before it is followed no more, so what is not found here is there.
+            let followed: BTreeMap<u32, u32> = self.followed.iter().filter_map(Result::ok).collect();
             let ran: BTreeMap<u32, RanFor> = self.ran.iter().filter_map(Result::ok).collect();
             let places = |place: u32| self.busy.get(&place, 0).ok();
-            let (all, tree) = (places(0)?, places(1)?);
+            let (all, tree) = (places(0)?, places(1 + watch)?);
             let busy: Vec<[u64; 2]> = all.iter().zip(tree.iter()).map(|(all, tree)| [*all, *tree]).collect();
             let running = self.since.get(&0, 0).ok()?;
             let now_ns = kernel_ns();
             tries += 1;
             if tries == READINGS || began(&before) == began(&running) {
-                break (ran, busy, running, now_ns);
+                break (followed, ran, busy, running, now_ns);
             }
             before = running;
         };
+        let watches_of = |process: u32| match followed.get(&process) {
+            Some(watches) => *watches,
+            None => ran.get(&process).map_or(0, |of| of.watches),
+        };
+        let is_its = |process: u32| watches_of(process) & (1 << watch) != 0;
+        let mut its: BTreeMap<u32, RanFor> = ran
+            .iter()
+            .filter(|(process, _)| is_its(**process))
+            .map(|(process, of)| (*process, *of))
+            .collect();
         // The kernel counts a stretch when it ends. The one that goes on now, on each
         // processor, is added here: a task that holds a processor for seconds is counted
         // while it does.
@@ -314,28 +422,24 @@ impl Kernel {
                 continue;
             };
             busy[0] += so_far;
-            if !ran.contains_key(&running.process) && self.followed.get(&running.process, 0).is_err() {
+            if !is_its(running.process) {
                 continue;
             }
             busy[1] += so_far;
-            let of = ran.entry(running.process).or_insert(RanFor {
+            let of = its.entry(running.process).or_insert(RanFor {
                 born_ns: running.began_ns,
                 ..RanFor::default()
             });
             of.ns += so_far;
         }
-        // A process that has ended is read once after its end, for its last moments, and
-        // then no longer kept: its number may be given to another.
-        let ended: std::collections::BTreeSet<u32> = ran
-            .keys()
-            .copied()
-            .filter(|process| self.followed.get(process, 0).is_err())
+        let ended = |(process, _): &(&u32, &RanFor)| !followed.contains_key(process);
+        let ended: Vec<(Process, u32)> = ran
+            .iter()
+            .filter(ended)
+            .map(|(process, of)| ((*process, of.born_ns), of.watches))
             .collect();
-        for process in ended.intersection(&self.ended) {
-            let _ = self.ran.remove(process);
-        }
-        self.ended = ended;
-        let ran = ran
+        self.let_go(watch, &ended);
+        let ran = its
             .into_iter()
             .map(|(process, of)| Ran {
                 process,
@@ -354,37 +458,60 @@ impl Kernel {
         })
     }
 
-    fn attach(&mut self, usage: bool) -> Result<(), String> {
+    /// A process that has ended is read once after its end by each watch it was of, for its
+    /// last moments, and then no longer kept: its number may be given to another. `ended`
+    /// are those that have ended as `watch` read the counts, each with the watches it was of.
+    fn let_go(&mut self, watch: u32, ended: &[(Process, u32)]) {
+        let now: std::collections::BTreeSet<Process> = ended.iter().map(|(process, _)| *process).collect();
+        let count_for = self.count_for();
+        let Some(watching) = self.watching.get_mut(&watch) else {
+            return;
+        };
+        let before = std::mem::replace(&mut watching.ended, now.clone());
+        for process in now.intersection(&before) {
+            *self.done.entry(*process).or_default() |= 1 << watch;
+        }
+        self.done.retain(|process, _| now.contains(process));
+        for (process, watches) in ended {
+            let done = self.done.get(process).copied().unwrap_or(0);
+            if watches & count_for & !done == 0 {
+                let _ = self.ran.remove(&process.0);
+                self.done.remove(process);
+            }
+        }
+    }
+
+    /// Attach what sees what processes do.
+    fn attach(&mut self) -> Result<(), String> {
         for (program, function) in STARTS.into_iter().chain([(OPEN_ASKED, self.open_failed.1)]) {
             let link = start_of(&mut self.programs, program)?
                 .attach(function, 0)
                 .map_err(|error| format!("{program} could not be attached to {function}: {}", whole(&error)))?;
             self.links.push(Link::Start(program, link));
         }
-        if let Some((program, tracepoint)) = usage.then_some(SWITCH) {
-            let link = tracepoint_of(&mut self.programs, program)?
-                .attach()
-                .map_err(|error| format!("{program} could not be attached to {tracepoint}: {}", whole(&error)))?;
-            self.links.push(Link::Tracepoint(program, link));
-        }
-        let network = NETWORK
-            .into_iter()
-            .filter(|_| usage && self.network)
-            .map(|(program, _)| program);
-        for program in ["on_open", "on_look", self.open_failed.0].into_iter().chain(network) {
-            let link = function_of(&mut self.programs, program)?
-                .attach()
-                .map_err(|error| format!("{program} could not be attached: {}", whole(&error)))?;
-            self.links.push(Link::Function(program, link));
+        for program in ["on_open", "on_look", self.open_failed.0] {
+            let link = attached(&mut self.programs, program)?;
+            self.links.push(link);
         }
         Ok(())
     }
 
-    /// Stop following: nothing of the collector's runs in the kernel after this, and no
-    /// process is held as followed.
-    pub fn release(&mut self) {
-        self.energy = None;
-        for link in std::mem::take(&mut self.links) {
+    /// Attach what counts what processes use.
+    fn attach_counting(&mut self) -> Result<(), String> {
+        let (program, tracepoint) = SWITCH;
+        let link = tracepoint_of(&mut self.programs, program)?
+            .attach()
+            .map_err(|error| format!("{program} could not be attached to {tracepoint}: {}", whole(&error)))?;
+        self.counting.push(Link::Tracepoint(program, link));
+        for (program, _) in NETWORK.into_iter().filter(|_| self.network) {
+            let link = attached(&mut self.programs, program)?;
+            self.counting.push(link);
+        }
+        Ok(())
+    }
+
+    fn detach(&mut self, links: Vec<Link>) {
+        for link in links {
             match link {
                 Link::Start(program, link) => {
                     if let Ok(program) = start_of(&mut self.programs, program) {
@@ -403,25 +530,34 @@ impl Kernel {
                 }
             }
         }
+    }
+
+    /// Stop following for `watch`. After the last, nothing of the collector's runs in the
+    /// kernel, and no process is held as followed.
+    pub fn release(&mut self, watch: u32) {
+        let Some(ended) = self.watching.remove(&watch) else {
+            return;
+        };
+        if self.count_for() == 0 {
+            let counting = std::mem::take(&mut self.counting);
+            self.detach(counting);
+            self.energy = None;
+        }
+        if self.watching.is_empty() {
+            let links = std::mem::take(&mut self.links);
+            self.detach(links);
+        }
+        self.forget(watch);
         // The lines say how many a run lost. Which way they were lost is for whoever reads
         // the collector's own log.
         let lost: Vec<String> = self
             .losses()
-            .zip(&self.lost_before)
+            .zip(&ended.lost_before)
             .filter(|((_, now), before)| now > before)
             .map(|((why, now), before)| format!("{why}: {}", now - before))
             .collect();
         if !lost.is_empty() {
             eprintln!("provable-collector: a watch lost records ({})", lost.join(", "));
-        }
-        self.lost_before = vec![];
-        let held: Vec<u32> = self.followed.keys().filter_map(Result::ok).collect();
-        for process in held {
-            let _ = self.followed.remove(&process);
-        }
-        let held: Vec<u64> = self.notes.keys().filter_map(Result::ok).collect();
-        for task in held {
-            let _ = self.notes.remove(&task);
         }
     }
 
@@ -568,6 +704,14 @@ fn function_of<'a>(programs: &'a mut Ebpf, name: &str) -> Result<&'a mut FExit, 
         .ok_or_else(|| format!("the programs have no {name}"))?
         .try_into()
         .map_err(|error: aya::programs::ProgramError| format!("{name}: {error}"))
+}
+
+/// The program `name`, which follows a function, attached to it.
+fn attached(programs: &mut Ebpf, name: &'static str) -> Result<Link, String> {
+    let link = function_of(programs, name)?
+        .attach()
+        .map_err(|error| format!("{name} could not be attached: {}", whole(&error)))?;
+    Ok(Link::Function(name, link))
 }
 
 /// An error with every cause under it: the kernel's reason is the last.

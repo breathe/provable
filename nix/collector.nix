@@ -26,7 +26,7 @@ let
 in
 {
   options.provable.collector = {
-    enable = lib.mkEnableOption "the machine's collector, which observes one run's processes for whoever asks";
+    enable = lib.mkEnableOption "the machine's collector, which observes a run's processes for whoever asks, several runs at once";
     package = lib.mkOption {
       type = lib.types.package;
       description = "The provable-collector package.";

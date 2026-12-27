@@ -1,5 +1,5 @@
-//! The daemon: it listens on a socket and watches one process tree at a time for whoever
-//! asks.
+//! The daemon: it listens on a socket and watches a process tree for each who asks, several
+//! at once. One tree may be inside another.
 //!
 //! An asker connects and says which process to follow (`provable_observe::ask` writes the
 //! words). The daemon answers with the lines of `provable_observe::line`, the first saying whether it watches, and goes on
@@ -12,14 +12,16 @@
 //! Who may ask: a user may have a process of their own followed, and root any. The asker's
 //! user is the one the system says is at the other end of the socket.
 //!
-//! While one tree is watched another asker is told so in the daemon's only line to it, and
-//! is not made to wait.
+//! No asker is waited for: one that is slow to ask, or to read what it is written, holds up
+//! none of the others. What it has not read is kept for it, up to a bound.
 
 use crate::kernel::Kernel;
 use provable_observe::ask::{COUNT, OBSERVE, OBSERVE_WITH_USAGE, RENEW};
+use provable_observe::record;
 use provable_observe::usage::{Counts, Usage};
 use provable_observe::watch::Watch;
 use provable_observe::{line, now_ms};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -33,7 +35,7 @@ use std::time::{Duration, Instant};
 pub const BACKSTOP: Duration = Duration::from_secs(180);
 /// How long before that it says so.
 const WARNING: Duration = Duration::from_secs(30);
-/// How long an asker has to say what it asks, and to take what it is written.
+/// How long an asker has to say what it asks, and to take some of what it is written.
 const ASKER: Duration = Duration::from_secs(10);
 /// How often the daemon looks at its clock when nothing happens.
 const TURN: Duration = Duration::from_millis(100);
@@ -53,17 +55,20 @@ const MARK_BEFORE_MS: i64 = 2;
 const USAGE_EVERY: Duration = Duration::from_secs(1);
 /// The most an asker may say.
 const ASK_BYTES: usize = 1 << 16;
+/// The most that is kept for an asker that has not read it: one with more is given up.
+const UNREAD_BYTES: usize = 64 << 20;
 
 /// What the daemon reads records from: the kernel, or in a test something that stands for
 /// it.
 pub trait Source {
-    /// Follow `root` and its descendants from now; those it already has, each with its
-    /// parent. With `usage`, what the tree uses is counted from now too.
-    fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String>;
-    /// The counters of what the tree uses, now: for a watch followed with `usage`.
-    fn counts(&mut self) -> Option<Counts>;
-    /// Stop following.
-    fn release(&mut self);
+    /// Follow `root` and its descendants from now: the number of the watch, which the records
+    /// of its processes name, and the descendants there already are, each with its parent.
+    /// With `usage`, what the tree uses is counted from now too.
+    fn follow(&mut self, root: u32, usage: bool) -> Result<(u32, Vec<(u32, u32)>), String>;
+    /// The counters of what a watch's tree uses, now: for one followed with `usage`.
+    fn counts(&mut self, watch: u32) -> Option<Counts>;
+    /// Stop following for a watch.
+    fn release(&mut self, watch: u32);
     /// What can be waited on for a record.
     fn waits_on(&self) -> RawFd;
     /// Give each record that waits to `read`.
@@ -73,14 +78,14 @@ pub trait Source {
 }
 
 impl Source for Kernel {
-    fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
+    fn follow(&mut self, root: u32, usage: bool) -> Result<(u32, Vec<(u32, u32)>), String> {
         Kernel::follow(self, root, usage)
     }
-    fn counts(&mut self) -> Option<Counts> {
-        Kernel::counts(self)
+    fn counts(&mut self, watch: u32) -> Option<Counts> {
+        Kernel::counts(self, watch)
     }
-    fn release(&mut self) {
-        Kernel::release(self);
+    fn release(&mut self, watch: u32) {
+        Kernel::release(self, watch);
     }
     fn waits_on(&self) -> RawFd {
         Kernel::waits_on(self)
@@ -133,10 +138,78 @@ impl Clock {
     }
 }
 
+/// A connection, and what is still to be written to it. Nothing here waits for the other
+/// side.
+struct Out {
+    stream: UnixStream,
+    unread: VecDeque<u8>,
+    /// When it last took anything, or had taken all there was.
+    took: Instant,
+}
+
+/// The other side is gone, or does not read.
+struct Gone;
+
+impl Out {
+    fn to(stream: UnixStream) -> Out {
+        Out {
+            stream,
+            unread: VecDeque::new(),
+            took: Instant::now(),
+        }
+    }
+
+    /// Write `bytes` after what is there already, as far as the other side takes them now.
+    fn say(&mut self, bytes: &[u8]) -> Result<(), Gone> {
+        self.unread.extend(bytes);
+        self.write_on()
+    }
+
+    fn write_on(&mut self) -> Result<(), Gone> {
+        while !self.unread.is_empty() {
+            match self.stream.write(self.unread.as_slices().0) {
+                Ok(count) => {
+                    self.unread.drain(..count);
+                    self.took = Instant::now();
+                }
+                Err(error) => match error.kind() {
+                    std::io::ErrorKind::Interrupted => {}
+                    std::io::ErrorKind::WouldBlock => {
+                        let slow = self.took.elapsed() >= ASKER || self.unread.len() > UNREAD_BYTES;
+                        return if slow { Err(Gone) } else { Ok(()) };
+                    }
+                    _ => return Err(Gone),
+                },
+            }
+        }
+        self.took = Instant::now();
+        Ok(())
+    }
+
+    /// Write what is left, waiting for the other side as long as an asker is given.
+    fn write_out(mut self) {
+        let _ = self.stream.set_nonblocking(false);
+        let _ = self.stream.set_write_timeout(Some(ASKER));
+        let _ = self.stream.write_all(self.unread.make_contiguous());
+    }
+}
+
+/// One that has connected and has not yet said all it asks.
+struct Knocking {
+    stream: UnixStream,
+    said: Vec<u8>,
+    since: Instant,
+}
+
 /// One asker and the watch it has.
 struct Asker {
-    stream: UnixStream,
+    out: Out,
+    /// The watch's number, by which the kernel's records name it.
+    number: u32,
     watch: Watch,
+    /// The lines of what was read for it and is not yet written, and of how many records.
+    said: Vec<u8>,
+    records: usize,
     /// When the watch stops of its own accord, unless renewed before.
     until: Instant,
     warned: bool,
@@ -148,8 +221,6 @@ struct Asker {
     usage: Option<(Usage, Instant)>,
     /// Whether the asker wants that said now.
     count: bool,
-    /// Whether the last look found records: the next is then left a while to find more.
-    gathers: bool,
     /// From when a mark is owed to an asker that asked for a count: it wants to know that it
     /// was told everything up to when it asked.
     owed: Option<Instant>,
@@ -158,97 +229,85 @@ struct Asker {
 /// Why a watch ended. `None` when there is no one to tell.
 type Ended = Option<&'static str>;
 
-/// Serve askers on `options.socket` from `source` until `stop` is set. `source` is the
-/// error when the kernel did not take the programs: the daemon still answers, and tells
-/// each asker why it cannot watch.
-pub fn run<S: Source>(options: &Options, mut source: Result<S, String>, stop: &AtomicBool) -> Result<(), String> {
+impl From<Gone> for Ended {
+    fn from(_: Gone) -> Ended {
+        None
+    }
+}
+
+/// The daemon at work.
+struct Serving<'a, S> {
+    options: &'a Options,
+    /// The error when the kernel did not take the programs: the daemon still answers, and
+    /// tells each asker why it cannot watch.
+    source: Result<S, String>,
+    knocking: Vec<Knocking>,
+    askers: Vec<Asker>,
+    /// Those that were told the last there is to tell, and have not read it all.
+    leaving: Vec<Out>,
+    /// When the last look for records began.
+    looked_ms: i64,
+    /// Whether it found any: the next is then left a while to find more.
+    gathers: bool,
+}
+
+/// Serve askers on `options.socket` from `source` until `stop` is set.
+pub fn run<S: Source>(options: &Options, source: Result<S, String>, stop: &AtomicBool) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", options.socket.display());
     let _ = std::fs::remove_file(&options.socket);
-    let listener =
-        UnixListener::bind(&options.socket).map_err(|error| format!("{}: {error}", options.socket.display()))?;
+    let listener = UnixListener::bind(&options.socket).map_err(failed)?;
     // Its group may ask; who else may reach the socket is the folder's to say.
-    std::fs::set_permissions(&options.socket, std::fs::Permissions::from_mode(0o660))
-        .map_err(|error| format!("{}: {error}", options.socket.display()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("{}: {error}", options.socket.display()))?;
-    let mut asker: Option<Asker> = None;
+    std::fs::set_permissions(&options.socket, std::fs::Permissions::from_mode(0o660)).map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let mut serving = Serving {
+        options,
+        source,
+        knocking: vec![],
+        askers: vec![],
+        leaving: vec![],
+        looked_ms: now_ms(),
+        gathers: false,
+    };
     while !stop.load(Ordering::Relaxed) {
-        let mut waited = vec![poll_in(listener.as_raw_fd())];
-        let mut wait = TURN;
-        let mut heard = false;
-        if let (Some(asker), Ok(source)) = (&asker, &source) {
-            waited.push(poll_in(asker.stream.as_raw_fd()));
-            // While records gather, only someone who has something to say is waited for.
-            heard = asker.gathers && waits(&mut waited, GATHER);
-            waited.push(poll_in(source.waits_on()));
-            if let Some(owed) = asker.owed {
-                wait = TURN.min(owed.saturating_duration_since(Instant::now()));
-            }
-        }
-        if !heard {
-            waits(&mut waited, wait);
-        }
+        serving.wait(&listener);
         while let Ok((stream, _)) = listener.accept() {
-            if asker.is_some() {
-                refuse(stream, "it watches another run now, and watches one at a time");
-                continue;
-            }
-            asker = begin(stream, &mut source, options);
-        }
-        if let (Some(mut current), Ok(source)) = (asker.take(), &mut source) {
-            match turn(&mut current, source, options.backstop) {
-                Ok(()) => asker = Some(current),
-                Err(ended) => finish(current, source, ended),
+            if stream.set_nonblocking(true).is_ok() {
+                serving.knocking.push(Knocking {
+                    stream,
+                    said: vec![],
+                    since: Instant::now(),
+                });
             }
         }
+        serving.answer();
+        serving.turn();
+        serving
+            .leaving
+            .retain_mut(|out| out.write_on().is_ok() && !out.unread.is_empty());
     }
-    if let (Some(current), Ok(source)) = (asker.take(), &mut source) {
-        finish(current, source, Some("stopped"));
+    while !serving.askers.is_empty() {
+        serving.finish(0, Some("stopped"));
     }
+    serving.leaving.into_iter().for_each(Out::write_out);
     let _ = std::fs::remove_file(&options.socket);
     Ok(())
 }
 
-fn poll_in(fd: RawFd) -> libc::pollfd {
-    libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    }
+fn poll(fd: RawFd, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd { fd, events, revents: 0 }
 }
 
-/// Wait until one of `waited` has something to read, for no longer than `wait`: whether one
-/// has.
+/// Wait until one of `waited` is ready, for no longer than `wait`: whether one is.
 fn waits(waited: &mut [libc::pollfd], wait: Duration) -> bool {
     let ms = wait.as_micros().div_ceil(1_000) as i32;
     // SAFETY: `waited` is a list of the caller's own, of the length given.
     unsafe { libc::poll(waited.as_mut_ptr(), waited.len() as libc::nfds_t, ms) > 0 }
 }
 
-/// Tell an asker why it is not watched for, in the one line it gets.
-fn refuse(mut stream: UnixStream, why: &str) {
-    let mut out = vec![];
-    line::not_ready(&mut out, why);
-    let _ = stream.set_write_timeout(Some(ASKER));
-    let _ = stream.write_all(&out);
-}
-
 /// What an asker said: the process to follow, and whether to say what the tree uses
 /// (`observe+usage` for `observe`). The folders it names after that are read and not yet
 /// used: this daemon follows by descent alone, and says so.
-fn asked(stream: &mut UnixStream) -> Result<(u32, bool), String> {
-    let mut said = vec![];
-    let mut some = [0u8; 4096];
-    while !said.ends_with(b"\0\0") {
-        if said.len() > ASK_BYTES {
-            return Err("the asker said more than a request holds".into());
-        }
-        match stream.read(&mut some) {
-            Ok(0) => return Err("the asker closed before it had asked".into()),
-            Ok(count) => said.extend(&some[..count]),
-            Err(error) => return Err(format!("the asker's request could not be read: {error}")),
-        }
-    }
+fn asked(said: &[u8]) -> Result<(u32, bool), String> {
     let mut words = said.split(|byte| *byte == 0);
     let usage = match words.next() {
         Some(word) if word == OBSERVE.as_bytes() => false,
@@ -262,6 +321,34 @@ fn asked(stream: &mut UnixStream) -> Result<(u32, bool), String> {
         .filter(|process| *process > 0)
         .map(|process| (process, usage))
         .ok_or_else(|| "the asker named no process".into())
+}
+
+impl Knocking {
+    /// Read on, without waiting: what it asks once it has said it, or why it is not heard.
+    fn hear(&mut self) -> Option<Result<(u32, bool), String>> {
+        let mut some = [0u8; 4096];
+        while !self.said.ends_with(b"\0\0") {
+            if self.said.len() > ASK_BYTES {
+                return Some(Err("the asker said more than a request holds".into()));
+            }
+            match self.stream.read(&mut some) {
+                Ok(0) => return Some(Err("the asker closed before it had asked".into())),
+                Ok(count) => self.said.extend(&some[..count]),
+                Err(error) => match error.kind() {
+                    std::io::ErrorKind::Interrupted => {}
+                    std::io::ErrorKind::WouldBlock if self.since.elapsed() < ASKER => return None,
+                    std::io::ErrorKind::WouldBlock => {
+                        return Some(Err(format!(
+                            "the asker did not say what it asks in {} s",
+                            ASKER.as_secs()
+                        )));
+                    }
+                    _ => return Some(Err(format!("the asker's request could not be read: {error}"))),
+                },
+            }
+        }
+        Some(asked(&self.said))
+    }
 }
 
 /// The user at the other end of `stream`, as the system says.
@@ -293,143 +380,54 @@ fn may_follow(user: u32, process: u32) -> Result<(), String> {
     }
 }
 
-/// Begin a watch for the asker on `stream`, or tell it why not.
-fn begin<S: Source>(mut stream: UnixStream, source: &mut Result<S, String>, options: &Options) -> Option<Asker> {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(ASKER));
-    let _ = stream.set_write_timeout(Some(ASKER));
-    let (root, usage) = match asked(&mut stream) {
-        Ok(asked) => asked,
-        Err(why) => {
-            refuse(stream, &why);
-            return None;
-        }
-    };
-    let allowed = match user_of(&stream) {
-        Some(user) => may_follow(user, root),
-        None => Err("the system did not say who asks".into()),
-    };
-    if let Err(why) = allowed {
-        refuse(stream, &why);
-        return None;
-    }
-    let source = match source {
-        Ok(source) => source,
-        Err(why) => {
-            refuse(stream, why);
-            return None;
-        }
-    };
-    // What waits from before this watch is no part of it.
-    source.read(&mut |_| {});
-    let from_ms = now_ms();
-    let mut watch = Watch::begin(from_ms, source.dropped());
-    let already = match source.follow(root, usage) {
-        Ok(already) => already,
-        Err(why) => {
-            refuse(stream, &why);
-            return None;
-        }
-    };
-    // What the tree uses is said from the counters as they are now.
-    let usage = match (usage, source.counts()) {
-        (false, _) => None,
-        (true, Some(counts)) => Some(counts),
-        (true, None) => {
-            source.release();
-            refuse(stream, "what the tree uses could not be counted");
-            return None;
-        }
-    };
-    let mut out = vec![];
-    line::ready(
-        &mut out,
-        &options.version,
-        usage
-            .as_ref()
-            .map(|counts| (USAGE_EVERY.as_millis() as u64, counts.energy_by(), counts.network)),
-    );
-    for (process, parent) in already {
-        watch.already(&mut out, from_ms, process, parent);
-    }
-    if stream.write_all(&out).is_err() {
-        source.release();
-        return None;
-    }
-    Some(Asker {
-        stream,
-        watch,
-        until: Instant::now() + options.backstop,
-        warned: false,
-        marks: 0,
-        marked: Instant::now(),
-        usage: usage.map(|counts| (Usage::begin(counts, from_ms), Instant::now())),
-        count: false,
-        gathers: false,
-        owed: None,
-    })
-}
-
 /// Read what the asker says without waiting: `RENEW` renews its lease, and `COUNT` asks
 /// what the tree has used up to now.
 fn heard(asker: &mut Asker, backstop: Duration) -> Result<(), Ended> {
     let mut said = [0u8; 256];
     loop {
-        // SAFETY: `said` is a buffer of this function's own, of the length given.
-        let count = unsafe {
-            libc::recv(
-                asker.stream.as_raw_fd(),
-                said.as_mut_ptr().cast(),
-                said.len(),
-                libc::MSG_DONTWAIT,
-            )
-        };
-        match count {
-            0 => return Err(Some("lease")),
-            count if count > 0 => {
-                let said = &said[..count as usize];
+        match asker.out.stream.read(&mut said) {
+            Ok(0) => return Err(Some("lease")),
+            Ok(count) => {
+                let said = &said[..count];
                 if said.contains(&RENEW) {
                     asker.until = Instant::now() + backstop;
                     asker.warned = false;
                 }
                 asker.count |= said.contains(&COUNT);
             }
-            _ => {
-                return match std::io::Error::last_os_error().kind() {
-                    std::io::ErrorKind::WouldBlock => Ok(()),
-                    std::io::ErrorKind::Interrupted => continue,
-                    _ => Err(None),
-                };
-            }
+            Err(error) => match error.kind() {
+                std::io::ErrorKind::WouldBlock => return Ok(()),
+                std::io::ErrorKind::Interrupted => {}
+                _ => return Err(None),
+            },
         }
     }
 }
 
-/// Write the lines of every record that waits, and of what was dropped.
+/// Write the lines of every record that was read for the asker, and of what was dropped:
+/// `dropped` in all.
 ///
-/// With `mark`, a tree that has gone quiet is said to have been written up to now: a
-/// reader that waits for something later than a time would otherwise wait on a tree that
-/// has no more to say. A mark is written when a look finds nothing waiting, once after the
-/// tree last did anything and once more a little later, and not again until it does
-/// something: a quiet tree does not fill the file. The mark's time is a little before the
-/// look, since a record's time is taken a moment before the record is written. One is
-/// written besides for each count the asker asked for, of a time after it asked.
-fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(), Ended> {
+/// With `mark`, a tree that has gone quiet is said to have been written up to the look that
+/// began at that time: a reader that waits for something later than a time would otherwise
+/// wait on a tree that has no more to say. A mark is written when a look finds nothing of
+/// the tree's waiting, once after the tree last did anything and once more a little later,
+/// and not again until it does something: a quiet tree does not fill the file. The mark's
+/// time is a little before the look, since a record's time is taken a moment before the
+/// record is written. One is written besides for each count the asker asked for, of a time
+/// after it asked.
+fn written(asker: &mut Asker, dropped: u64, mark: Option<i64>) -> Result<(), Ended> {
     let owed = asker.owed.is_some_and(|from| from <= Instant::now());
-    let clock = Clock::read();
-    let looked_ms = now_ms();
-    let mut said = vec![];
-    let watch = &mut asker.watch;
-    let records = source.read(&mut |bytes| watch.record(&mut said, clock.at_ms(bytes), bytes));
-    asker.gathers = records > 0;
+    let records = std::mem::take(&mut asker.records);
     // What was dropped is said before the records read with it: a reader stops at the first
     // thing later than what it reads for, and must have met this by then.
     let mut out = vec![];
-    watch.dropped(&mut out, now_ms(), source.dropped());
-    out.extend(said);
+    asker.watch.dropped(&mut out, now_ms(), dropped);
+    out.append(&mut asker.said);
     if records > 0 || !out.is_empty() {
         asker.marks = 0;
-    } else if mark && (owed || asker.marks == 0 || (asker.marks == 1 && asker.marked.elapsed() >= MARK_AGAIN)) {
+    } else if let Some(looked_ms) = mark
+        && (owed || asker.marks == 0 || (asker.marks == 1 && asker.marked.elapsed() >= MARK_AGAIN))
+    {
         line::mark(&mut out, looked_ms - MARK_BEFORE_MS);
         asker.marks = asker.marks.saturating_add(1);
         asker.marked = Instant::now();
@@ -437,11 +435,7 @@ fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(
             asker.owed = None;
         }
     }
-    if out.is_empty() {
-        return Ok(());
-    }
-    // An asker that is gone, or that does not read, is not waited for.
-    asker.stream.write_all(&out).map_err(|_| None)
+    Ok(asker.out.say(&out)?)
 }
 
 /// Say what the tree used since it was last said: when that is `USAGE_EVERY` ago, or now
@@ -455,21 +449,24 @@ fn used<S: Source>(asker: &mut Asker, source: &mut S, last: bool) -> Result<(), 
         return Ok(());
     }
     *said = Instant::now();
-    let Some(counts) = source.counts() else {
+    let Some(counts) = source.counts(asker.number) else {
         return Ok(());
     };
     let mut out = vec![];
     usage.take(&mut out, counts, now_ms(), asked);
-    if out.is_empty() {
-        return Ok(());
-    }
-    asker.stream.write_all(&out).map_err(|_| None)
+    Ok(asker.out.say(&out)?)
 }
 
-/// One turn of a watch: what the asker said, what the kernel wrote, and the time.
-fn turn<S: Source>(asker: &mut Asker, source: &mut S, backstop: Duration) -> Result<(), Ended> {
-    let closed = heard(asker, backstop);
-    written(asker, source, true)?;
+/// One turn of a watch, once what the kernel wrote for it was read: `closed` is what the
+/// asker said of its lease before that.
+fn turned<S: Source>(
+    asker: &mut Asker,
+    source: &mut S,
+    backstop: Duration,
+    looked_ms: i64,
+    closed: Result<(), Ended>,
+) -> Result<(), Ended> {
+    written(asker, source.dropped(), Some(looked_ms))?;
     let asked = asker.count;
     used(asker, source, false)?;
     if asked {
@@ -485,29 +482,205 @@ fn turn<S: Source>(asker: &mut Asker, source: &mut S, backstop: Duration) -> Res
         asker.warned = true;
         let mut out = vec![];
         line::expiring(&mut out, now_ms(), left.as_secs());
-        asker.stream.write_all(&out).map_err(|_| None)?;
+        asker.out.say(&out)?;
     }
     Ok(())
 }
 
-/// End a watch: stop following, write what still waits, and say the last line.
-fn finish<S: Source>(mut asker: Asker, source: &mut S, ended: Ended) {
-    // The counters are read a last time while they still count.
-    let used = match ended {
-        Some(_) => used(&mut asker, source, true),
-        None => Ok(()),
-    };
-    source.release();
-    match ended {
-        Some(ended) => {
-            if used.is_ok() && written(&mut asker, source, false).is_ok() {
-                let mut out = vec![];
-                asker.watch.end(&mut out, now_ms(), ended);
-                let _ = asker.stream.write_all(&out);
+impl<S: Source> Serving<'_, S> {
+    /// Wait until there is something to do.
+    fn wait(&self, listener: &UnixListener) {
+        let mut waited = vec![poll(listener.as_raw_fd(), libc::POLLIN)];
+        waited.extend(
+            self.knocking
+                .iter()
+                .map(|one| poll(one.stream.as_raw_fd(), libc::POLLIN)),
+        );
+        waited.extend(
+            self.leaving
+                .iter()
+                .map(|out| poll(out.stream.as_raw_fd(), libc::POLLOUT)),
+        );
+        waited.extend(self.askers.iter().map(|asker| {
+            let events = match asker.out.unread.is_empty() {
+                true => libc::POLLIN,
+                false => libc::POLLIN | libc::POLLOUT,
+            };
+            poll(asker.out.stream.as_raw_fd(), events)
+        }));
+        let mut wait = TURN;
+        if let (false, Ok(source)) = (self.askers.is_empty(), &self.source) {
+            // While records gather, only someone who has something to say is waited for.
+            if self.gathers && waits(&mut waited, GATHER) {
+                return;
+            }
+            waited.push(poll(source.waits_on(), libc::POLLIN));
+            for owed in self.askers.iter().filter_map(|asker| asker.owed) {
+                wait = wait.min(owed.saturating_duration_since(Instant::now()));
+            }
+            // What a look at another's beginning or end found is not left lying.
+            if self.askers.iter().any(|asker| asker.records > 0) {
+                wait = Duration::ZERO;
             }
         }
-        None => {
+        waits(&mut waited, wait);
+    }
+
+    /// Hear those that have connected, and begin a watch for each that has said what it asks.
+    fn answer(&mut self) {
+        for mut one in std::mem::take(&mut self.knocking) {
+            match one.hear() {
+                None => self.knocking.push(one),
+                Some(Ok((root, usage))) => self.begin(one.stream, root, usage),
+                Some(Err(why)) => self.refuse(one.stream, &why),
+            }
+        }
+    }
+
+    /// Tell an asker why it is not watched for, in the one line it gets.
+    fn refuse(&mut self, stream: UnixStream, why: &str) {
+        let mut line = vec![];
+        line::not_ready(&mut line, why);
+        let mut out = Out::to(stream);
+        if out.say(&line).is_ok() {
+            self.leaving.push(out);
+        }
+    }
+
+    /// Begin a watch for the asker on `stream`, or tell it why not.
+    fn begin(&mut self, stream: UnixStream, root: u32, usage: bool) {
+        let allowed = match user_of(&stream) {
+            Some(user) => may_follow(user, root),
+            None => Err("the system did not say who asks".into()),
+        };
+        if let Err(why) = allowed {
+            return self.refuse(stream, &why);
+        }
+        // What waits from before this watch is no part of it.
+        self.look();
+        let from_ms = now_ms();
+        let followed = self.source.as_mut().map_err(|why| why.clone()).and_then(|source| {
+            let dropped = source.dropped();
+            let (number, already) = source.follow(root, usage)?;
+            // What the tree uses is said from the counters as they are now.
+            let counts = match usage {
+                true => source.counts(number).map(Some).ok_or_else(|| {
+                    source.release(number);
+                    "what the tree uses could not be counted".to_owned()
+                })?,
+                false => None,
+            };
+            Ok((Watch::begin(from_ms, dropped), number, already, counts))
+        });
+        let (mut watch, number, already, counts) = match followed {
+            Ok(followed) => followed,
+            Err(why) => return self.refuse(stream, &why),
+        };
+        let mut said = vec![];
+        line::ready(
+            &mut said,
+            &self.options.version,
+            counts
+                .as_ref()
+                .map(|counts| (USAGE_EVERY.as_millis() as u64, counts.energy_by(), counts.network)),
+        );
+        for (process, parent) in already {
+            watch.already(&mut said, from_ms, process, parent);
+        }
+        let mut out = Out::to(stream);
+        if out.say(&said).is_err() {
+            if let Ok(source) = &mut self.source {
+                source.release(number);
+            }
+            return;
+        }
+        self.askers.push(Asker {
+            out,
+            number,
+            watch,
+            said: vec![],
+            records: 0,
+            until: Instant::now() + self.options.backstop,
+            warned: false,
+            marks: 0,
+            marked: Instant::now(),
+            usage: counts.map(|counts| (Usage::begin(counts, from_ms), Instant::now())),
+            count: false,
+            owed: None,
+        });
+    }
+
+    /// Read every record that waits, and give each to the watches it is of. One that does not
+    /// say whose it is may be anyone's, and each is told of it.
+    fn look(&mut self) {
+        let Ok(source) = &mut self.source else {
+            return;
+        };
+        if self.askers.is_empty() {
             source.read(&mut |_| {});
+            return;
+        }
+        let clock = Clock::read();
+        self.looked_ms = now_ms();
+        let askers = &mut self.askers;
+        let records = source.read(&mut |bytes| {
+            let watches = record::watches(bytes).unwrap_or(u32::MAX);
+            for asker in askers.iter_mut().filter(|asker| watches & (1 << asker.number) != 0) {
+                asker.watch.record(&mut asker.said, clock.at_ms(bytes), bytes);
+                asker.records += 1;
+            }
+        });
+        self.gathers = records > 0;
+    }
+
+    /// One turn of every watch: what each asker said, what the kernel wrote, and the time.
+    fn turn(&mut self) {
+        if self.askers.is_empty() {
+            return;
+        }
+        let backstop = self.options.backstop;
+        // What is asked is heard before the records are read, so that a watch whose lease has
+        // closed has everything from before that.
+        let closed: Vec<_> = self.askers.iter_mut().map(|asker| heard(asker, backstop)).collect();
+        self.look();
+        let looked_ms = self.looked_ms;
+        let Ok(source) = &mut self.source else {
+            return;
+        };
+        let turned: Vec<_> = self
+            .askers
+            .iter_mut()
+            .zip(closed)
+            .map(|(asker, closed)| turned(asker, source, backstop, looked_ms, closed))
+            .collect();
+        // From the last, so that the places of the others stay as they are.
+        for (place, turned) in turned.into_iter().enumerate().rev() {
+            if let Err(ended) = turned {
+                self.finish(place, ended);
+            }
+        }
+    }
+
+    /// End the watch of the asker at `place`: stop following, write what still waits, and say
+    /// the last line.
+    fn finish(&mut self, place: usize, ended: Ended) {
+        let (Some(asker), Ok(source)) = (self.askers.get_mut(place), &mut self.source) else {
+            return;
+        };
+        // The counters are read a last time while they still count.
+        let told = ended.is_some() && used(asker, source, true).is_ok();
+        source.release(asker.number);
+        self.look();
+        let mut asker = self.askers.remove(place);
+        let dropped = self.source.as_ref().map_or(0, Source::dropped);
+        if let Some(ended) = ended.filter(|_| told)
+            && written(&mut asker, dropped, None).is_ok()
+        {
+            let mut out = vec![];
+            asker.watch.end(&mut out, now_ms(), ended);
+            if asker.out.say(&out).is_ok() {
+                self.leaving.push(asker.out);
+            }
         }
     }
 }
