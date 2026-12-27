@@ -86,12 +86,13 @@ fn a_killed_runs_command_is_waited_for(service: Option<&str>) {
     let root = state.join("provable-deploy");
     let (log, go) = declare(&root, work.path(), service);
     let said = || fs::read_to_string(&log).unwrap_or_default();
+    let told = || fs::read_to_string(work.path().join("told")).unwrap_or_default();
     let run = || {
         Command::new(provable())
             .args(["deploy", "run", "app"])
             .env("HOME", work.path())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(fs::File::create(work.path().join("told")).unwrap())
             .spawn()
             .unwrap()
     };
@@ -103,18 +104,17 @@ fn a_killed_runs_command_is_waited_for(service: Option<&str>) {
 
     // The command runs on, so what it does is under way and not cut short; and the next run
     // waits for it.
-    let next = run();
-    std::thread::sleep(Duration::from_millis(500));
+    let mut next = run();
+    until("the next run waits", &|| told().contains("waiting for"));
     assert_eq!(said(), "begins with ''\n", "the command was called beside itself");
     if service.is_none() {
         let now = status(&root, "app").unwrap();
         assert!(!now.done && now.cut_short.is_none(), "{now:?}");
     }
     fs::write(&go, "").unwrap();
-    let ended = next.wait_with_output().unwrap();
-    let told = String::from_utf8(ended.stderr).unwrap();
-    assert!(ended.status.success(), "{told}");
-    assert!(told.contains("waiting for"), "{told}");
+    let ended = next.wait().unwrap();
+    let told = told();
+    assert!(ended.success(), "{told}");
     assert!(told.contains("was cut short"), "{told}");
     assert_eq!(said(), "begins with ''\nends\nbegins with ''\nends\n");
     let now = status(&root, "app").unwrap();
