@@ -1157,8 +1157,8 @@ fn a_place_is_not_kept_empty_for_a_job_that_seldom_starts() {
 /// ended without saying so is not running.
 #[test]
 fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
-    use crate::schedule::Wait;
     use crate::turn::{Asked, said, turn, wanted};
+    use provable_judgement::schedule::Wait;
     let root = tempfile::tempdir().unwrap();
     let asking = |name: &str, asked: bool, holds: &[&str], now: u64| Asked {
         root: root.path().into(),

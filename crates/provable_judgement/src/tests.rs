@@ -588,21 +588,30 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
     let sources = [
         ("lib.rs", include_str!("lib.rs")),
         ("admission.rs", include_str!("admission.rs")),
+        ("chosen.rs", include_str!("chosen.rs")),
         ("claims.rs", include_str!("claims.rs")),
+        ("declared.rs", include_str!("declared.rs")),
         ("deploying.rs", include_str!("deploying.rs")),
         ("ending.rs", include_str!("ending.rs")),
         ("explain.rs", include_str!("explain.rs")),
+        ("keying.rs", include_str!("keying.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
         ("metrics.rs", include_str!("metrics.rs")),
         ("moving.rs", include_str!("moving.rs")),
+        ("order.rs", include_str!("order.rs")),
         ("recheck.rs", include_str!("recheck.rs")),
+        ("schedule.rs", include_str!("schedule.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("stopping.rs", include_str!("stopping.rs")),
         ("taking.rs", include_str!("taking.rs")),
         ("target.rs", include_str!("target.rs")),
     ];
     // Every module the crate declares is read: one added and not listed above fails here.
-    let declared = sources[0].1.lines().filter(|line| line.starts_with("mod ")).count();
+    let declared = sources[0]
+        .1
+        .lines()
+        .filter(|line| line.starts_with("mod ") || line.starts_with("pub mod "))
+        .count();
     assert_eq!(
         declared,
         sources.len(),

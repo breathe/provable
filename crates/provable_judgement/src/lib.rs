@@ -19,6 +19,7 @@
 //! changed, from the manifests alone.
 
 mod admission;
+pub mod chosen;
 mod claims;
 pub mod declared;
 mod deploying;
@@ -30,6 +31,7 @@ mod metrics;
 mod moving;
 pub mod order;
 mod recheck;
+pub mod schedule;
 mod standing;
 mod stopping;
 mod taking;

@@ -20,7 +20,6 @@ pub mod build;
 pub mod change;
 pub mod channel;
 pub mod check;
-pub mod chosen;
 pub mod claims;
 pub mod collect;
 pub mod converge;

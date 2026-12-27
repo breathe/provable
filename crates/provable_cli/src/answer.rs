@@ -23,10 +23,10 @@
 use crate::gate::{GateOptions, target_at};
 use crate::git::Checkout;
 use crate::nix::{Nix, asked};
-use crate::schedule::Wait;
 use crate::shared::{Place, place_of};
 use crate::signing::pass_signer;
 use crate::turn;
+use provable_judgement::schedule::Wait;
 use provable_records::files;
 use std::collections::BTreeSet;
 use std::fs;

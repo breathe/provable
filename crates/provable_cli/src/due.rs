@@ -157,7 +157,7 @@ pub struct Looked {
 /// The collection is a step of a run in the state folder when it does something
 /// (`crate::collect::step`). Nothing more starts once the look is interrupted.
 pub fn look(nix: &dyn Nix, options: &Options) -> Looked {
-    use crate::schedule::Task;
+    use provable_judgement::schedule::Task;
     let task = |name: &str, follows: &[&str], holds: &[&str]| Task {
         name: name.into(),
         follows: follows.iter().map(|name| name.to_string()).collect(),

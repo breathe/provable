@@ -1,15 +1,15 @@
 //! Which checks a run looks at, and in what order: those asked for by name, and what they
 //! follow.
 
-use provable_judgement::declared::Spec;
-use provable_judgement::keying::named;
-use provable_judgement::order::{before, order_by, predicting, ranks};
+use crate::declared::Spec;
+use crate::keying::named;
+use crate::order::{before, order_by, predicting, ranks};
 use provable_records::Name;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// `wanted`, and every check that one of them follows.
-pub(crate) fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
+pub fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<String> {
     let mut next = 0;
     while let Some(name) = wanted.get(next).cloned() {
         for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
@@ -23,7 +23,7 @@ pub(crate) fn with_followed(specs: &[Spec], mut wanted: Vec<String>) -> Vec<Stri
 }
 
 /// That every one of `only` is a check of `declared`, or a member of one.
-pub(crate) fn known(declared: &[Spec], only: &[String]) -> Result<(), String> {
+pub fn known(declared: &[Spec], only: &[String]) -> Result<(), String> {
     let unknown: Vec<_> = only.iter().filter(|n| named(declared, n).is_none()).collect();
     if unknown.is_empty() {
         return Ok(());
@@ -33,7 +33,7 @@ pub(crate) fn known(declared: &[Spec], only: &[String]) -> Result<(), String> {
 }
 
 /// The checks a run is asked for, among those declared.
-pub(crate) struct Chosen {
+pub struct Chosen {
     /// Those to look at: the ones asked for, and what they follow, since a check needs the
     /// outputs it consumes.
     pub specs: Vec<Spec>,
@@ -74,15 +74,14 @@ impl Chosen {
 }
 
 /// Every check after the checks whose outputs it consumes; of the rest, what observes what
-/// the claims of `commit` predict first (its named tests, its metrics), then what failed
-/// last, then the quickest, by what earlier runs here recorded.
-pub(crate) fn in_order(state: &Path, flake: &Path, commit: Option<&str>, specs: &[Spec]) -> Result<Vec<Spec>, String> {
+/// the claims of the commit whose `message` is given predict first (its named tests, its
+/// metrics), then what failed last, then the quickest, by what earlier runs here recorded.
+pub fn in_order(state: &Path, message: Option<&str>, specs: &[Spec]) -> Result<Vec<Spec>, String> {
     let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
     let mut ranked = ranks(state, &names);
-    let claimed: Vec<String> = match commit {
-        Some(commit) => {
-            let message = crate::git::message(flake, commit).unwrap_or_default();
-            let claims = provable_steps::claims::claims(&message);
+    let claimed: Vec<String> = match message {
+        Some(message) => {
+            let claims = provable_steps::claims::claims(message);
             // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.
             let tests = claims.tests.iter().flat_map(|test| test.split_whitespace());

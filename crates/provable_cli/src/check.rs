@@ -25,13 +25,13 @@
 //! the item's own manifest, so a member runs again only when its item differs.
 
 use crate::cache::CacheConfig;
-use crate::chosen::{Chosen, in_order};
 use crate::nix::Nix;
 use crate::passes::Records;
 use crate::report::Report;
 use crate::roots;
 use crate::scratch;
 use crate::steps::{Going, Made, Steps};
+use provable_judgement::chosen::{Chosen, in_order};
 use provable_judgement::declared::Spec;
 use provable_judgement::order::producers;
 use provable_judgement::{Source, tally};
@@ -382,7 +382,10 @@ fn check_begun(
     let chosen = Chosen::of(&crate::inputs::without_theirs(&taken.specs, &given), &options.only)?;
     // What stands in for a check's outputs is there: the check has its place in the order,
     // and no step.
-    let mut specs = in_order(state, &flake, taken.commit(), &chosen.specs)?;
+    let message = taken
+        .commit()
+        .map(|commit| crate::git::message(&flake, commit).unwrap_or_default());
+    let mut specs = in_order(state, message.as_deref(), &chosen.specs)?;
     specs.retain(|spec| !given.contains_key(&spec.name));
     let run_dir = state.join("runs").join(run);
     // Before anything names the run, so nothing can take the folder before it is held.

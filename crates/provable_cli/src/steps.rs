@@ -2,7 +2,6 @@
 //! How one is made is in [`crate::step`].
 
 use crate::check::{Observing, Options, Taken, Within};
-use crate::chosen::Chosen;
 use crate::nix::Nix;
 use crate::passes::{Records, system_updated};
 use crate::phases::Phases;
@@ -10,6 +9,7 @@ use crate::report::Outcome;
 use crate::roots::{check_root, outputs_root};
 use crate::scratch;
 use crate::step::Step;
+use provable_judgement::chosen::Chosen;
 use provable_judgement::declared::Spec;
 use provable_judgement::keying::{
     Member, Origin, Refused, consumed_from_passes, key_inputs, member_spec, members, members_from_passes,
@@ -73,7 +73,7 @@ pub(crate) type Given = Result<(Vec<(String, Made)>, Option<Member>), (State, Re
 struct Queued {
     /// Its place among the steps: its check's in the run's order, then its own in the check.
     priority: (usize, usize),
-    task: crate::schedule::Task,
+    task: provable_judgement::schedule::Task,
     /// The check it is a step of.
     family: String,
     spec: Spec,
@@ -81,7 +81,7 @@ struct Queued {
     given: Option<Given>,
     /// When it became known, and every reason it was given to wait since.
     known: Instant,
-    waited: Vec<crate::schedule::Wait>,
+    waited: Vec<provable_judgement::schedule::Wait>,
 }
 
 /// A step that ended, as its thread hands it back.
@@ -144,13 +144,14 @@ impl Going {
     fn next(&mut self, capacity: usize) -> Vec<usize> {
         let mut ranked: Vec<usize> = (0..self.queued.len()).collect();
         ranked.sort_by_key(|index| self.queued[*index].priority);
-        let tasks: Vec<crate::schedule::Task> = ranked.iter().map(|index| self.queued[*index].task.clone()).collect();
+        let tasks: Vec<provable_judgement::schedule::Task> =
+            ranked.iter().map(|index| self.queued[*index].task.clone()).collect();
         let running: Vec<usize> = self
             .running
             .iter()
             .filter_map(|index| ranked.iter().position(|ranked| ranked == index))
             .collect();
-        let (start, waits) = crate::schedule::next(&tasks, &self.ended, &running, capacity);
+        let (start, waits) = provable_judgement::schedule::next(&tasks, &self.ended, &running, capacity);
         for (at, wait) in waits {
             let waited = &mut self.queued[ranked[at]].waited;
             if !waited.contains(&wait) {
@@ -227,7 +228,7 @@ impl<'a> Steps<'a> {
             for (member, (spec, given)) in steps.into_iter().enumerate() {
                 going.queued.push(Queued {
                     priority: (rank, member),
-                    task: crate::schedule::Task {
+                    task: provable_judgement::schedule::Task {
                         name: spec.name.clone(),
                         follows: vec![],
                         holds: holds(&spec),

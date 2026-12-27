@@ -8,9 +8,9 @@
 //! (`given/`), where no reader takes it for a run of the commit. It still finds the passes
 //! made in this checkout, as every state folder finds those of the machine's.
 
-use crate::chosen::{known, with_followed};
 use crate::nix::Nix;
 use crate::steps::Made;
+use provable_judgement::chosen::{known, with_followed};
 use provable_judgement::declared::Spec;
 use provable_judgement::keying::Origin;
 use provable_judgement::keying::named;

@@ -5,7 +5,7 @@
 //! A machine keeps several jobs, each started by its service manager on an interval of its
 //! own: one that builds what a gate elsewhere asked for, one for each input a repository
 //! here takes, one for what is due. They are separate processes, so no one of them holds
-//! the schedule. Each asks here before its work, and the answer is [`crate::schedule::next`]
+//! the schedule. Each asks here before its work, and the answer is [`provable_judgement::schedule::next`]
 //! over what the folder says: every job that wants a turn, those running, and the machine's
 //! capacity. A job that may not start is told why, leaves that it wants a turn, and asks
 //! again at its next interval. One whose interval is longer than a minute waits in its
@@ -21,7 +21,7 @@
 //! for each (`<name>.lock`, held while the job runs, so a job whose process is gone is not
 //! running whatever its file says). They are the machine's state, not records.
 
-use crate::schedule::{Task, Wait, next};
+use provable_judgement::schedule::{Task, Wait, next};
 use provable_records::files;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
