@@ -9,12 +9,13 @@ docs/design.md        The target design: what the project is meant to do, plus t
                       reasoning behind non-obvious choices. Never describe what is built
                       vs. unbuilt, or implementation order. Any change to what the project
                       should do changes the design first.
-docs/status.md        Only the gaps between the current code and docs/design.md, organized
-                      under matching design headings. Any gap is open to work on unless it
-                      says **after** which other work it can be closed, or **when** it will
-                      become worth closing. Sequencing lives here as prerequisites. End
-                      with a Questions section listing open questions and how to resolve
-                      them.
+docs/status.md        What is left to build to reach docs/design.md. First what is intended
+                      next, in order, saying **after** which other work where that matters.
+                      Then what waits for a need, with **when** it becomes worth building.
+                      Then, briefly, where the code falls short of the design and no work
+                      is planned, so nobody relies on it. End with a Questions section
+                      listing open questions and how to resolve them. A gap nobody intends
+                      to close and nobody would be misled by is left out.
 docs/how_it_works.md  A short end-to-end walkthrough of how the system operates, in order.
                       Add this only when the code alone is not the easier starting point.
 docs/decisions.md     Settled decisions with dates, rationale, and rejected alternatives,
