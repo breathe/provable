@@ -55,12 +55,9 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     let record = file_at(repository, at, "request.json")?;
     let wanted: Request = provable_records::decode(&record).map_err(|e| format!("{at}: its record: {e}"))?;
     if !pinned.cosign.is_empty() {
-        // A gate that has not moved to this provable still calls it `wanted.sig`.
-        let held = ["request.sig", "wanted.sig"]
-            .iter()
-            .find_map(|file| record_at::<Cosignature>(repository, at, file).ok());
+        let held = record_at::<Cosignature>(repository, at, "request.sig");
         let message = cosigned(target, &record);
-        if !held.is_some_and(|held| matches!(pinned.cosigner(&held, &message), Ok(Some(_)))) {
+        if !held.is_ok_and(|held| matches!(pinned.cosigner(&held, &message), Ok(Some(_)))) {
             return Err(format!("{at} is not co-signed by a co-signing key named for it"));
         }
     }

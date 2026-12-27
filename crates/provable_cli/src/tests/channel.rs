@@ -1213,7 +1213,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
 
 /// A request to prove is asked as the channel is signed: its commit by an SSH key the
 /// target pins, and, where the target pins a co-signing key, its record by that key too
-/// (`wanted.sig`), over what is not a channel's. A machine that proves for the gate builds
+/// (`request.sig`), over what is not a channel's. A machine that proves for the gate builds
 /// what such a request names and nothing else: not a request another key signed, nor one
 /// without the co-signature its keys name, nor one whose record names another commit or
 /// target.
