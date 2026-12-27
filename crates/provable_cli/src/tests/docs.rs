@@ -124,7 +124,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt authorities brought build change channel check chosen claims collect
         converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging keying
-        landed machine nix objects offered old_runs order outstanding passes phases prepared print project publish reach recheck red refs report request root roots run
+        landed machine nix objects offered old_runs order outputs outstanding passes phases prepared print project publish reach recheck red refs report request resources root roots run
         schedule shared shell signing stands status step steps subject take taken told tree turn verified
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
@@ -336,6 +336,7 @@ fn a_steps_record_describes_every_output_it_holds() {
         include_str!("../steps.rs"),
         include_str!("../build.rs"),
         include_str!("../step.rs"),
+        include_str!("../resources.rs"),
         include_str!("../collect.rs"),
         include_str!("../deploy/attempt.rs"),
         include_str!("../../../provable_judgement/src/recheck.rs"),

@@ -9,25 +9,27 @@ use crate::command::{Seen, Watched};
 use crate::confine::Confinement;
 use crate::keying::{Member, Refused, key_inputs, system_updated};
 use crate::nix::{Nix, Spec};
+use crate::outputs;
 use crate::passes::Records;
 use crate::phases::{Phases, StoreWatch};
 use crate::prepared::{Kept, Prepared, Preparing, realise};
-use crate::roots::{self, ExclusiveError, OutputsError, Released, check_root, expire, hold_outputs, mark_used};
+use crate::resources::{Services, give_back};
+use crate::roots::{self, OutputsError, check_root, expire, hold_outputs, mark_used};
 use crate::said::{self, cut};
 use crate::scratch;
 use crate::steps::Given;
-use provable_effect::service::{self, Borrowed, Holder};
+use provable_effect::service::{Borrowed, Holder};
 use provable_judgement::{
-    CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotCommitted, NotTried, Outputs, Pass, Remade, Reuse,
-    Source, Stopped, compare, explain, find_pass, judge_ending, judge_generated, judge_trying, pass_name,
-    read_manifest, record_manifest, record_pass, record_remade, seen_since,
+    CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotTried, Outputs, Pass, Remade, Reuse, Source,
+    Stopped, explain, find_pass, judge_ending, judge_trying, pass_name, record_manifest, record_pass, record_remade,
+    seen_since,
 };
 use provable_records::{Name, Store};
 use provable_steps::output::RanOn;
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt;
@@ -90,7 +92,7 @@ impl Ended {
         self
     }
 
-    fn not_started(code: &str, summary: impl Into<String>, details: Value) -> Ended {
+    pub fn not_started(code: &str, summary: impl Into<String>, details: Value) -> Ended {
         Ended {
             state: State::NotStarted,
             ..Ended::failed(code, summary, details)
@@ -119,28 +121,6 @@ struct Before {
     again: bool,
     /// The key's turn: with it held no other step runs what this one is about to.
     _turn: Option<roots::KeyTurn>,
-}
-
-/// The services a step holds, and what its record says of each.
-type Services = (Vec<Borrowed>, Vec<Value>);
-
-/// Give back what a step borrowed, in the reverse of the order taken, and say in its record
-/// what that was. Returned: what is wrong with each that is not as it was.
-///
-/// Where the step's command is not `gone`, it may still use what it was given: that is left
-/// to it, and is free once it has ended.
-fn give_back((borrowed, held): Services, gone: bool, record: &mut StepRecord, phases: &mut Phases) -> Vec<String> {
-    if held.is_empty() {
-        return vec![];
-    }
-    let given_back = |service: Borrowed| match gone {
-        true => service.give_back().err(),
-        false => Some(service.leave()),
-    };
-    let not_returned: Vec<String> =
-        phases.time("return", || borrowed.into_iter().rev().filter_map(given_back).collect());
-    record.observe("borrows", json!({ "held": held, "not_returned": not_returned }));
-    not_returned
 }
 
 /// What a step that runs is known by.
@@ -283,7 +263,7 @@ impl Step<'_> {
     }
 
     /// The step did not start, since its run was interrupted, `at` something it waited for.
-    fn interrupted(&self, at: &str, details: Value) -> Ended {
+    pub(crate) fn interrupted(&self, at: &str, details: Value) -> Ended {
         let summary = format!("{} did not start: the run was interrupted{at}", self.spec.name);
         Ended::not_started("interrupted", summary, details)
     }
@@ -302,7 +282,7 @@ impl Step<'_> {
     }
 
     /// Say that the step waits for whoever holds what it needs, among its events.
-    fn waits(&self, on: &str, more: Value, holder: Option<&Holder>) {
+    pub(crate) fn waits(&self, on: &str, more: Value, holder: Option<&Holder>) {
         let mut event = json!({ "kind": "wait", "check": self.spec.name, "for": on, "holder": holder });
         for (name, value) in more.as_object().into_iter().flatten() {
             event[name] = value.clone();
@@ -311,7 +291,7 @@ impl Step<'_> {
     }
 
     /// Whom a wait is for: this step, as it says itself to whoever waits for it.
-    fn purpose(&self) -> String {
+    pub(crate) fn purpose(&self) -> String {
         format!("check {} in run {}", self.spec.name, self.run)
     }
 
@@ -468,7 +448,7 @@ impl Step<'_> {
         // would have made.
         if let Some(outputs) = found.outputs {
             match phases.time("outputs", || hold_outputs(self.nix, root, &outputs.path)) {
-                Ok(released) => record.observe("outputs", outputs_held(&outputs, root, released)),
+                Ok(released) => record.observe("outputs", outputs::held(&outputs, root, released)),
                 Err(OutputsError::Gone) if self.demanded => return Ok(Some((pass, outputs))),
                 // Gone and not needed: the pass stands, and names what it made. A check that
                 // consumes them is keyed by that name, and its own pass needs no bytes.
@@ -477,7 +457,7 @@ impl Step<'_> {
                     record.observe("outputs", named);
                 }
                 Err(OutputsError::Unrooted(error)) => {
-                    return Err(outputs_unrooted(&spec.name, &outputs.path, root, error).into());
+                    return Err(outputs::unrooted(&spec.name, &outputs.path, root, error).into());
                 }
             }
         }
@@ -655,153 +635,6 @@ impl Step<'_> {
             self.spec.name
         );
         Err(Ended::failed("not_confined", summary, json!({ "confined": by })))
-    }
-
-    /// Who holds the machine or a lock while the step runs, as one that waits is told it.
-    fn holder(&self) -> String {
-        let (run, name) = (self.run, &self.spec.name);
-        format!("run {run}, check {name}, in {}", roots::named(self.flake))
-    }
-
-    /// The machine, held shared by every step whose command runs, and alone by an exclusive
-    /// one, from here to the end of the step: an exclusive check's command runs with no other
-    /// step's of provable's on this machine. What it waited for is said, and an exclusive one
-    /// says so.
-    fn hold_machine(&self, prepared: &mut Prepared, record: &mut StepRecord, phases: &mut Phases) -> Result<(), Ended> {
-        let spec = self.spec;
-        let asked = Instant::now();
-        let root = &self.cache.root;
-        match roots::machine(root, spec.alone, &self.holder(), Some(self.interrupted)) {
-            Ok(machine) => {
-                if machine.exclusive || machine.waited.is_some() {
-                    // A phase where it counts: an exclusive check's, or one that waited for one.
-                    phases.since("machine", asked);
-                    let held = json!({
-                        "exclusive": machine.exclusive,
-                        "waited_seconds": machine.waited,
-                        "waited_for": machine.waited_for,
-                    });
-                    record.observe("machine", held);
-                }
-                prepared.machine = Some(machine);
-                Ok(())
-            }
-            Err(ExclusiveError::Interrupted(_)) => {
-                Err(self.interrupted(" while it waited for the machine", json!({ "machine": spec.alone })))
-            }
-            // Where the cache folder cannot hold the lock, a step that need not be alone runs as
-            // it would and says the machine was not held; an exclusive one cannot, and fails.
-            Err(ExclusiveError::Io(_, error)) if !spec.alone => {
-                record.observe("machine", json!({ "unheld": error.to_string() }));
-                Ok(())
-            }
-            Err(ExclusiveError::Name(_) | ExclusiveError::Io(..)) => {
-                let summary = format!(
-                    "{}: the machine's lock under {} could not be taken, so it cannot have the machine to itself",
-                    spec.name,
-                    root.display()
-                );
-                let details = json!({ "exclusive": spec.alone });
-                Err(Ended::failed("machine_lock_failed", summary, details))
-            }
-        }
-    }
-
-    /// The machine-wide locks it names, held from here to the end of the step. Waiting for
-    /// one is no part of the command's time, so none of its timeout.
-    fn hold_locks(&self, prepared: &mut Prepared, record: &mut StepRecord, phases: &mut Phases) -> Result<(), Ended> {
-        let (spec, root) = (self.spec, &self.cache.root);
-        if spec.exclusive.is_empty() {
-            return Ok(());
-        }
-        let held = phases.time("exclusive", || {
-            roots::exclusive(root, &spec.exclusive, &self.holder(), Some(self.interrupted))
-        });
-        prepared.exclusive = held.map_err(|error| match error {
-            ExclusiveError::Interrupted(name) => {
-                let at = format!(" while it waited for the lock {name:?}");
-                self.interrupted(&at, json!({ "exclusive": name }))
-            }
-            ExclusiveError::Name(name) => {
-                let summary = format!(
-                    "{}: {name:?} cannot name a lock; a name is ASCII letters, digits, '.', '_' and '-', not starting with '.'",
-                    spec.name
-                );
-                Ended::failed("exclusive_refused", summary, json!({ "exclusive": spec.exclusive }))
-            }
-            ExclusiveError::Io(name, error) => {
-                let summary = format!(
-                    "{}: the lock {name:?} under {} could not be taken: {error}",
-                    spec.name,
-                    root.display()
-                );
-                Ended::failed("exclusive_failed", summary, json!({ "exclusive": name }))
-            }
-        })?;
-        let taken: Vec<Value> = prepared
-            .exclusive
-            .iter()
-            .map(|lock| json!({ "name": lock.name, "waited_seconds": lock.waited, "holder": lock.holder }))
-            .collect();
-        record.observe("exclusive", json!(taken));
-        Ok(())
-    }
-
-    /// The services of the machine it holds while its command runs, and what is said of
-    /// them: each is taken in its turn, asked its health, and stopped when the check wants
-    /// it stopped. What is wrong with one before the command is the machine's, not the
-    /// commit's: the check does not start, and says so.
-    fn borrow(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<Services, Ended> {
-        let spec = self.spec;
-        // Each is read before any is taken: a service is not stopped for a check that is
-        // then refused.
-        let mut wanted = vec![];
-        for (name, mode) in &spec.borrows {
-            let how = match mode.as_str() {
-                "stopped" => service::Mode::Stopped,
-                "running" => service::Mode::Running,
-                other => {
-                    let summary = format!(
-                        "{}: borrows.{name} is {other:?}; a service is borrowed \"stopped\" or \"running\"",
-                        spec.name
-                    );
-                    let details = json!({ "borrows": spec.borrows });
-                    return Err(Ended::failed("borrows_refused", summary, details));
-                }
-            };
-            wanted.push((name, mode, how));
-        }
-        let (mut borrowed, mut held) = (Vec::<Borrowed>::new(), vec![]);
-        for (name, mode, how) in wanted {
-            // A wait for the service's turn is said among the step's events while it lasts,
-            // with who holds it, before the command starts (time to explain, case 29).
-            let mut waiting = |holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
-            match phases.time("borrow", || service::borrow(name, how, &self.purpose(), &mut waiting)) {
-                Ok(service) => {
-                    let mut said = json!({ "service": name, "mode": mode, "here": service.here() });
-                    if let Some(stop) = service.stop() {
-                        said["stop"] = stop.into();
-                    }
-                    held.push(said);
-                    borrowed.push(service);
-                }
-                Err(why) => {
-                    // What was taken before it is given back, and one that is not as it was
-                    // is as much the reader's to know as why the check did not start.
-                    let not_returned = give_back((borrowed, held), true, record, phases);
-                    let mut summary = format!("{} did not start: {why}", spec.name);
-                    for why in &not_returned {
-                        summary.push_str(&format!("; and {why}"));
-                    }
-                    let details = match not_returned.is_empty() {
-                        true => json!({ "service": name }),
-                        false => json!({ "service": name, "not_returned": not_returned }),
-                    };
-                    return Err(Ended::not_started("service_not_ready", summary, details));
-                }
-            }
-        }
-        Ok((borrowed, held))
     }
 
     /// Run the command, and see what it did: what it read, wrote, used and left.
@@ -1070,7 +903,7 @@ impl Step<'_> {
         // What it generated must be what is committed: the files at the same places in its
         // inputs, which the key holds.
         if let Some(folder) = &prepared.generated {
-            let files = generated(&spec.name, folder, Path::new(&spec.inputs), &keyed.manifest);
+            let files = outputs::generated(&spec.name, folder, Path::new(&spec.inputs), &keyed.manifest);
             let files = files.map_err(with_scratch)?;
             record.observe("generated", json!({ "files": files }));
         }
@@ -1083,10 +916,10 @@ impl Step<'_> {
             let root = self.outputs_root;
             let (made, released, set_aside) = phases
                 .time("outputs", || {
-                    store_outputs(self.nix, store, &spec.name, folder, root, keep)
+                    outputs::store(self.nix, store, &spec.name, folder, root, keep)
                 })
                 .map_err(with_scratch)?;
-            let mut held = outputs_held(&made, root, released);
+            let mut held = outputs::held(&made, root, released);
             let beside = self.beside_the_pass(&keyed.key, before, &made, set_aside, &mut held);
             // Stored and held by now, whatever could be written of them.
             record.observe("outputs", held);
@@ -1143,7 +976,7 @@ impl Step<'_> {
             // Made again and not the same: the pass's are kept, and the record says what the
             // run made instead.
             (Some(instead), _) => {
-                held["made_again"] = differs(store, &pass_name(key).to_string(), made, instead);
+                held["made_again"] = outputs::differs(store, &pass_name(key).to_string(), made, instead);
             }
             // Made under a key whose pass names others, which are gone or which this check
             // replaces every run: what the pass's outputs are from now on is recorded, since
@@ -1179,7 +1012,7 @@ impl Step<'_> {
         if let Some((pass, earlier)) = &before.remake
             && earlier.path != made.path
         {
-            held["differs_from_pass"] = differs(store, pass, earlier, made);
+            held["differs_from_pass"] = outputs::differs(store, pass, earlier, made);
         }
         Ok(())
     }
@@ -1220,197 +1053,6 @@ fn summary_of(file: &Path) -> Option<Result<String, String>> {
     let line: String = text.lines().next()?.chars().filter(|c| !c.is_control()).collect();
     let line = line.trim();
     (!line.is_empty()).then(|| Ok(cut(line, SUMMARY_BYTES)))
-}
-
-/// The most a generated or committed file may hold for its differing lines to be shown.
-const DIFF_BYTES: u64 = 64 << 10;
-/// The most differing lines shown for one file.
-const DIFF_LINES: usize = 20;
-
-/// The lines `committed` has and `made` has not, each after `-`, then the lines `made` has
-/// and `committed` has not, each after `+`: enough to see what a small text file's change
-/// is. Nothing for a file that is large or not text.
-fn differing_lines(committed: &Path, made: &Path) -> Option<Vec<String>> {
-    let text = |path: &Path| {
-        let small = fs::metadata(path).is_ok_and(|meta| meta.len() <= DIFF_BYTES);
-        match fs::read(path) {
-            Ok(bytes) if small => String::from_utf8(bytes).ok(),
-            // A file that is not committed has no lines.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-            _ => None,
-        }
-    };
-    let (old, new) = (text(committed)?, text(made)?);
-    let only = |sign: char, from: &str, other: &str| -> Vec<String> {
-        let other: BTreeSet<&str> = other.lines().collect();
-        from.lines()
-            .filter(|line| !other.contains(line))
-            .map(|line| format!("{sign}{line}"))
-            .collect()
-    };
-    let mut lines = only('-', &old, &new);
-    lines.extend(only('+', &new, &old));
-    lines.truncate(DIFF_LINES);
-    Some(lines)
-}
-
-/// The files the command of `name` left in `folder`, its generated files, by path relative
-/// to it, when each equals the committed file at the same path in `inputs` (whose manifest
-/// is `committed`). Otherwise why not, with the lines that differ.
-fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> Result<Vec<String>, Refused> {
-    let shown_at = || json!({ "generated": folder.display().to_string() });
-    let made = Manifest::of(folder).map_err(|error| Refused {
-        code: "generated_unreadable",
-        summary: format!("{name} passed but what it generated could not be read: {error}"),
-        details: shown_at(),
-    })?;
-    let paths = match judge_generated(&made, committed) {
-        Ok(files) => return Ok(files),
-        Err(NotCommitted::Link(path)) => {
-            return Err(Refused {
-                code: "generated_refused",
-                summary: format!("{name} generated {path}, a symbolic link; it generates files"),
-                details: json!({ "path": path }),
-            });
-        }
-        Err(NotCommitted::Nothing) => {
-            return Err(Refused {
-                code: "generated_nothing",
-                summary: format!("{name} passed but generated no file, so it showed nothing to be up to date"),
-                details: shown_at(),
-            });
-        }
-        Err(NotCommitted::Differs(paths)) => paths,
-    };
-    let differs: Vec<Value> = paths
-        .iter()
-        .map(|path| {
-            let mut file = json!({ "path": path, "committed": committed.entries.contains_key(path) });
-            if let Some(lines) = differing_lines(&inputs.join(path), &folder.join(path)) {
-                file["lines"] = json!(lines);
-            }
-            file
-        })
-        .collect();
-    // For a person: each file, and the first lines that differ.
-    let shown: Vec<String> = differs
-        .iter()
-        .take(3)
-        .map(|file| {
-            let lines: Vec<&str> = file["lines"]
-                .as_array()
-                .map(|lines| lines.iter().filter_map(|line| line.as_str()).take(4).collect())
-                .unwrap_or_default();
-            let path = file["path"].as_str().unwrap_or_default();
-            match (file["committed"].as_bool(), lines.is_empty()) {
-                (Some(false), _) => format!("{path} is not in its inputs"),
-                (_, true) => path.to_owned(),
-                (_, false) => format!("{path}: {}", lines.join(" ")),
-            }
-        })
-        .collect();
-    let more = if differs.len() > shown.len() { "; ..." } else { "" };
-    Err(Refused {
-        code: "generated_differs",
-        summary: format!(
-            "{name}: what is committed is not what it generates ({}{more}); run `provable update {name}`",
-            shown.join("; ")
-        ),
-        details: json!({ "files": differs }),
-    })
-}
-
-/// What a step record says of outputs it holds: their store path, their manifest, the root
-/// folder that keeps them from collection, and the outputs that root let go for them.
-fn outputs_held(outputs: &Outputs, root: &Path, released: Option<Released>) -> serde_json::Value {
-    let mut held = json!({
-        "path": outputs.path,
-        "manifest": outputs.manifest,
-        "root": root.display().to_string(),
-    });
-    if let Some(released) = released {
-        held["released"] = serde_json::to_value(released).expect("plain data");
-    }
-    held
-}
-
-fn outputs_unrooted(name: &str, path: &str, root: &Path, error: String) -> Refused {
-    Refused {
-        code: "outputs_unrooted",
-        summary: format!(
-            "the outputs of {name} could not be held from garbage collection under {}",
-            root.display()
-        ),
-        details: json!({ "error": error, "outputs": path, "root": root.display().to_string() }),
-    }
-}
-
-/// Add `folder`, which a passing check's command filled, to the Nix store, hold it by
-/// `root`, and store its manifest. Nothing here is skipped when it fails: outputs that are
-/// not in the store, held and described make no pass.
-fn store_outputs(
-    nix: &dyn Nix,
-    store: &Records,
-    name: &str,
-    folder: &Path,
-    root: &Path,
-    keep: Option<&Outputs>,
-) -> Result<(Outputs, Option<Released>, Option<Outputs>), Refused> {
-    let shown = folder.display().to_string();
-    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
-        return Err(Refused {
-            code: "outputs_missing",
-            summary: format!("{name} passed but left no folder at {shown}, where its outputs go"),
-            details: json!({ "outputs": shown }),
-        });
-    }
-    let path = nix
-        .add_to_store(&crate::inputs::outputs_name(name), folder)
-        .map_err(|error| Refused {
-            code: "outputs_not_stored",
-            summary: format!("{name} passed but its outputs could not be added to the Nix store"),
-            details: json!({ "error": error, "outputs": shown }),
-        })?;
-    let described = |path: String| -> Result<Outputs, Refused> {
-        let manifest = Manifest::of(Path::new(&path))
-            .map_err(|error| error.to_string())
-            .and_then(|manifest| record_manifest(store, &manifest).map_err(|error| error.to_string()))
-            .map_err(|error| Refused {
-                code: "outputs_unreadable",
-                summary: format!("{name} passed but the manifest of its outputs could not be stored: {error}"),
-                details: json!({ "outputs": path }),
-            })?;
-        Ok(Outputs {
-            manifest: manifest.to_string(),
-            path,
-        })
-    };
-    // Outputs to keep that the store still has, and that these are not: they stay held, and
-    // what was made now is named and left for the store to collect.
-    if let Some(kept) = keep.filter(|kept| kept.path != path && Path::new(&kept.path).exists()) {
-        return Ok((kept.clone(), None, Some(described(path)?)));
-    }
-    let released = hold_outputs(nix, root, &path).map_err(|error| {
-        let error = match error {
-            OutputsError::Gone => "the store no longer has them".into(),
-            OutputsError::Unrooted(error) => error,
-        };
-        outputs_unrooted(name, &path, root, error)
-    })?;
-    Ok((described(path)?, released, None))
-}
-
-/// How outputs made now differ from the ones `pass` names: the earlier store path, and the
-/// files that differ, from the two manifests.
-fn differs(store: &Records, pass: &str, earlier: &Outputs, now: &Outputs) -> serde_json::Value {
-    let mut differs = json!({ "pass": pass, "path": earlier.path });
-    let files = read_manifest(store, &earlier.manifest)
-        .and_then(|old| read_manifest(store, &now.manifest).map(|new| compare(&old, &new)));
-    match files {
-        Ok(files) => differs["files"] = serde_json::to_value(files).expect("plain data"),
-        Err(error) => differs["files_error"] = error.to_string().into(),
-    }
-    differs
 }
 
 /// Run the check's command and record its process. The error, if any, is why it never ran.
