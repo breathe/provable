@@ -52,11 +52,13 @@
 //!
 //!   `at_ms` is milliseconds since 1970.
 //!
-//! A step's part of it is the opens of the processes that descend from what provable
-//! started while the step's command ran. Of those, the files outside the step's own
-//! folders, the Nix store and the devices are what the step record lists: by the folder
-//! they are in, and by path. That is a finding, as marked data is: recorded, and deciding
-//! nothing.
+//! A step's part of it is the opens of the step's command and of the processes that descend
+//! from it, so steps can run beside one another. An observer that follows anything besides
+//! descendants cannot say which step an adopted process belongs to: its run does one step at
+//! a time, and a step has every process that started while its command ran. Of those opens,
+//! the files outside the step's own folders, the Nix store and the devices are what the step
+//! record lists: by the folder they are in, and by path. That is a finding, as marked data
+//! is: recorded, and deciding nothing.
 
 use provable_steps::output::{Observed, System, Unplaced, Used};
 use serde::Deserialize;
@@ -402,13 +404,35 @@ impl Asked {
     }
 }
 
+/// A step's command, as an observer's lines are read for it.
+#[derive(Debug, Clone, Copy)]
+pub struct Commanded {
+    /// Where the observer wrote as the step started ([`Observer::place`]).
+    pub place: u64,
+    /// The process the command was. None where the step ran with none beside it, and every
+    /// process this one started meanwhile is the step's.
+    pub leader: Option<i64>,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+}
+
+#[cfg(test)]
+impl Commanded {
+    fn alone(started_ms: i64, ended_ms: i64) -> Commanded {
+        Commanded {
+            place: 0,
+            leader: None,
+            started_ms,
+            ended_ms,
+        }
+    }
+}
+
 /// An observer that watches a run.
 pub struct Observer {
     writer: Writer,
     lease: Option<Lease>,
     out: PathBuf,
-    /// Where in its file the next step is read from.
-    read_to: std::cell::Cell<u64>,
     pub name: String,
     pub version: String,
     pub covers: Vec<String>,
@@ -481,7 +505,6 @@ impl Observer {
                     writer,
                     lease: Some(Lease::keep(pipe, RENEW)),
                     out,
-                    read_to: std::cell::Cell::new(0),
                     name,
                     version,
                     counts: covers
@@ -513,9 +536,25 @@ impl Observer {
         }
     }
 
-    /// What was observed of the step whose command ran from `started_ms` to `ended_ms`:
-    /// the opens of every process descended from one this process started in that time,
-    /// with those under none of `own` (the step's folders, the store) listed.
+    /// Whether a process is followed only for what it descends from, so that each belongs to
+    /// one step whatever runs beside it. An observer that also follows what the system starts
+    /// in the run's folders does not say for which step that was, and is given one step at a
+    /// time.
+    pub fn by_descent(&self) -> bool {
+        self.follows == provable_observe::line::FOLLOWS
+    }
+
+    /// Where in the observer's file it writes now: a step that has not started yet is read
+    /// from here, and what came before is not read again for it. It is the start of the last
+    /// line, so that one which says the observer has stopped is found by each step after it.
+    pub fn place(&self) -> u64 {
+        last_line(&self.out).unwrap_or(0)
+    }
+
+    /// What was observed of the step whose command was `ran`, by what was written from then
+    /// on: the opens of the process this one started for it and of every one descended from
+    /// that, with those under none of `own` (the step's folders, the store) listed. With no
+    /// leader, of every process this one started while it ran.
     ///
     /// An observer that said its last while the run still held its lease stopped watching
     /// of its own accord: the step is then not observed, and the error says why it stopped.
@@ -525,50 +564,41 @@ impl Observer {
     /// them (nothing lost, late, unread or unplaced there); none when it is not.
     pub fn step(
         &self,
-        started_ms: i64,
-        ended_ms: i64,
+        ran: &Commanded,
         own: &[PathBuf],
         inputs: Option<&Path>,
         hidden: Option<&Path>,
     ) -> Result<(Observed, Option<BTreeSet<String>>), String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
-        // Only what it wrote since the step before is read: a step's events come after
-        // those of the step before it, and a run's file may hold millions of lines.
         let began = Instant::now();
         // What the step used is counted now, and not at the observer's next second: the
         // count that says it is the first made after the step's end.
         if let (Some(_), Some(lease)) = (&self.counts, &self.lease) {
             lease.count();
         }
-        let mut written = Written::from(self.read_to.get());
+        let mut written = Written::from(ran.place);
         let mut looks = Looks::begin();
         let mut counted = self.counts.is_none();
-        // The first line that is of something later than the step's end.
-        let mut later = None;
+        // Whether a line is of something later than the step's end.
+        let mut later = false;
         let behind = loop {
             let seen = written.lines.len();
             written.read(&self.out);
-            for (at, line) in written.lines.iter().enumerate().skip(seen) {
-                counted |= matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ended_ms);
-                let is_later = match line {
+            for line in &written.lines[seen..] {
+                counted |= matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ran.ended_ms);
+                later |= match line {
                     Ok(
                         Line::Fork { at_ms, .. }
                         | Line::Open { at_ms, .. }
                         | Line::Look { at_ms, .. }
                         | Line::Lost { at_ms, .. }
                         | Line::Mark { at_ms },
-                    ) => *at_ms > ended_ms,
+                    ) => *at_ms > ran.ended_ms,
                     Ok(Line::Observed { .. }) => true,
                     _ => false,
                 };
-                if is_later && later.is_none() {
-                    later = Some(at);
-                }
             }
-            // The next step is read from the first thing later than this one's end.
-            self.read_to
-                .set(later.map_or(written.to, |later| written.places[later]));
             if let Some(ended) = written.lines[seen..].iter().find_map(|line| match line {
                 Ok(Line::Observed { ended }) => Some(ended.clone()),
                 _ => None,
@@ -578,8 +608,8 @@ impl Observer {
                     ended.unwrap_or_else(|| "it did not say why".into())
                 ));
             }
-            if (later.is_some() && counted) || began.elapsed() > CATCH_UP {
-                break later.is_none();
+            if (later && counted) || began.elapsed() > CATCH_UP {
+                break !later;
             }
             looks.wait();
         };
@@ -593,8 +623,7 @@ impl Observer {
         let (mut observed, within) = attributed(
             &lines,
             i64::from(std::process::id()),
-            started_ms,
-            ended_ms,
+            ran,
             &places,
             self.proven_path_bytes,
             inputs,
@@ -654,7 +683,7 @@ impl Observer {
             }
             looks.wait();
         }
-        let mut written = Written::from(self.read_to.get());
+        let mut written = Written::from(self.place());
         written.read(&self.out);
         let said_its_last = matches!(written.lines.last(), Some(Ok(Line::Observed { .. })));
         // Each step holds its part. Every event of a run can be large, and is the run's
@@ -738,8 +767,6 @@ fn proven(out: &Path) -> Result<usize, String> {
 struct Written {
     /// Each whole line, read or not.
     lines: Vec<Result<Line, ()>>,
-    /// Where in the file each begins.
-    places: Vec<u64>,
     /// Where the last whole line ends: the next look begins there.
     to: u64,
 }
@@ -749,7 +776,6 @@ impl Written {
     fn from(from: u64) -> Written {
         Written {
             lines: vec![],
-            places: vec![],
             to: from,
         }
     }
@@ -765,11 +791,33 @@ impl Written {
         });
         let whole = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
         for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
-            self.places.push(self.to);
             self.to += line.len() as u64;
             self.lines.push(serde_json::from_slice(line).map_err(|_| ()));
         }
     }
+}
+
+/// Where the last whole line of the file `out` starts. None when there is none, or it
+/// cannot be read.
+fn last_line(out: &Path) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(out).ok()?;
+    let mut from = file.metadata().ok()?.len();
+    // The end of the file, from further back until it holds the line's start: a line may be
+    // longer than any one look.
+    let mut end: Vec<u8> = vec![];
+    while from > 0 {
+        let mut part = vec![0; usize::try_from(from.min(64 * 1024)).expect("fits")];
+        from -= part.len() as u64;
+        file.seek(SeekFrom::Start(from)).ok()?;
+        file.read_exact(&mut part).ok()?;
+        end.splice(..0, part);
+        let whole = end.iter().rposition(|byte| *byte == b'\n');
+        if let Some(before) = whole.and_then(|whole| end[..whole].iter().rposition(|byte| *byte == b'\n')) {
+            return Some(from + before as u64 + 1);
+        }
+    }
+    end.contains(&b'\n').then_some(0)
 }
 
 /// The folder a path is counted under: its first two parts.
@@ -889,23 +937,37 @@ fn attribute(
     places: &Places,
     proven: usize,
 ) -> Observed {
-    attributed(lines, root, started_ms, ended_ms, places, proven, None).0
+    attributed(
+        lines,
+        root,
+        &Commanded::alone(started_ms, ended_ms),
+        places,
+        proven,
+        None,
+    )
+    .0
 }
 
-/// A step's part of `lines`: the processes descended from one `root` started from
-/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of the
-/// step's own folders and not a device; those in the system's folders counted apart. And
+/// A step's part of `lines`: the process `root` started for its command, or with no leader
+/// each it started while that `ran`; those descended from them; their opens, and of those
+/// the ones under none of the step's own folders and not a device; those in the system's
+/// folders counted apart. And
 /// what the step's processes opened or asked about inside `inputs`, the folder its command
 /// works in, when one is given.
 pub fn attributed(
     lines: &[Result<Line, ()>],
     root: i64,
-    started_ms: i64,
-    ended_ms: i64,
+    ran: &Commanded,
     places: &Places,
     proven: usize,
     inputs: Option<&Path>,
 ) -> (Observed, Within) {
+    let Commanded {
+        leader,
+        started_ms,
+        ended_ms,
+        ..
+    } = *ran;
     let mut within = Within {
         paths: BTreeSet::new(),
         whole: true,
@@ -963,17 +1025,21 @@ pub fn attributed(
                 adopted,
             } => {
                 let within = (started_ms..=ended_ms).contains(at_ms);
-                if (*ppid == root && within) || processes.contains(ppid) {
+                let leads = *ppid == root && within && leader.is_none_or(|leader| leader == *pid);
+                if leads || processes.contains(ppid) {
                     processes.insert(*pid);
                     if let Some(program) = programs.get(ppid).cloned() {
                         programs.insert(*pid, program);
                     }
-                } else if adopted.is_some() && within {
+                } else if adopted.is_some() && within && leader.is_none() {
                     // One the system started, which the observer follows because its
                     // program is in a folder of the run's: the step's, since one step's
-                    // command runs at a time.
+                    // command runs at a time with an observer that does so.
                     processes.insert(*pid);
                     observed.adopted += 1;
+                } else if leader.is_some() {
+                    // The number of one that ended, given to a process of something else.
+                    processes.remove(pid);
                 }
             }
             Line::Open {
@@ -1304,7 +1370,7 @@ not a line
 {more}
 "#
             ));
-            attributed(&said, 1, 100, 200, &places, 400, Some(work)).1
+            attributed(&said, 1, &Commanded::alone(100, 200), &places, 400, Some(work)).1
         };
         let all = within("");
         assert!(all.whole);
@@ -1327,7 +1393,7 @@ not a line
             assert_eq!(cut.paths, all.paths);
         }
         // Asked for no folder, nothing is gathered.
-        let none = attributed(&lines(""), 1, 100, 200, &places, 400, None).1;
+        let none = attributed(&lines(""), 1, &Commanded::alone(100, 200), &places, 400, None).1;
         assert!(none.whole && none.paths.is_empty());
     }
 
@@ -1503,10 +1569,31 @@ not a line
             let expected: Vec<Result<Line, ()>> = (1..=40).map(|at_ms| Ok(Line::Mark { at_ms })).collect();
             assert_eq!(written.lines, expected, "in pieces of {size}");
             assert_eq!(written.to, all.len() as u64);
-            // Each place is where a line begins: reading from it gives that line first.
-            let mut from = Written::from(written.places[20]);
-            from.read(&out);
-            assert_eq!(from.lines, expected[20..]);
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A step is read from the last whole line written before it: that line and all after it,
+    /// however long a line is, and whether or not one is being written.
+    #[test]
+    fn a_step_is_read_from_the_last_whole_line_before_it() {
+        let folder = std::env::temp_dir().join(format!("last-line-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let out = folder.join("observed.jsonl");
+        assert_eq!(last_line(&out), None);
+        let long = "a".repeat(200_000);
+        for (text, last) in [
+            ("", None),
+            ("no end", None),
+            ("one\n", Some("one\n")),
+            ("one\ntwo\n", Some("two\n")),
+            ("one\ntwo\npart", Some("two\npart")),
+            (&format!("one\n{long}\n"), Some(&*format!("{long}\n"))),
+            (&format!("one\ntwo\n{long}"), Some(&*format!("two\n{long}"))),
+        ] {
+            fs::write(&out, text).unwrap();
+            let from = last_line(&out).map(|from| &text[from as usize..]);
+            assert!(from == last, "of {} bytes", text.len());
         }
         fs::remove_dir_all(&folder).unwrap();
     }

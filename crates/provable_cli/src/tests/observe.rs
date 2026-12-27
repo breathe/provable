@@ -571,6 +571,18 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     assert!(!ran.outcomes[0].record.output.contains_key("observed"));
 }
 
+/// Where a socket in `folder` is, as named from the folder the test runs in. A socket's path
+/// may hold about a hundred bytes, and a folder of a test's own is near that alone.
+fn socket_in(folder: &Path) -> PathBuf {
+    let there = folder.canonicalize().unwrap();
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let shared = here.ancestors().find(|above| there.starts_with(above)).unwrap();
+    let mut socket: PathBuf = here.strip_prefix(shared).unwrap().iter().map(|_| "..").collect();
+    socket.push(there.strip_prefix(shared).unwrap());
+    socket.push("s");
+    socket
+}
+
 /// `prove --observe` asks the machine's collector over its socket, with no program between:
 /// the collector is told which process to follow and the run's own folders, what it answers
 /// is the run's `observed.jsonl`, and its asker's side closing is the lease's end, after
@@ -583,22 +595,25 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let unit = acts(store.path(), "unit", &["say running", "sleep 0.5"]);
+    // It says which process it is: what the collector writes of it is told by that.
+    let process = store.path().join("process");
+    let unit = acts(
+        store.path(),
+        "unit",
+        &[&format!("write {} $PID", process.display()), "sleep 0.5"],
+    );
     let state = tempfile::tempdir().unwrap();
     let options = Options {
         recheck: true,
         ..plain_options(state.path())
     };
-    let nix = FakeNix::new(store.path(), vec![spec("unit", &unit, &src)]);
-    // A socket's path may hold about a hundred bytes, and a folder of the test's own is near
-    // that: it is named from the folder the test runs in, which is close by.
+    let unit = Spec {
+        host: true,
+        ..spec("unit", &unit, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![unit]);
     let folder = tempfile::Builder::new().prefix("s").tempdir().unwrap();
-    let there = folder.path().canonicalize().unwrap();
-    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let shared = here.ancestors().find(|above| there.starts_with(above)).unwrap();
-    let mut socket: PathBuf = here.strip_prefix(shared).unwrap().iter().map(|_| "..").collect();
-    socket.push(there.strip_prefix(shared).unwrap());
-    socket.push("s");
+    let socket = socket_in(folder.path());
     let asked = provable_observation::observer::Asked::Collector(socket.clone());
 
     let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
@@ -613,6 +628,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
 
     // One that answers. It stands for the kernel too: it writes what it is told of, which
     // here is what the run does, found in the run's folder.
+    fs::remove_file(&process).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let runs = state.path().canonicalize().unwrap().join("runs");
     let collector = std::thread::spawn(move || {
@@ -658,14 +674,16 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         let probe = found(&provable_observation::observer::probe_name());
         write(serde_json::json!({"kind":"open","at_ms":provable_observe::now_ms(),"pid":pid,"path":probe,"mode":"r"}))
             .unwrap();
-        // The log of this run, which is the one the probe was in.
-        let log = probe.with_file_name("logs").join("unit.log");
-        while !log.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let leader: i64 = loop {
+            let said = fs::read_to_string(&process).unwrap_or_default();
+            match said.trim().parse() {
+                Ok(leader) => break leader,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
         let now = provable_observe::now_ms();
-        write(serde_json::json!({"kind":"fork","at_ms":now,"pid":4242,"ppid":pid})).unwrap();
-        write(serde_json::json!({"kind":"open","at_ms":now,"pid":4242,"path":"/etc/hosts","mode":"r"})).unwrap();
+        write(serde_json::json!({"kind":"fork","at_ms":now,"pid":leader,"ppid":pid})).unwrap();
+        write(serde_json::json!({"kind":"open","at_ms":now,"pid":leader,"path":"/etc/hosts","mode":"r"})).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         write(serde_json::json!({"kind":"mark","at_ms":provable_observe::now_ms()})).unwrap();
         // The step has ended, and the run asks what was used up to then: it is told.
@@ -673,7 +691,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         asker.read_exact(&mut asks).unwrap();
         assert_eq!(asks, [provable_observe::ask::COUNT]);
         let used = serde_json::json!({"kind":"usage","at_ms":provable_observe::now_ms(),"over_ms":1200,
-            "cpu_us":300_000,"machine_cpu_us":900_000,"pids":[[4242,250_000],[pid,50_000]]});
+            "cpu_us":300_000,"machine_cpu_us":900_000,"pids":[[leader,250_000],[pid,50_000]]});
         asker.write_all(format!("{used}\n").as_bytes()).unwrap();
         // The lease: nothing more is said by the run, and then its side closes.
         let mut rest = vec![];
@@ -715,13 +733,131 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     assert!(said.lines().last().unwrap().contains(r#""ended":"lease""#), "{said}");
 }
 
+/// Steps run beside one another under an observer that follows by descent, and each says what
+/// its own command's processes did, however what the observer writes of them is mixed.
+#[test]
+fn steps_beside_one_another_are_each_observed_for_what_they_did_themselves() {
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+    let store = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let there = store.path().canonicalize().unwrap();
+    let file = |name: &str| there.join(name).display().to_string();
+    // Each says which process it is, and ends only once the other runs and both were seen.
+    let step = |name: &str, other: &str| {
+        let steps = [
+            format!("write {} $PID", file(&format!("{name}.part"))),
+            format!("link {} {}", file(&format!("{name}.part")), file(name)),
+            format!("await {}", file(other)),
+            format!("await {}", file("seen")),
+        ];
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        let tool = acts(store.path(), &format!("{name}-tool"), &steps);
+        // A host check's command is started as it is, with no program between.
+        Spec {
+            host: true,
+            ..spec(name, &tool, &src)
+        }
+    };
+    let nix = FakeNix::new(store.path(), vec![step("one", "two"), step("two", "one")]);
+    let state = tempfile::tempdir().unwrap();
+    let options = Options {
+        jobs: 2,
+        ..plain_options(state.path())
+    };
+    let folder = tempfile::Builder::new().prefix("s").tempdir().unwrap();
+    let socket = socket_in(folder.path());
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let runs = state.path().canonicalize().unwrap().join("runs");
+    let (one, two, seen) = (there.join("one"), there.join("two"), there.join("seen"));
+    let collector = std::thread::spawn(move || {
+        let (mut asker, _) = listener.accept().unwrap();
+        let mut said = vec![];
+        while !said.ends_with(b"\0\0") {
+            let mut some = [0u8; 4096];
+            let count = asker.read(&mut some).unwrap();
+            said.extend(&some[..count]);
+        }
+        let mut write = |line: serde_json::Value| asker.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let until = |there: &dyn Fn() -> Option<PathBuf>| {
+            let began = Instant::now();
+            loop {
+                if let Some(path) = there() {
+                    return path;
+                }
+                assert!(began.elapsed() < Duration::from_secs(60), "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let now = provable_observe::now_ms;
+        let root = std::process::id();
+        write(json!({"kind":"observer","name":"fake","version":"1","ready":true,
+            "covers":["fork","open"],"follows":["descendants"]}));
+        let probe = until(&|| {
+            let mut runs = fs::read_dir(&runs).into_iter().flatten().flatten();
+            runs.find_map(|run| {
+                let probe = run.path().join(provable_observation::observer::probe_name());
+                probe.exists().then_some(probe)
+            })
+        });
+        write(json!({"kind":"open","at_ms":now(),"pid":root,"path":probe,"mode":"r"}));
+        let pid = |file: &PathBuf| -> i64 {
+            until(&|| file.exists().then(|| file.clone()));
+            fs::read_to_string(file).unwrap().trim().parse().unwrap()
+        };
+        let (one, two) = (pid(&one), pid(&two));
+        // A child of each is started while the other runs, and provable starts a program of
+        // its own, which is neither's.
+        write(json!({"kind":"fork","at_ms":now(),"pid":one,"ppid":root}));
+        write(json!({"kind":"fork","at_ms":now(),"pid":two,"ppid":root}));
+        write(json!({"kind":"fork","at_ms":now(),"pid":900_002,"ppid":two}));
+        write(json!({"kind":"fork","at_ms":now(),"pid":900_001,"ppid":one}));
+        write(json!({"kind":"fork","at_ms":now(),"pid":900_003,"ppid":root}));
+        for (pid, path) in [(two, "/etc/two"), (900_001, "/etc/ones_child"), (one, "/etc/one")] {
+            write(json!({"kind":"open","at_ms":now(),"pid":pid,"path":path,"mode":"r"}));
+        }
+        write(json!({"kind":"open","at_ms":now(),"pid":900_002,"path":"/etc/twos_child","mode":"r"}));
+        write(json!({"kind":"open","at_ms":now(),"pid":900_003,"path":"/etc/provables","mode":"r"}));
+        fs::write(seen, "").unwrap();
+        // Marks until the run lets go, so that each step finds something later than its end.
+        asker.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        loop {
+            let mut some = [0u8; 64];
+            if matches!(asker.read(&mut some), Ok(0)) {
+                break;
+            }
+            let mark = json!({"kind":"mark","at_ms":now()});
+            asker.write_all(format!("{mark}\n").as_bytes()).unwrap();
+        }
+        asker
+            .write_all(b"{\"kind\":\"observed\",\"ended\":\"lease\"}\n")
+            .unwrap();
+    });
+    let asked = provable_observation::observer::Asked::Collector(socket);
+    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    collector.join().unwrap();
+    assert!(ran.all_passed(), "{ran:#?}");
+    let paths = |name: &str| {
+        let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
+        let seen: provable_steps::output::Observed =
+            serde_json::from_value(outcome.record.output["observed"].clone()).unwrap();
+        assert_eq!(seen.processes, 2, "{name}: {seen:?}");
+        seen.paths.into_iter().map(|(path, _)| path).collect::<Vec<_>>()
+    };
+    assert_eq!(paths("one"), ["/etc/one", "/etc/ones_child"]);
+    assert_eq!(paths("two"), ["/etc/two", "/etc/twos_child"]);
+}
+
 /// Over any lines an observer might write: reading them never panics, nothing is
 /// listed that is under a folder of the step's own, no more paths are listed than the
 /// limit, and the count by folder is the count of opens outside.
 #[test]
 fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() {
     use proptest::prelude::*;
-    use provable_observation::observer::{Line, PATH_LIMIT, Places, UNPLACED_LIMIT, attributed};
+    use provable_observation::observer::{Commanded, Line, PATH_LIMIT, Places, UNPLACED_LIMIT, attributed};
     let pid = || 1i64..6;
     let path = || {
         prop_oneof![
@@ -765,15 +901,27 @@ fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() 
         Just(Err(())),
     ];
     crate::properties::holds(
-        &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100, 0usize..12),
-        |(lines, from, to, proven)| {
+        &(
+            prop::collection::vec(line, 0..400),
+            proptest::option::of(1i64..6),
+            0i64..100,
+            0i64..100,
+            0usize..12,
+        ),
+        |(lines, leader, from, to, proven)| {
+            let ran = Commanded {
+                place: 0,
+                leader,
+                started_ms: from,
+                ended_ms: to,
+            };
             let places = Places {
                 own: &[PathBuf::from("/own")],
                 system: &["/a"],
                 not_system: &["/a/b"],
                 hidden: None,
             };
-            let observed = attributed(&lines, 1, from, to, &places, proven, None).0;
+            let observed = attributed(&lines, 1, &ran, &places, proven, None).0;
             let of_system = observed.system.as_ref().map_or(0, |system| system.opens);
             prop_assert!(observed.outside.values().sum::<usize>() + of_system <= observed.opens);
             prop_assert!(

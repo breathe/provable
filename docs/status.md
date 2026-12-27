@@ -11,8 +11,7 @@ work planned. An entry is removed once it is built.
    Remove that form **after** every project names its `systems`.
 2. **Any run can be observed.** Only `prove` can ask for it. The checks an admission or a
    take runs, a deployment's command and verify, and what a machine starts on its own
-   cannot be watched. An observed run also does one step at a time, because a process is
-   given to the step that was running when it started and not to the one it descends from.
+   cannot be watched.
 3. **Projects share what they have in common.** Each sets up its Rust toolchain, its pinned
    Xcode and its lints in its own way.
 4. **A take runs only when it can bring something.** One that gives the repository nothing

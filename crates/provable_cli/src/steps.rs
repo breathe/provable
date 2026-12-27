@@ -16,6 +16,7 @@ use provable_judgement::keying::{
 };
 use provable_judgement::order::{before, each_source, producers};
 use provable_judgement::{Consumed, Pass, Tally, find_pass, read_manifest, rechecked, seen_since};
+use provable_observation::observer::Commanded;
 use provable_records::{Name, Store, files};
 use provable_steps::{Cause, State, StepRecord};
 use serde_json::json;
@@ -94,6 +95,8 @@ struct Ran {
     scheduled: serde_json::Value,
     kept: PathBuf,
     started: Instant,
+    /// Where the run's observer wrote as the step started.
+    place: u64,
 }
 
 /// What a step holds alone while it runs: each machine-wide lock it names, each service it
@@ -193,7 +196,8 @@ impl<'a> Steps<'a> {
             loop {
                 self.learn(going);
                 for index in going.next(self.capacity) {
-                    threads.insert(index, self.start(scope, going, index, sender.clone())?);
+                    let place = observing.map_or(0, |observing| observing.as_ref().map_or(0, |by| by.place()));
+                    threads.insert(index, self.start(scope, going, index, place, sender.clone())?);
                 }
                 if going.running.is_empty() {
                     // Nothing runs and nothing could start: every step has ended.
@@ -260,6 +264,7 @@ impl<'a> Steps<'a> {
         scope: &'scope std::thread::Scope<'scope, '_>,
         going: &mut Going,
         index: usize,
+        place: u64,
         sender: std::sync::mpsc::Sender<Ran>,
     ) -> Result<std::thread::ScopedJoinHandle<'scope, ()>, String> {
         let options = self.options;
@@ -338,6 +343,7 @@ impl<'a> Steps<'a> {
                 scheduled,
                 kept,
                 started,
+                place,
             });
         }))
     }
@@ -354,12 +360,13 @@ impl<'a> Steps<'a> {
             scheduled,
             kept,
             started,
+            place,
         } = ran;
         going.running.retain(|running| *running != index);
         let (spec, family) = (going.queued[index].spec.clone(), going.queued[index].family.clone());
         going.ended.insert(spec.name.clone());
         if let Some(observing) = observing {
-            self.observed(observing, &spec, &mut record);
+            self.observed(observing, place, &spec, &mut record);
         }
         // A pass run again: whether it ended as the pass says is recorded, and a failure
         // under the same key is said as what it is.
@@ -453,13 +460,18 @@ impl<'a> Steps<'a> {
     /// What the machine's observer saw of the step's command: the files its processes opened
     /// outside the step's own folders and the store. A step whose command did not run was not
     /// there to observe.
-    fn observed(&self, observing: &Observing, spec: &Spec, record: &mut StepRecord) {
+    fn observed(&self, observing: &Observing, place: u64, spec: &Spec, record: &mut StepRecord) {
         let Some(process) = record.processes.first() else {
             return;
         };
         let started = provable_steps::millis(&process.started);
         let seen = observing.as_ref().map_err(String::clone).and_then(|observer| {
             let started = started.ok_or("the step does not say when its command started")?;
+            // Where steps run beside one another, the step is what descends from its command.
+            let leader = match observer.by_descent() {
+                true => Some(leader(record).ok_or("the step does not say which process its command was")?),
+                false => None,
+            };
             let ended = process.ended.as_deref().and_then(provable_steps::millis);
             let named = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
             let own = [
@@ -474,7 +486,13 @@ impl<'a> Steps<'a> {
             // All but what is named.
             let reads = record.output.get("reads").and_then(|reads| reads.as_str());
             let hidden = (reads == Some("named")).then(|| Path::new("/"));
-            observer.step(started, ended.unwrap_or(started), &own, Some(&worked), hidden)
+            let ran = Commanded {
+                place,
+                leader,
+                started_ms: started,
+                ended_ms: ended.unwrap_or(started),
+            };
+            observer.step(&ran, &own, Some(&worked), hidden)
         });
         let passed = process.exit_code == Some(0);
         match seen {
@@ -490,6 +508,14 @@ impl<'a> Steps<'a> {
             Err(why) => record.observe("observed", json!({ "not_observed": why })),
         }
     }
+}
+
+/// The process a step's command was, which its process group is named for. None for one that
+/// the machine's service manager started, or that never started.
+fn leader(record: &StepRecord) -> Option<i64> {
+    record.observed("supervision")["group"]
+        .as_i64()
+        .filter(|group| *group > 0)
 }
 
 /// The next step to end. A step's thread that ended without saying so panicked: its panic is

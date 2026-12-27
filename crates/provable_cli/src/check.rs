@@ -420,10 +420,11 @@ fn check_begun(
         // A cache that cannot hold the lock cannot hold outputs either: each step says so.
         true => Some(locks::run_lock(&options.cache.root, holder, run).map_err(|e| e.to_string())),
     };
-    // A run its observer watches runs one step at a time, since the observer says what a
-    // step's processes did by when they did it; so does a recheck, which spends a time it is
-    // given check by check.
-    let alone = observing.is_some() || manner.until.is_some();
+    // A recheck runs one step at a time, since it spends a time it is given check by check.
+    // So does a run whose observer follows processes that descend from no step's command:
+    // which step one is of is told only by when it ran.
+    let in_turn = |observing: &Observing| observing.as_ref().is_ok_and(|observer| !observer.by_descent());
+    let alone = manner.until.is_some() || observing.as_ref().is_some_and(in_turn);
     let steps = Steps {
         nix,
         options,

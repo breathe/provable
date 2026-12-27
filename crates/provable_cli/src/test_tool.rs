@@ -19,7 +19,8 @@
 //!
 //! In a step's words, `$NAME` or `${NAME}` is a name a step set (`take`, `parent`, `each`),
 //! else the variable of that name, and `$0`, `$1`, … the program and its arguments; one
-//! that is not set is empty; `$NOW_MS` is the time, in milliseconds since 1970. On a line, `A && B` does B when A held and `A || B` does B
+//! that is not set is empty; `$PID` is the program's own process and `$NOW_MS` the time, in
+//! milliseconds since 1970. On a line, `A && B` does B when A held and `A || B` does B
 //! when A did not.
 //!
 //! | Step | What it does |
@@ -92,6 +93,8 @@ impl Told {
                 out.push_str(self.arguments.get(position).map(String::as_str).unwrap_or_default());
             } else if let Some(set) = self.names.get(name) {
                 out.push_str(set);
+            } else if name == "PID" {
+                out.push_str(&std::process::id().to_string());
             } else if name == "NOW_MS" {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
