@@ -23,10 +23,10 @@
 //! commit the branch names now. Without that no commit of such a branch would be admitted,
 //! though each one was made.
 
-use crate::git::{Checkout, git, is_after};
 use crate::nix::Nix;
 use provable_records::files;
 use provable_steps::admission::Came;
+use provable_supervise::git::{Checkout, git, is_after};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;

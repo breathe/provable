@@ -126,7 +126,7 @@ fn started_on(state: &Path, check: &str, parent: &str) -> usize {
 /// removed after), its pass there run again if it has one, so that it reads.
 fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -> Result<Report, String> {
     let folder = options.state.join("parent").join("checkout");
-    let checkout = crate::git::Checkout::new(&options.flake, folder, parent)?;
+    let checkout = provable_supervise::git::Checkout::new(&options.flake, folder, parent)?;
     check(
         nix,
         &Options {

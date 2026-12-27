@@ -10,7 +10,7 @@
 //! written. That a commit is nowhere, and that a checkout could not be asked, are two
 //! answers.
 
-use crate::git::{git, has};
+use provable_supervise::git::{git, has};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

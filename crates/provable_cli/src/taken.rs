@@ -1,11 +1,11 @@
 //! What a repository says of its takes of an input, where others can read it.
 
-use crate::git::{git, tip};
-use crate::project::{self, OfProject};
 use crate::refs::{Publication, record_at, say, seen_of, tree_of};
 use crate::signing::{commit_signed, signer_for};
 use provable_records::Schema;
+use provable_records::project::{self, OfProject};
 use provable_steps::take::TakeRecord;
+use provable_supervise::git::{git, tip};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -141,12 +141,12 @@ pub fn commits(repository: &Path, reference: &str) -> Vec<(String, Took)> {
     let commits = git(repository, &["rev-list", &limit, reference, "--"]).unwrap_or_default();
     let commits: Vec<&str> = commits.lines().collect();
     let asked: String = commits.iter().map(|at| format!("{at}:{FILE}\n")).collect();
-    let mut git = crate::git::command();
+    let mut git = provable_supervise::git::command();
     git.arg("-C")
         .arg(repository)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped());
-    let Ok(all) = crate::git::finish(&mut git, "cat-file --batch", Some(asked.as_bytes())) else {
+    let Ok(all) = provable_supervise::git::finish(&mut git, "cat-file --batch", Some(asked.as_bytes())) else {
         return vec![];
     };
     // Of each, `<object> <type> <bytes>`, the bytes and a line's end; or `<name> missing`.

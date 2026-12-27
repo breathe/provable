@@ -142,7 +142,7 @@ fn audit(routes: Option<&str>, flake: &Path, state: Option<PathBuf>) -> Result<u
             && let Ok(Some((at, _))) = channel::current(flake, name)
             && signing::signed_by(flake, &at, &[public]).unwrap_or(false)
         {
-            let when = provable_cli::git::git(flake, &["log", "-1", "--format=%cI", &at]).unwrap_or_default();
+            let when = provable_supervise::git::git(flake, &["log", "-1", "--format=%cI", &at]).unwrap_or_default();
             uses.insert(
                 authority.clone(),
                 (when, format!("{} at {at}", channel::reference(name))),

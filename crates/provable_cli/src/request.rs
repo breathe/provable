@@ -4,11 +4,11 @@
 //! its own ([`reference`]), where the target's channel is published, signed as the channel's
 //! commits are. It stands until it is withdrawn.
 
-use crate::git::{git, is_after, tip};
-use crate::project;
 use crate::refs::{Publication, file_at, push, record_at, tree_of};
 use crate::signing::{Cosignature, Pinned, commit_signed, cosigner_for, signer_for};
+use provable_records::project;
 use provable_records::{Schema, hash};
+use provable_supervise::git::{git, is_after, tip};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -266,7 +266,7 @@ pub fn ask(
         [] => format!("{target}: {what} wanted for {commit}"),
         after => format!("{target}: {what} wanted for {commit} again: {}", after.join("; ")),
     };
-    let says = |at: &str| crate::git::message(flake, at).unwrap_or_default();
+    let says = |at: &str| provable_supervise::git::message(flake, at).unwrap_or_default();
     // Asked already: the ref here moves only once a request was pushed, so one that names
     // this commit, asked as a builder requires, is the request standing where the channel is
     // published. A gate that asks again for the same commit (one that waited in vain and

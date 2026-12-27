@@ -8,7 +8,6 @@
 //! or this machine recorded, or by a machine's answer to a request.
 
 use crate::gate::{GateOptions, target_at};
-use crate::git;
 use crate::judging::{Judging, names};
 use crate::nix::Nix;
 use crate::request::{self, Standing};
@@ -16,6 +15,7 @@ use crate::shared::place_of;
 use crate::shared::{Place, Shared};
 use provable_judgement::declared::Target;
 use provable_observation::admissions;
+use provable_supervise::git;
 use std::collections::BTreeSet;
 use std::path::Path;
 

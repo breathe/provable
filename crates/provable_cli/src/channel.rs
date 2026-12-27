@@ -14,16 +14,16 @@
 //! channel names now and what it named before are held from garbage collection, and what it
 //! lets go is deleted from the store unless something else holds it.
 
-use crate::git::{git, has, is_after, tip, tip_at};
 use crate::nix::{Nix, Turn};
-use crate::project::{self, OfProject};
 use crate::refs::{Publication, file_at, move_ref, push, push_to, record_at, seen_of, tree_of};
 use crate::roots::{Released, mark_used};
 use crate::signing::{Cosignature, Cosigner, Pinned, Signer, commit_signed, cosigner_for, signed_by, signer_for};
 use crate::verified::{self, Verified};
 use provable_judgement::declared::Land;
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
+use provable_records::project::{self, OfProject};
 use provable_records::{Schema, digest, hash};
+use provable_supervise::git::{git, has, is_after, tip, tip_at};
 use provable_trust::algorithms::COSIGN;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,7 @@ pub const FILE: &str = "channel.json";
 /// same commit gives the same record, so publishing it again changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
-    /// The project whose target it is, when its flake declares a name (`crate::project`).
+    /// The project whose target it is, when its flake declares a name (`provable_records::project`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub target: String,
@@ -496,7 +496,7 @@ pub fn has_named(
     }
     let named = named_in(flake, target, (&tip, String::new()), commit, keys)?;
     let found = named.names == commit && (keys.is_empty() || named.signed);
-    crate::git::in_whole_history(flake, found)
+    provable_supervise::git::in_whole_history(flake, found)
 }
 
 /// [`named`], of the channel as its commit `tip` has it, which names `now`.
@@ -1093,7 +1093,7 @@ impl Followed<'_> {
         }
         let names = names_at(holding, &at)?;
         let (project, option) = self.project;
-        if let Some(why) = crate::project::refused(project, names.project.as_deref()) {
+        if let Some(why) = provable_records::project::refused(project, names.project.as_deref()) {
             return refused(why, option);
         }
         Ok(Some((at, names)))

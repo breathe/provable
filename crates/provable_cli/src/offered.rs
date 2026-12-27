@@ -17,8 +17,8 @@
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
 use crate::channel::{Channel, FILE, names_at};
-use crate::git::{git, is_after, tip};
 use crate::refs::record_at;
+use provable_supervise::git::{git, is_after, tip};
 use std::path::Path;
 
 /// The channel a deployment reads what it wants from.

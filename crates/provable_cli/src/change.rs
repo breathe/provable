@@ -14,12 +14,12 @@
 
 use crate::brought::{Brought, Fetched};
 use crate::detached::escaped;
-use crate::git::{git, is_after};
 use provable_judgement::{Admission, differed_said};
 use provable_observation::admissions;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::short;
 use provable_steps::take::Differed;
+use provable_supervise::git::{git, is_after};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -419,7 +419,7 @@ impl<'a> Look<'a> {
     /// Whether Git says `one` is `other` or comes before it; none when it has not both, which
     /// is no answer.
     fn before(&self, one: &str, other: &str) -> Option<bool> {
-        crate::git::comes_after(self.asked.repository, one, other)
+        provable_supervise::git::comes_after(self.asked.repository, one, other)
     }
 
     /// Whether `commit` is this one, or another of this repository's that the channel named.
@@ -852,7 +852,7 @@ impl<'a> Look<'a> {
             .iter()
             .filter(|wants| beside(&self.order, self.commit, &wants.commit) == Beside::Elsewhere)
             .map(|wants| wants.commit.clone())
-            .filter(|theirs| !crate::git::has(self.asked.repository, theirs))
+            .filter(|theirs| !provable_supervise::git::has(self.asked.repository, theirs))
             .collect();
         if foreign.is_empty() {
             return BTreeMap::new();

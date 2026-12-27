@@ -690,7 +690,7 @@ impl Nix for NixCli {
             serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))?;
         match targets
             .values()
-            .find_map(|target| crate::project::misnamed(target.project.as_deref()?))
+            .find_map(|target| provable_records::project::misnamed(target.project.as_deref()?))
         {
             Some(why) => Err(format!("{reference}: {why}")),
             None => Ok(targets),

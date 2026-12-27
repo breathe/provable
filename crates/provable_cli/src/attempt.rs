@@ -220,7 +220,7 @@ fn has_channel(flake: &Path, began: &Began) -> Option<Has> {
 /// Whether the branch `began` was to land on has its commit, as its remote says now.
 fn has_branch(flake: &Path, began: &Began) -> Option<Has> {
     let Branch { remote, branch } = began.work.branch.as_ref()?;
-    let there = crate::git::branch_has(flake, remote, branch, &began.work.commit);
+    let there = provable_supervise::git::branch_has(flake, remote, branch, &began.work.commit);
     Some(seen(began, "the branch", there))
 }
 

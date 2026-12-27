@@ -21,13 +21,13 @@
 //! it last refused one (`<name>.refused`).
 
 use crate::gate::{GateOptions, target_at};
-use crate::git::Checkout;
 use crate::nix::{Nix, asked};
 use crate::shared::{Place, place_of};
 use crate::signing::pass_signer;
 use crate::turn;
 use provable_judgement::schedule::Wait;
 use provable_records::files;
+use provable_supervise::git::Checkout;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ impl Proves {
     }
 
     fn git(&self, arguments: &[&str]) -> Result<String, String> {
-        crate::git::git(&self.file("git"), arguments)
+        provable_supervise::git::git(&self.file("git"), arguments)
     }
 
     /// `commit` checked out in the folder `what` of its state.
@@ -121,7 +121,7 @@ impl Proves {
     /// The requests that stand where the channel is published.
     fn standing(&self) -> Result<Vec<Request>, String> {
         let requests = format!("refs/provable/requests/{}/*", self.target);
-        let output = crate::git::command()
+        let output = provable_supervise::git::command()
             .args(["ls-remote", &self.url, &requests])
             .stdin(Stdio::null())
             .output()

@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 /// repository or Git cannot say: then nothing is remembered and every use evaluates.
 pub fn key(flake: &Path) -> Option<String> {
     let top = flake.ancestors().find(|dir| dir.join(".git").exists())?;
-    let output = crate::git::command()
+    let output = provable_supervise::git::command()
         .arg("-C")
         .arg(top)
         // A status that only reads: it must work where the repository cannot be written.

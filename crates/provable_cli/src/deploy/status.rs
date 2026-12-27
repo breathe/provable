@@ -198,7 +198,9 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
             // Without the repository here Git cannot say which commit came first; the channel
             // the deployment reads says which was admitted first.
             (Some(c), Some(w)) => match &w.repository {
-                Some(repository) => *c == w.commit || crate::git::is_after(Path::new(repository), c, &w.commit),
+                Some(repository) => {
+                    *c == w.commit || provable_supervise::git::is_after(Path::new(repository), c, &w.commit)
+                }
                 None => *c == w.commit || crate::offered::came_to(&folder(root, name)?, c, &w.commit)?,
             },
         };

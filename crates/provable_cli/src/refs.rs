@@ -5,9 +5,9 @@
 //! branch listing carries them. This is how such a commit is read and written, whatever the
 //! record; who signs it is `crate::signing`.
 
-use crate::git::{bytes, git, told};
 use crate::nix::Turn;
 use provable_records::{Schema, digest};
+use provable_supervise::git::{bytes, git, told};
 use provable_trust::hardware::Key;
 use serde::de::DeserializeOwned;
 use std::path::Path;
@@ -70,10 +70,10 @@ pub fn push(repository: &Path, arguments: &[&str], turn: Option<&Turn>) -> Resul
         Some(Turn(held)) => held.try_clone().map_err(|e| format!("the turn's lock: {e}"))?.into(),
         None => Stdio::null(),
     };
-    let mut command = crate::git::command();
+    let mut command = provable_supervise::git::command();
     command.arg("-C").arg(repository).args(["push", "--quiet"]);
     command.args(arguments).stdin(stdin);
-    crate::git::finish(&mut command, &format!("push --quiet {}", arguments.join(" ")), None).map(drop)
+    provable_supervise::git::finish(&mut command, &format!("push --quiet {}", arguments.join(" ")), None).map(drop)
 }
 
 /// Push the commit `at` to `reference` of `remote` (a remote's name or a URL), never forced: a

@@ -376,8 +376,8 @@ fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
     taken::publish(&app, &first, &Default::default()).unwrap();
     let empty = run_in(&app, "git", &["hash-object", "-w", "-t", "tree", "/dev/null"]);
     let entry = format!("040000 tree {}\ttook.json\n", empty.trim());
-    let folder = crate::git::finish(
-        crate::git::command()
+    let folder = provable_supervise::git::finish(
+        provable_supervise::git::command()
             .arg("-C")
             .arg(&app)
             .arg("mktree")

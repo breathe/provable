@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use crate::git::git;
+use provable_supervise::git::git;
 
 /// The crates of one repository that a `Cargo.lock` names.
 #[derive(Debug, Clone, PartialEq, Eq)]

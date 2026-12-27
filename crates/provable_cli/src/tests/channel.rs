@@ -2401,7 +2401,7 @@ fn a_remote_that_wants_a_name_is_refused_and_nobody_is_asked() {
         .into_iter()
         .zip(["/dev/null", "", "", "1"].map(std::ffi::OsStr::new))
         .collect();
-    let said = crate::git::given(folder.path(), &nobody, &["ls-remote", &remote]).unwrap_err();
+    let said = provable_supervise::git::given(folder.path(), &nobody, &["ls-remote", &remote]).unwrap_err();
     assert!(said.contains("terminal prompts disabled"), "{said}");
 }
 

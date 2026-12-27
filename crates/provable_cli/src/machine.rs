@@ -54,7 +54,7 @@ pub(crate) fn plain(address: &str) -> &str {
 impl Machine {
     /// [`Machine::takers_of`], with the addresses its Git remotes have.
     pub fn followers(&self, repository: &std::path::Path) -> Vec<Taker> {
-        let remotes = crate::git::git(repository, &["config", "--get-regexp", r"^remote\..*\.url$"]);
+        let remotes = provable_supervise::git::git(repository, &["config", "--get-regexp", r"^remote\..*\.url$"]);
         let remotes: Vec<String> = remotes
             .unwrap_or_default()
             .lines()

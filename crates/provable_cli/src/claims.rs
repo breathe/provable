@@ -3,7 +3,6 @@
 //! judged in `provable_judgement`. A span of commits (what a take brings) is read with the
 //! claims of each.
 
-use crate::git::git;
 use provable_judgement::{
     Admission, AgainstParent, Changed, How, Measured, Observed, Read, TestsSeen, judge_claim, names_test,
 };
@@ -12,13 +11,14 @@ use provable_records::files;
 use provable_steps::claims::{Change, Claims, SPAN_COMMITS, Span, claims, unread};
 use provable_steps::runs::{self, Unread};
 use provable_steps::{State, StepRecord};
+use provable_supervise::git::git;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// `unread` of a commit's message, in words for a person.
 pub fn unread_of(repository: &Path, commit: &str) -> Result<Option<String>, String> {
-    let message = crate::git::message(repository, commit)?;
+    let message = provable_supervise::git::message(repository, commit)?;
     Ok(unread(&message).map(|line| {
         format!(
             "\"{line}\" is not read as a claim: trailers are the message's last paragraph, every line of it `Name: value`, with no blank line between them"
@@ -294,9 +294,9 @@ pub fn judge_with(
     commit: &str,
     given: Option<(String, Admission)>,
 ) -> Result<Judgement, String> {
-    let message = crate::git::message(repository, commit)?;
+    let message = provable_supervise::git::message(repository, commit)?;
     let claims = claims(&message);
-    let parent = crate::git::tip(repository, &format!("{commit}^"));
+    let parent = provable_supervise::git::tip(repository, &format!("{commit}^"));
     let (admitted, record) = match given {
         Some(given) => given,
         None => newest_admitted(state, target, commit)

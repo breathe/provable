@@ -8,7 +8,7 @@
 //! A flake that declares no name has its records written in the version before they named
 //! one, and nothing can follow it: it admits its own commits, and that is all.
 
-use provable_records::Schema;
+use crate::Schema;
 use serde::Serialize;
 
 /// A record that names its project, when its flake declares one.
@@ -29,8 +29,8 @@ impl<T: OfProject> Schema for Unnamed<'_, T> {
 /// The bytes of `record`, in the version that names its project when it has one.
 pub fn encode<T: OfProject>(record: &T) -> Result<Vec<u8>, String> {
     match record.project() {
-        Some(_) => provable_records::encode(record),
-        None => provable_records::encode(&Unnamed(record)),
+        Some(_) => crate::encode(record),
+        None => crate::encode(&Unnamed(record)),
     }
     .map_err(|e| e.to_string())
 }

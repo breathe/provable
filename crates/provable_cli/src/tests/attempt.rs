@@ -474,7 +474,7 @@ fn a_shallow_clone_does_not_say_that_a_branch_lacks_a_commit() {
     let shallow = tempfile::tempdir().unwrap();
     let from = format!("file://{}", place.remotes[1].display());
     run_in(shallow.path(), "git", &["clone", "-q", "--depth", "1", &from, "."]);
-    let has = |commit: &str| crate::git::branch_has(shallow.path(), "origin", "main", commit);
+    let has = |commit: &str| provable_supervise::git::branch_has(shallow.path(), "origin", "main", commit);
     assert_eq!(has(&place.commits[2]), Ok(true));
     assert!(has(&place.commits[0]).unwrap_err().contains("shallow clone"));
     run_in(shallow.path(), "git", &["fetch", "-q", "--unshallow"]);

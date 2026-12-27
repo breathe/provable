@@ -13,6 +13,7 @@ mod directory;
 pub mod files;
 mod hash;
 mod name;
+pub mod project;
 
 pub use directory::DirectoryStore;
 pub use hash::{digest, hash, hex};

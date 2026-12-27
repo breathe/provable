@@ -21,8 +21,8 @@
 use crate::binary_cache::CacheOverride;
 use crate::nix::Nix;
 use crate::objects::Objects;
-use crate::project::{self, OfProject};
 use provable_judgement::{Pass, Recheck, Since, rechecks, since};
+use provable_records::project::{self, OfProject};
 use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
 use provable_trust::algorithms::{COSIGN, cosign_key};

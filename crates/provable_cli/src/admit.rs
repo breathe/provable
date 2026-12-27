@@ -377,7 +377,7 @@ pub fn admit(
         unawaited: AtomicBool::new(false),
         judged: Mutex::new(None),
     };
-    let message = crate::git::message(&options.flake, commit).unwrap_or_default();
+    let message = provable_supervise::git::message(&options.flake, commit).unwrap_or_default();
     let claims = provable_steps::claims::claims(&message);
     let stages = stages(
         crate::gate::may_ask(&admitting.gate_options(true), target, &system),

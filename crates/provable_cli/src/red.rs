@@ -18,10 +18,10 @@
 
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
-use crate::git::{Checkout, given};
 use crate::nix::Nix;
 use crate::report::Report;
 use provable_records::{DirectoryStore, Name, Schema, files};
+use provable_supervise::git::{Checkout, given};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -90,12 +90,12 @@ pub fn newest(state: &Path, commit: &str) -> Option<RedRecord> {
 /// nothing to observe (no fix, no test named, no parent).
 pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<RedRecord>, String> {
     let repository = &options.flake;
-    let message = crate::git::message(repository, commit)?;
+    let message = provable_supervise::git::message(repository, commit)?;
     let claims = provable_steps::claims::claims(&message);
     if !claims.changes.iter().any(|kind| kind == "fix") || claims.tests.is_empty() {
         return Ok(None);
     }
-    let Some(parent) = crate::git::tip(repository, &format!("{commit}^")) else {
+    let Some(parent) = provable_supervise::git::tip(repository, &format!("{commit}^")) else {
         return Ok(None);
     };
     let run = provable_steps::runs::run_id(std::time::SystemTime::now());

@@ -4,9 +4,9 @@
 //! its record is signed by that key too ([`Cosignature`]). A key is a file, a sealed one, or
 //! one the machine's hardware holds, had by name through a route.
 
-use crate::git::{git, given, told};
 use crate::refs::Publication;
 use provable_records::Schema;
+use provable_supervise::git::{git, given, told};
 use provable_trust::algorithms::{COSIGN, bare};
 use provable_trust::base64::{base64, unbase64};
 use provable_trust::hardware::Key;
@@ -105,7 +105,7 @@ impl Signer<'_> {
 /// signed commit written as Git writes one.
 pub fn sign_commit(repository: &Path, unsigned: &str, key: &Key) -> Result<String, String> {
     // What the signature is over: the commit exactly as it is without one.
-    let payload = crate::git::bytes(repository, &[], &["cat-file", "commit", unsigned])?;
+    let payload = provable_supervise::git::bytes(repository, &[], &["cat-file", "commit", unsigned])?;
     let signature = key.helper.ssh_signature(&key.handle, "git", &payload)?;
     let Some(headers) = payload.windows(2).position(|pair| pair == b"\n\n") else {
         return Err(format!(

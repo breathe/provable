@@ -15,6 +15,8 @@
 //! None of that happens when the process that called [`run`] is killed. A [`Guard`] beside
 //! the command then stops it ([`stop_left`]), and the command itself holds what it was lent
 //! ([`lend`]) for as long as any of it runs.
+//!
+//! [`git`] is Git, as every part of provable runs it.
 
 #[cfg(target_os = "macos")]
 #[path = "follow_macos.rs"]
@@ -23,6 +25,7 @@ mod follow;
 #[path = "follow_none.rs"]
 mod follow;
 
+pub mod git;
 mod guard;
 mod processor;
 mod session;

@@ -123,8 +123,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!("":
         admit answer ask asked attempt authorities binary_cache brought build change channel check claims collect
-        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging
-        landed machine nix objects offered old_runs outputs outstanding passes phases prepared print project publish reach recheck red refs report request resources root roots run
+        converge crates deploy due elsewhere evidence gate given help hint hold holds hook inline_tests inputs judging
+        landed machine nix objects offered old_runs outputs outstanding passes phases prepared print publish reach recheck red refs report request resources root roots run
         schedule shared shell signing stands status step steps subject take taken told tree turn verified
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
@@ -140,7 +140,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         modules,
         "the modules this test reads against lib.rs"
     );
-    // And one of them alone starts Git, so what it says of every call is so.
+    // None of them starts Git: `provable_supervise::git` does, so what it says of every call is so.
     let command = sources!("command/": admit authority collect deploy machine mark prove root shell show);
     let git: Vec<&str> = [("crates/provable_cli/src/main.rs", include_str!("../main.rs"))]
         .iter()
@@ -149,7 +149,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         .filter(|(_, text)| text.contains(r#"Command::new("git")"#))
         .map(|(path, _)| *path)
         .collect();
-    assert_eq!(git, ["crates/provable_cli/src/git.rs"], "who starts Git");
+    assert!(git.is_empty(), "{git:?} start Git");
     sources.extend([
         (
             "crates/provable_cli/src/deploy/attempt.rs",

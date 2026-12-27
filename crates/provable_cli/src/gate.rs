@@ -850,14 +850,14 @@ impl Gate<'_> {
         use crate::authorities::{LOCK, Lock};
         let (flake, commit) = (&self.options.flake, self.commit);
         let lock_at = |revision: &str| -> Result<Lock, String> {
-            let listed = crate::git::git(flake, &["ls-tree", revision, "--", LOCK])?;
+            let listed = provable_supervise::git::git(flake, &["ls-tree", revision, "--", LOCK])?;
             if listed.trim().is_empty() {
                 return Ok(Lock::default());
             }
-            let lock = crate::git::given(flake, &[], &["show", &format!("{revision}:{LOCK}")])?;
+            let lock = provable_supervise::git::given(flake, &[], &["show", &format!("{revision}:{LOCK}")])?;
             Lock::parse(lock.as_bytes()).map_err(|e| format!("{LOCK} at {revision}: {e}"))
         };
-        let parent = crate::git::tip(flake, &format!("{commit}^"));
+        let parent = provable_supervise::git::tip(flake, &format!("{commit}^"));
         let judged = lock_at(commit).and_then(|at_commit| {
             let at_parent = match &parent {
                 Some(parent) => lock_at(parent)?,

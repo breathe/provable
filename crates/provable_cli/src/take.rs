@@ -26,7 +26,6 @@
 //! this command's, made for the run and removed after it.
 
 use crate::channel::{FILE, names_at};
-use crate::git::{Checkout, git, is_after};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer, differed_said};
 use provable_observation::differed::{checked, differed};
@@ -35,6 +34,7 @@ use provable_steps::attempt::{Began, Effect, Ended, Open};
 use provable_steps::claims::Span;
 use provable_steps::short;
 use provable_steps::take::{Came, Found, Made, TakeRecord, Taking, Unmade, admission_of, attempts, takes};
+use provable_supervise::git::{Checkout, git, is_after};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -103,7 +103,7 @@ fn locked(lock: &str, input: &str) -> Result<(String, String), String> {
 /// The source commit `commit` stands for: itself, or, for a commit of a channel, the commit
 /// its record says was admitted. Fetched from `url` into `holding` when it is not there.
 fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, String> {
-    if !crate::git::has(holding, commit) {
+    if !provable_supervise::git::has(holding, commit) {
         git(holding, &["fetch", "--quiet", url, commit])?;
     }
     match git(holding, &["show", &format!("{commit}:{FILE}")]) {

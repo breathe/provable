@@ -384,7 +384,7 @@ fn check_begun(
     // and no step.
     let message = taken
         .commit()
-        .map(|commit| crate::git::message(&flake, commit).unwrap_or_default());
+        .map(|commit| provable_supervise::git::message(&flake, commit).unwrap_or_default());
     let mut specs = in_order(state, message.as_deref(), &chosen.specs)?;
     specs.retain(|spec| !given.contains_key(&spec.name));
     let run_dir = state.join("runs").join(run);

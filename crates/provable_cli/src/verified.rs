@@ -2,11 +2,11 @@
 //! proven there rather than what was admitted.
 
 use crate::channel::{self, Channel};
-use crate::git::{git, is_after, tip};
-use crate::project::{self, OfProject};
 use crate::refs::{Publication, push_to, record_at, say, tree_of};
 use crate::signing::{commit_signed, signed_by, signer_for};
 use provable_records::Schema;
+use provable_records::project::{self, OfProject};
+use provable_supervise::git::{git, is_after, tip};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

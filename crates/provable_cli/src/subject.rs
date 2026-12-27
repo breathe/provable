@@ -13,8 +13,8 @@
 //! that holds just what `HEAD` does was asked for as the index and is that commit, and a
 //! snapshot named by its commit's id was asked for as a commit and is still a snapshot.
 
-use crate::git::given;
 use provable_steps::runs::{Asked, Kind, Subject};
+use provable_supervise::git::given;
 use std::path::{Path, PathBuf};
 
 /// What a snapshot's commit says, with [`EMAIL`] and a date of 0: how one is told from a
@@ -135,7 +135,7 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
         }
         crate::nix::at_commit(&url, commit)
     };
-    let head = crate::git::tip(&top, "HEAD^{commit}");
+    let head = provable_supervise::git::tip(&top, "HEAD^{commit}");
     // A commit named: its tree, and whether it is a snapshot's own, which is no commit of
     // the history however it was named (a recheck names its run's by its id).
     let committed = |commit: String, asked: Asked| -> Result<Subject, String> {
