@@ -277,7 +277,12 @@ impl Nix for FakeNix {
             return Ok(Some((**subject).clone()));
         }
         let resolved = self.resolve(flake)?;
-        let Some(head) = resolved.head else {
+        // A commit named needs no `HEAD`; a reference that is no Git one is in no repository.
+        let named = match of {
+            Of::Rev(rev) if rev != "HEAD" && resolved.reference.starts_with("git+") => Some(rev.clone()),
+            _ => None,
+        };
+        let Some(head) = resolved.head.or(named) else {
             return Ok(None);
         };
         let (asked, kind, commit) = match of {

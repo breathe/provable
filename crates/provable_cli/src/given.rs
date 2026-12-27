@@ -87,6 +87,11 @@ impl Given {
         Ok(self.all(name)?.pop())
     }
 
+    /// That, or `usual` when `name` was not typed.
+    pub fn text_or(&mut self, name: &str, usual: &str) -> Result<String, String> {
+        Ok(self.text(name)?.unwrap_or_else(|| usual.to_owned()))
+    }
+
     /// The value of an option the command does not go without.
     pub fn needed(&mut self, name: &str) -> Result<String, String> {
         let value = self.text(name)?;
@@ -183,6 +188,14 @@ impl Given {
     pub fn exactly<const N: usize>(self, takes: &str) -> Result<[String; N], String> {
         let wrong = self.wrong(format!("it takes {takes}"));
         self.words()?.try_into().map_err(|_| wrong)
+    }
+
+    /// The command's first word, which it does not go without, and the rest; `what` says what
+    /// the first is.
+    pub fn one_and_more(self, what: &str) -> Result<(String, Vec<String>), String> {
+        let wrong = self.wrong(format!("it needs {what}"));
+        let mut words = self.words()?.into_iter();
+        Ok((words.next().ok_or(wrong)?, words.collect()))
     }
 
     /// The command's own word when it has one and no other; `takes` says what it is.

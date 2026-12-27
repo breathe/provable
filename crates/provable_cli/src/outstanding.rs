@@ -183,10 +183,7 @@ fn asked(place: &Place, target: &str, request: &Standing, system: &str, name: &s
     let after = |at: &str| provable_steps::millis(at).is_some_and(|at| at / 1000 >= request.made);
     Ok(match answers.last().filter(|answer| after(&answer.at)) {
         Some(answer) => {
-            let unmet = answer
-                .unmet
-                .iter()
-                .find(|unmet| unmet.kind == "check" && unmet.name == name);
+            let unmet = answer.unmet_of("check", name);
             State::Refused {
                 at: answer.at.clone(),
                 why: unmet.map_or_else(
@@ -236,12 +233,11 @@ fn last_passed(
             for step in steps.iter().filter(|step| names(&request.checks, &step.name)) {
                 let answers =
                     place.and_then(|place| place.answers(&options.target, request.about(), &step.system).ok());
-                let met = answers.iter().flatten().last().is_some_and(|answer| {
-                    !answer
-                        .unmet
-                        .iter()
-                        .any(|unmet| unmet.kind == "check" && unmet.name == step.name)
-                });
+                let met = answers
+                    .iter()
+                    .flatten()
+                    .last()
+                    .is_some_and(|answer| answer.unmet_of("check", &step.name).is_none());
                 if met {
                     passed.insert((step.system.clone(), step.name.clone()));
                 }

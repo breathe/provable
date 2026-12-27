@@ -1,7 +1,7 @@
 //! `show`, `sample` and `converge`: what was recorded, read and said.
 
 use crate::{Done, NOT_NOW, ended, say, zero_if};
-use provable_cli::asked::{ChangeAsked, ShowAsked, told_to_look};
+use provable_cli::asked::{ChangeAsked, ShowAsked};
 use provable_cli::deploy;
 use provable_cli::gate::GateOptions;
 use provable_cli::nix::NixCli;
@@ -228,19 +228,14 @@ fn show_change(asked: ChangeAsked) -> Done {
     Ok(zero_if(matches!(found.stands, State::Done)))
 }
 
-pub fn converge(cache: Option<PathBuf>, machines: Vec<String>, hints: Vec<String>, wait: u64, json: bool) -> Done {
+pub fn converge(cache: PathBuf, machines: Vec<String>, hints: Vec<String>, wait: u64, json: bool) -> Done {
     use provable_cli::change::State;
     use provable_cli::converge;
     let options = converge::Options {
-        cache: cache
-            .or_else(provable_cli::cache::CacheConfig::default_root)
-            .ok_or("this machine has no cache folder: say where with --cache")?,
+        cache,
         deploy: deploy::default_root(),
         machines,
-        hints: match hints.is_empty() {
-            true => told_to_look(),
-            false => hints,
-        },
+        hints,
         wait: std::time::Duration::from_secs(wait),
     };
     let found = converge::wait(&options, &mut |line| eprintln!("{line}"));

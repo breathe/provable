@@ -99,6 +99,23 @@ pub fn left_out(flake: &Path, subject: &Subject) -> Vec<String> {
         .collect()
 }
 
+/// The commit of the repository's history that was `found` in the folder `flake`, for what
+/// admits one. A snapshot provable made of a working tree or an index is none, by whatever
+/// name it was given.
+pub fn judged(flake: &Path, found: Option<Subject>) -> Result<Subject, String> {
+    match found {
+        None => Err(format!(
+            "{} is not in a Git repository, so it has no commit to admit",
+            flake.display()
+        )),
+        Some(subject) if !subject.is_commit() => Err(format!(
+            "the gate judges a commit, and this is {}: commit it, then admit",
+            subject.said()
+        )),
+        Some(subject) => Ok(subject),
+    }
+}
+
 /// The subject `of` names for the flake in the folder `flake`, taken now; none when the
 /// folder is in no Git repository, which is then evaluated as a path.
 pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {

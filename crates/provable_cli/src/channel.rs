@@ -1065,6 +1065,47 @@ pub fn bring(holding: &Path, url: &str, target: &str) -> Result<Option<String>, 
     Ok(Some(at))
 }
 
+/// A channel, as whoever takes from it or deploys it follows it.
+pub struct Followed<'a> {
+    pub url: &'a str,
+    pub target: &'a str,
+    /// The keys its commits must be signed by, as [`not_signed`] reads them, and the project
+    /// its record must name; each with what the follower calls it.
+    pub signed_by: (&'a [String], &'a str),
+    pub project: (&'a str, &'a str),
+    /// What the follower then does not do.
+    pub refusal: &'a str,
+}
+
+impl Followed<'_> {
+    /// The channel's newest commit, brought into `holding`, and what it names: refused unless
+    /// it is signed as the follower asks and is the project's. `None` when it has never been
+    /// published. Where a co-signing key is pinned its signature is required too, so whoever
+    /// breaks the classical key alone moves nothing.
+    pub fn read(&self, holding: &Path) -> Result<Option<(String, Names)>, String> {
+        let Some(at) = bring(holding, self.url, self.target)? else {
+            return Ok(None);
+        };
+        let refused = |why: String, option: &str| Err(self.refused(&at, &format!("which {why} ({option})")));
+        let (keys, option) = self.signed_by;
+        if let Some(why) = not_signed(holding, self.target, &at, keys)? {
+            return refused(why, option);
+        }
+        let names = names_at(holding, &at)?;
+        let (project, option) = self.project;
+        if let Some(why) = crate::project::refused(project, names.project.as_deref()) {
+            return refused(why, option);
+        }
+        Ok(Some((at, names)))
+    }
+
+    /// That the channel names its commit `at`, and why the follower does not follow it there.
+    pub fn refused(&self, at: &str, why: &str) -> String {
+        let (reference, url, refusal) = (reference(self.target), self.url, self.refusal);
+        format!("{reference} of {url} names {at}, {why}; {refusal}")
+    }
+}
+
 /// Bring the channels published in the repository at `address` into `repository`, beside its
 /// own and never over them, and name each ref brought with the target it is of.
 pub fn channels_of(repository: &Path, address: &str) -> Result<Vec<(String, String)>, String> {

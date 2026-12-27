@@ -469,18 +469,8 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
             // can read the repository: how it ended, in commits and check names.
             let said = provable_cli::gate::say_taken(
                 &NixCli,
-                &GateOptions {
-                    flake: taking.flake.clone(),
-                    state: taking.state.clone(),
-                    target: options.target.clone(),
-                    commit: None,
-                    cache: options.binary_cache.clone(),
-                    cache_root: options.cache.root.clone(),
-                    wait: Default::default(),
-                    wait_poll: Default::default(),
-                    publish: false,
-                    hints: vec![],
-                },
+                (&taking.flake, &options.target),
+                &options.binary_cache.routes,
                 &provable_cli::taken::Took::from(&record),
             );
             match said {
@@ -623,13 +613,8 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
         provable_cli::subject::Of::Rev(rev) => rev.clone(),
         _ => "HEAD".to_owned(),
     };
-    let subject =
-        provable_cli::subject::take(&options.flake, &provable_cli::subject::Of::Rev(asked))?.ok_or_else(|| {
-            format!(
-                "{} is not in a Git repository, so it has no commit to admit",
-                options.flake.display()
-            )
-        })?;
+    let found = provable_cli::subject::take(&options.flake, &provable_cli::subject::Of::Rev(asked))?;
+    let subject = provable_cli::subject::judged(&options.flake, found)?;
     // Said first as well as by the gate: until it lands, the message can be amended.
     if let Ok(Some(said)) = provable_cli::claims::unread_of(&options.flake, &subject.commit) {
         println!("claims: warning: {said}");

@@ -89,12 +89,8 @@ impl Required {
 
 /// The checks `target` requires of this machine's system, in the flake at `reference`.
 pub fn required_checks(nix: &dyn Nix, reference: &str, target: &str) -> Result<Required, String> {
-    let targets = nix.targets(reference)?;
-    let Some(declared) = targets.get(target) else {
-        let known: Vec<_> = targets.keys().collect();
-        return Err(format!("no target named {target:?}; the flake declares {known:?}"));
-    };
-    Ok(Required::of(declared, &nix.system()?))
+    let declared = Target::named(nix.targets(reference)?, target)?;
+    Ok(Required::of(&declared, &nix.system()?))
 }
 
 /// Run red for `commit` (`crate::red`): what it found is recorded, for whoever judges next.
@@ -168,17 +164,7 @@ fn commit_asked(nix: &dyn Nix, options: &AdmitOptions) -> Result<Subject, String
         Of::Taken(subject) if subject.is_commit() => Of::Taken(subject.clone()),
         Of::Taken(_) => return Err("the gate judges a commit, not a snapshot: commit it, then admit".into()),
     };
-    match nix.subject(&options.flake, &asked)? {
-        None => Err(format!(
-            "{} is not in a Git repository, so it has no commit to admit",
-            options.flake.display()
-        )),
-        Some(subject) if !subject.is_commit() => Err(format!(
-            "the gate judges a commit, and this is {}: commit it, then admit",
-            subject.said()
-        )),
-        Some(subject) => Ok(subject),
-    }
+    crate::subject::judged(&options.flake, nix.subject(&options.flake, &asked)?)
 }
 
 /// One stage of an admission.
@@ -361,14 +347,7 @@ pub fn admit(
 ) -> Result<Came, String> {
     let subject = commit_asked(nix, options)?;
     let commit = subject.commit.as_str();
-    let targets = nix.targets(&subject.reference)?;
-    let Some(target) = targets.get(&options.target) else {
-        let known: Vec<_> = targets.keys().collect();
-        return Err(format!(
-            "no target named {:?}; the flake declares {known:?}",
-            options.target
-        ));
-    };
+    let target = &Target::named(nix.targets(&subject.reference)?, &options.target)?;
     let system = nix.system()?;
 
     // Before anything runs: a commit off the line of its channel or its branch cannot be

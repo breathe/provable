@@ -221,25 +221,17 @@ fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, S
 
     let reference = crate::channel::reference(&options.channel);
     let holding = folder.join(format!("{}.git", options.input));
-    let Some(channel_commit) = crate::channel::bring(&holding, &url, &options.channel)? else {
+    let followed = crate::channel::Followed {
+        url: &url,
+        target: &options.channel,
+        signed_by: (&options.signed_by, "--signed-by"),
+        project: (&options.project, "--project"),
+        refusal: "not taking it",
+    };
+    let Some((channel_commit, names)) = followed.read(&holding)? else {
         return Ok(Err(Took::NoChannel { url, reference }));
     };
-    let refused = |why: String, option: &str| {
-        Err(format!(
-            "{reference} of {url} names {channel_commit}, which {why} ({option}); not taking it"
-        ))
-    };
-    // As a deployment that asks a channel requires it: the SSH signature on the channel's
-    // commit by a key named for it, and, where a co-signing key is named, its post-quantum
-    // co-signature too. Whoever breaks the classical key alone moves nothing taken here.
-    if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
-        return refused(why, "--signed-by");
-    }
-    let named = names_at(&holding, &channel_commit)?;
-    if let Some(why) = crate::project::refused(&options.project, named.project.as_deref()) {
-        return refused(why, "--project");
-    }
-    let commit = named.commit;
+    let commit = names.commit;
     Ok(Ok(Reading {
         branch_at,
         url,

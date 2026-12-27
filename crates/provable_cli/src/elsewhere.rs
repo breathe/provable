@@ -218,12 +218,7 @@ impl Heard {
     fn explain(&self, requirement: &mut Requirement, local_system: &str) {
         let system = &requirement.system;
         let answer = self.answered.get(system);
-        let told = answer.and_then(|answer| {
-            answer
-                .unmet
-                .iter()
-                .find(|unmet| unmet.kind == requirement.kind && unmet.name == requirement.name)
-        });
+        let told = answer.and_then(|answer| answer.unmet_of(&requirement.kind, &requirement.name));
         if let Some(unmet) = told {
             requirement.why = Some(format!(
                 "the machine of {system} that was asked says it is not met there: {}",
@@ -329,11 +324,7 @@ impl Elsewhere<'_> {
             anew.extend(self.read_before(system).map(|read| (system.clone(), read)));
         }
         self.again.extend(anew.iter().cloned());
-        let after: Vec<String> = self
-            .again
-            .iter()
-            .map(|(system, (_, refusal))| format!("{system} refused it at {}", refusal.at))
-            .collect();
+        let after: Vec<String> = self.again.values().map(|(_, refusal)| refusal.refused()).collect();
         let asked = signers(&self.options.cache.routes, self.target).and_then(|signers| {
             ask(
                 &self.options.flake,

@@ -652,6 +652,16 @@ impl Answer {
         .into_bytes()
     }
 
+    /// What it says of the requirement `name`, when it says that is not met.
+    pub fn unmet_of(&self, kind: &str, name: &str) -> Option<&Unmet> {
+        self.unmet.iter().find(|unmet| unmet.kind == kind && unmet.name == name)
+    }
+
+    /// Itself, as a request made after it names it.
+    pub fn refused(&self) -> String {
+        format!("{} refused it at {}", self.system, self.at)
+    }
+
     /// One line of what is unmet, for a person.
     pub fn said(&self) -> String {
         self.unmet

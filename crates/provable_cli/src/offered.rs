@@ -97,23 +97,27 @@ pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
 /// in words for whoever reads the deployment's status.
 pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     let reference = crate::channel::reference(&from.target);
-    let url = &from.url;
     let holding = dir.join("channel.git");
-    let Some(at) = crate::channel::bring(&holding, url, &from.target)? else {
+    let followed = crate::channel::Followed {
+        url: &from.url,
+        target: &from.target,
+        signed_by: (&from.signed_by, "signedBy"),
+        project: (&from.project, "project"),
+        refusal: "not deploying it",
+    };
+    let Some((at, _)) = followed.read(&holding)? else {
         return Ok(None);
     };
-    let names = format!("{reference} of {url} names {at}");
-    if let Some(why) = crate::channel::not_signed(&holding, &from.target, &at, &from.signed_by)? {
-        return Err(format!("{names}, which {why} (signedBy); not deploying it"));
-    }
     // Forward only, as the gate moves it.
+    let backward = |why: &str| {
+        let anyway = format!(" (to accept it all the same, remove {})", holding.display());
+        Err(followed.refused(&at, why) + &anyway)
+    };
     let accepted = tip(&holding, ACCEPTED);
     if let Some(accepted) = accepted.as_deref().filter(|accepted| *accepted != at) {
         if !is_after(&holding, accepted, &at) {
-            return Err(format!(
-                "{names}, which does not come after {accepted}, the commit last accepted; not deploying it (to \
-                 accept it all the same, remove {})",
-                holding.display()
+            return backward(&format!(
+                "which does not come after {accepted}, the commit last accepted"
             ));
         }
         // And by the co-signed count, which only a later move has more of.
@@ -121,24 +125,20 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
         if let (Some(before), Some(now)) = (moves(accepted), moves(&at))
             && now <= before
         {
-            return Err(format!(
-                "{names}, co-signed as move {now} of the channel, and move {before} was accepted already; not \
-                 deploying it (to accept it all the same, remove {})",
-                holding.display()
+            return backward(&format!(
+                "co-signed as move {now} of the channel, and move {before} was accepted already"
             ));
         }
     }
     let channel: Channel = record_at(&holding, &at, FILE).map_err(|e| format!("{reference}: {e}"))?;
-    if let Some(why) = crate::project::refused(&from.project, channel.project.as_deref()) {
-        return Err(format!("{names}, which {why} (project); not deploying it"));
-    }
     let offers = channel.systems.get(&from.system).map(|system| &system.offers);
     let Some(offer) = offers.and_then(|offers| offers.get(&from.offer)) else {
         let there: Vec<&str> = offers
             .map(|offers| offers.keys().map(String::as_str).collect())
             .unwrap_or_default();
         return Err(format!(
-            "{names} (the admitted commit {}), which offers {} no {:?}; it offers: {}",
+            "{reference} of {} names {at} (the admitted commit {}), which offers {} no {:?}; it offers: {}",
+            from.url,
             channel.commit,
             from.system,
             from.offer,

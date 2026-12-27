@@ -9,7 +9,7 @@
 use crate::gate::{GateOptions, target_at};
 use crate::nix::Nix;
 use crate::request;
-use crate::shared::place_of;
+use crate::shared::{Answer, place_of};
 use crate::signing::signers;
 use provable_judgement::declared::Target;
 use std::collections::BTreeMap;
@@ -76,7 +76,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
                 answers
                     .last()
                     .filter(|answer| !answer.unmet.is_empty())
-                    .map(|answer| format!("{system} refused it at {}", answer.at)),
+                    .map(Answer::refused),
             );
         }
     }

@@ -132,7 +132,7 @@ pub enum Request {
     /// What was recorded, read and printed.
     Show(ShowAsked),
     Converge {
-        cache: Option<PathBuf>,
+        cache: PathBuf,
         machines: Vec<String>,
         hints: Vec<String>,
         wait: u64,
@@ -608,7 +608,7 @@ fn hints(given: &mut Given) -> Result<Vec<String>, String> {
 }
 
 /// The machines this one is told to tell.
-pub fn told_to_look() -> Vec<String> {
+fn told_to_look() -> Vec<String> {
     told(HINTS_VARIABLE)
         .unwrap_or_default()
         .split(',')
@@ -757,8 +757,8 @@ fn admit(mut given: Given, brief: &mut bool) -> Result<Request, String> {
         let looking = crate::landed::Options {
             flake: options.flake.clone(),
             state: options.state.clone(),
-            remote: given.text("--remote")?.unwrap_or_else(|| "origin".into()),
-            branch: given.text("--branch")?.unwrap_or_else(|| "main".into()),
+            remote: given.text_or("--remote", "origin")?,
+            branch: given.text_or("--branch", "main")?,
             now: now() as i64,
         };
         given.nothing_more()?;
@@ -782,9 +782,9 @@ fn take(mut given: Given, brief: &mut bool) -> Result<Request, String> {
         state: options.state.clone(),
         input: String::new(),
         target: String::new(),
-        branch: given.text("--branch")?.unwrap_or_else(|| "main".into()),
-        remote: given.text("--remote")?.unwrap_or_else(|| "origin".into()),
-        channel: given.text("--channel")?.unwrap_or_else(|| "main".into()),
+        branch: given.text_or("--branch", "main")?,
+        remote: given.text_or("--remote", "origin")?,
+        channel: given.text_or("--channel", "main")?,
         signed_by: given.all("--signed-by")?,
         project: String::new(),
     };
@@ -844,10 +844,9 @@ fn ask(mut given: Given) -> Result<Request, String> {
     let mut options = of_commit(&mut given, flake, state, cache_root(None)?)?;
     options.hints = hints(&mut given)?;
     let withdraws = given.flag("--withdraw");
-    let target = given.wrong("it takes a target");
-    let mut words = given.words()?.into_iter();
-    options.target = words.next().ok_or(target)?;
-    Ok(Request::Ask(options, words.collect(), withdraws))
+    let (target, checks) = given.one_and_more("a target")?;
+    options.target = target;
+    Ok(Request::Ask(options, checks, withdraws))
 }
 
 fn gate(mut given: Given) -> Result<Request, String> {
@@ -863,7 +862,7 @@ fn gate(mut given: Given) -> Result<Request, String> {
         inputs.push(GateInput {
             name,
             project,
-            channel: said.text("--channel")?.unwrap_or_else(|| "main".into()),
+            channel: said.text_or("--channel", "main")?,
             signed_by: said.all("--signed-by")?,
         });
         given.take_back(said);
@@ -875,9 +874,9 @@ fn gate(mut given: Given) -> Result<Request, String> {
     }
     let turn = GateTurn {
         flake: flake(&mut given)?,
-        remote: given.text("--remote")?.unwrap_or_else(|| "origin".into()),
-        branch: given.text("--branch")?.unwrap_or_else(|| "main".into()),
-        target: given.text("--target")?.unwrap_or_else(|| "main".into()),
+        remote: given.text_or("--remote", "origin")?,
+        branch: given.text_or("--branch", "main")?,
+        target: given.text_or("--target", "main")?,
         wait: given.seconds("--wait")?,
         inputs,
     };
@@ -904,9 +903,9 @@ fn status(mut given: Given) -> Result<ShowAsked, String> {
 
 fn converge(mut given: Given) -> Result<Request, String> {
     let request = Request::Converge {
-        cache: given.path("--cache")?,
+        cache: cache_root(given.path("--cache")?)?,
         machines: given.all("--machine")?,
-        hints: given.all("--hint")?,
+        hints: hints(&mut given)?,
         wait: given.seconds("--wait")?.unwrap_or(0),
         json: given.flag("--json"),
     };
@@ -918,9 +917,9 @@ fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
     match view {
         "change" | "board" => {
             let board = view == "board";
-            let flake = flake(&mut given)?;
+            let (flake, state) = place(&mut given)?;
             Ok(ShowAsked::Change(ChangeAsked {
-                state: state(&mut given, &flake)?,
+                state,
                 flake,
                 cache: given.path("--cache")?,
                 target: given.text("--target")?,
@@ -952,10 +951,9 @@ fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
         }
         "taken" => {
             let json = given.flag("--json");
-            let input = given.wrong("it needs a flake input");
-            let mut words = given.words()?.into_iter();
+            let (input, words) = given.one_and_more("a flake input")?;
             Ok(ShowAsked::Taken {
-                input: words.next().ok_or(input)?,
+                input,
                 folders: folders(words),
                 json,
             })
@@ -1080,9 +1078,9 @@ fn sample(mut given: Given) -> Result<Request, String> {
 
 /// What running or updating checks by hand is given.
 fn run(given: &mut Given) -> Result<RunOptions, String> {
-    let flake = flake(given)?;
+    let (flake, state) = place(given)?;
     Ok(RunOptions {
-        state: state(given, &flake)?,
+        state,
         flake,
         check: String::new(),
         command: vec![],
@@ -1186,7 +1184,6 @@ fn machine(command: &str, mut given: Given) -> Result<Request, String> {
             }
         }
         "answer" => {
-            let mut turn = turn(&mut given)?;
             let state = given.path("--state")?.or_else(|| machine_state("prove"));
             let mut proves = crate::answer::Proves {
                 name: String::new(),
@@ -1196,12 +1193,11 @@ fn machine(command: &str, mut given: Given) -> Result<Request, String> {
                 signed_by: given.all("--signed-by")?,
                 state: state.ok_or_else(|| given.wrong("HOME is not set"))?,
                 provable: std::env::current_exe().map_err(|error| given.wrong(error))?,
-                turn: turn.clone(),
+                turn: turn(&mut given)?,
             };
             proves.name = job(given)?;
-            turn.name = format!("prove-{}", proves.name);
-            turn.asked = true;
-            proves.turn = turn;
+            proves.turn.name = format!("prove-{}", proves.name);
+            proves.turn.asked = true;
             Ok(Request::Answer(proves))
         }
         "turn" => {

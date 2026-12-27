@@ -244,6 +244,14 @@ pub struct Target {
 }
 
 impl Target {
+    /// Of the `targets` a flake declares, the one `name` names.
+    pub fn named(mut targets: BTreeMap<String, Target>, name: &str) -> Result<Target, String> {
+        targets.remove(name).ok_or_else(|| {
+            let known: Vec<_> = targets.keys().collect();
+            format!("no target named {name:?}; the flake declares {known:?}")
+        })
+    }
+
     /// Whether the target has a channel: it offers something for a system, or gives its
     /// admitted commit's own outputs (`channelSource`), which is a channel by itself.
     pub fn has_channel(&self) -> bool {

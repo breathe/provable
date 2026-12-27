@@ -15,11 +15,11 @@ use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Published};
 use crate::elsewhere::{Elsewhere, Waited};
 use crate::judging::{Judging, Passed, names};
-use crate::nix::{Nix, at_commit};
+use crate::nix::Nix;
 use crate::publish::{ToPublish, publish};
 use crate::shared::{Reached, Shared, Sharing, place_in, share};
 use crate::signing::{pass_signer, signers};
-use provable_judgement::declared::Offered;
+use provable_judgement::declared::{Offered, Target};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, HeldBuild, Requirement, SharedFrom, WaitedFor, admits, judge_authorities,
     judge_build, judge_build_offer, judge_check_offer, judge_claims, judge_lock,
@@ -165,62 +165,18 @@ pub fn gate_for(nix: &dyn Nix, options: &GateOptions, caller: Caller) -> Result<
     Ok(report)
 }
 
-/// The commit a gate is asked of, by its id, whatever name it was given; what it is of the
-/// repository; and the flake at it.
-type Asked = (String, Option<runs::Subject>, String);
-
-fn asked_of(nix: &dyn Nix, options: &GateOptions) -> Result<Asked, String> {
-    let resolved = nix.resolve(&options.flake)?;
-    let commit = match (&options.commit, &resolved.head) {
-        (Some(commit), _) => commit.clone(),
-        (None, Some(head)) => head.clone(),
-        (None, None) => {
-            return Err(format!(
-                "{} is not in a Git repository, so it has no commit to admit",
-                options.flake.display()
-            ));
-        }
-    };
-    if !resolved.reference.starts_with("git+") {
-        return Err(format!(
-            "{} is not in a Git repository ({}), so it has no commit to admit",
-            options.flake.display(),
-            resolved.reference
-        ));
-    }
-    // A snapshot provable made of a working tree or an index is no commit of the history,
-    // by whatever name it was given (docs/design.md, A run's subject).
-    let subject = nix.subject(&options.flake, &crate::subject::Of::Rev(commit.clone()))?;
-    if let Some(snapshot) = subject.as_ref().filter(|subject| !subject.is_commit()) {
-        return Err(format!(
-            "the gate judges a commit, and this is {}: commit it, then admit",
-            snapshot.said()
-        ));
-    }
-    // From here the commit is its id, whatever name it was given: Nix takes no other, and
-    // the records and the channel name what was judged, not a branch that moves.
-    let commit = subject.as_ref().map_or(commit, |subject| subject.commit.clone());
-    let at = at_commit(&resolved.reference, &commit);
-    Ok((commit, subject, at))
+/// The commit a gate is asked of: the one `HEAD` names unless another is named.
+fn asked_of(nix: &dyn Nix, options: &GateOptions) -> Result<runs::Subject, String> {
+    let commit = options.commit.clone().unwrap_or_else(|| "HEAD".to_owned());
+    let found = nix.subject(&options.flake, &crate::subject::Of::Rev(commit))?;
+    crate::subject::judged(&options.flake, found)
 }
 
-/// The target `options` names, as the flake declares it at `at`, once a record can be named
-/// for it.
-fn declared_at(
-    nix: &dyn Nix,
-    options: &GateOptions,
-    commit: &str,
-    at: &str,
-) -> Result<provable_judgement::declared::Target, String> {
-    let mut targets = nix.targets(at)?;
-    let Some(target) = targets.remove(&options.target) else {
-        return Err(format!(
-            "no target named {:?} at {commit}; the flake declares {:?}",
-            options.target,
-            targets.keys().collect::<Vec<_>>()
-        ));
-    };
-    for (what, text) in [("target", options.target.as_str()), ("commit", commit)] {
+/// The target `options` names, as the flake declares it at `subject`, once a record can be
+/// named for it.
+fn declared_at(nix: &dyn Nix, options: &GateOptions, subject: &runs::Subject) -> Result<Target, String> {
+    let target = Target::named(nix.targets(&subject.reference)?, &options.target)?;
+    for (what, text) in [("target", &options.target), ("commit", &subject.commit)] {
         if text.contains('/') || Name::new(text).is_err() {
             return Err(format!("{what} {text:?} cannot name a record"));
         }
@@ -232,7 +188,7 @@ fn declared_at(
 /// A gate that publishes nothing makes its own system's part for a gate elsewhere, which is
 /// the one that waits: were both to wait, each for the other's passes before sharing its own,
 /// neither would have them until one gave up. So it never waits, and never asks.
-fn waits(options: &GateOptions, target: &provable_judgement::declared::Target) -> Duration {
+fn waits(options: &GateOptions, target: &Target) -> Duration {
     match (options.publish, options.wait) {
         (false, _) => Duration::ZERO,
         (true, Some(told)) => told,
@@ -242,7 +198,7 @@ fn waits(options: &GateOptions, target: &provable_judgement::declared::Target) -
 
 /// Whether the gate may ask another machine for a check: it waits, and `target` requires one
 /// of a system that is not `local`.
-pub fn may_ask(options: &GateOptions, target: &provable_judgement::declared::Target, local: &str) -> bool {
+pub fn may_ask(options: &GateOptions, target: &Target, local: &str) -> bool {
     let mut checks = target.checks.iter();
     !waits(options, target).is_zero() && checks.any(|(system, checks)| system != local && !checks.is_empty())
 }
@@ -365,17 +321,18 @@ fn opened<T>(
     nix: &dyn Nix,
     options: &GateOptions,
     stop: Option<&AtomicBool>,
-    then: impl FnOnce(Opened, Option<runs::Subject>) -> Result<T, String>,
+    then: impl FnOnce(Opened, &runs::Subject) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (commit, subject, at) = asked_of(nix, options)?;
-    let target = &declared_at(nix, options, &commit, &at)?;
+    let subject = asked_of(nix, options)?;
+    let (commit, at) = (subject.commit.as_str(), subject.reference.as_str());
+    let target = &declared_at(nix, options, &subject)?;
     let state = provable_observation::sample::state_folder(&options.state)?;
     let store = crate::passes::Records::new(&state, &options.cache_root);
 
     let local_system = nix.system()?;
     let builds = Evaluated {
         nix,
-        at: &at,
+        at,
         systems: Default::default(),
     };
     // Where passes are shared, when the target pins keys for them: beside the builds, in the
@@ -390,8 +347,8 @@ fn opened<T>(
     let records = Shared::new(&store, place);
     let judging = Judging {
         nix,
-        at: &at,
-        commit: &commit,
+        at,
+        commit,
         target,
         local_system: &local_system,
         store: &store,
@@ -405,7 +362,7 @@ fn opened<T>(
         options,
         stop,
         target,
-        commit: &commit,
+        commit,
         local_system: &local_system,
         state: &state,
         place,
@@ -419,7 +376,7 @@ fn opened<T>(
         nix,
         options,
         target,
-        commit: &commit,
+        commit,
         local_system: &local_system,
         state: &state,
         store: &store,
@@ -433,7 +390,7 @@ fn opened<T>(
         sharing: sharing.as_ref(),
         records: &records,
     };
-    then(opened, subject)
+    then(opened, &subject)
 }
 
 /// Ask now for what the gate would ask for once this machine's own part is done, so that the
@@ -471,7 +428,7 @@ pub fn judge(
 }
 
 /// Wait for what other machines are to prove, decide, and record the answer.
-fn decided(opened: Opened, subject: Option<runs::Subject>, request: Option<&str>) -> Result<GateReport, String> {
+fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Result<GateReport, String> {
     let Opened {
         mut gate,
         judging,
@@ -517,9 +474,8 @@ fn decided(opened: Opened, subject: Option<runs::Subject>, request: Option<&str>
     let shared = gate.share(sharing, records);
     let answered = gate.answer(sharing, request, &admission);
     // Looked for once the commit is judged, so it can have had no say in that.
-    let earlier = subject.as_ref().and_then(|subject| {
-        provable_observation::earlier::earlier(state, commit, &subject.tree, local_system, &admission.requirements)
-    });
+    let earlier =
+        provable_observation::earlier::earlier(state, commit, &subject.tree, local_system, &admission.requirements);
     Ok(GateReport {
         earlier,
         claims,
@@ -545,7 +501,7 @@ fn decided(opened: Opened, subject: Option<runs::Subject>, request: Option<&str>
 
 /// The next step of each list of keys the target pins on its way to post-quantum keys;
 /// `built` are those a required build must be signed by.
-fn next_keys(options: &GateOptions, target: &provable_judgement::declared::Target, built: &[String]) -> Vec<String> {
+fn next_keys(options: &GateOptions, target: &Target, built: &[String]) -> Vec<String> {
     let algorithms = |keys: &[String]| -> Vec<String> {
         keys.iter()
             .map(|key| provable_observation::audit::algorithm_of(key))
@@ -615,7 +571,7 @@ struct Built {
 struct Gate<'a> {
     nix: &'a dyn Nix,
     options: &'a GateOptions,
-    target: &'a provable_judgement::declared::Target,
+    target: &'a Target,
     commit: &'a str,
     local_system: &'a str,
     state: &'a Path,
@@ -1016,37 +972,25 @@ impl Gate<'_> {
 }
 
 /// The commit `options` names, by its id; the flake at it; and the target as it declares it.
-pub(crate) fn target_at(
-    nix: &dyn Nix,
-    options: &GateOptions,
-) -> Result<(String, String, provable_judgement::declared::Target), String> {
-    let (commit, _, at) = asked_of(nix, options)?;
-    let target = declared_at(nix, options, &commit, &at)?;
-    Ok((commit, at, target))
+pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String, String, Target), String> {
+    let subject = asked_of(nix, options)?;
+    let target = declared_at(nix, options, &subject)?;
+    Ok((subject.commit, subject.reference, target))
 }
 
 /// Say how a take ended where the repository's channel is published: on its taken ref for
-/// the input, signed as its channel is (`crate::taken::publish`). Nothing is said
-/// by a repository whose target names no `channelRemote`, which publishes nowhere: none.
+/// the input, signed as its channel is (`crate::taken::publish`), as the checkout at `flake`
+/// declares `target` now. Nothing is said by a repository whose target names no
+/// `channelRemote`, which publishes nowhere: none.
 pub fn say_taken(
     nix: &dyn Nix,
-    options: &GateOptions,
+    (flake, target): (&Path, &str),
+    routes: &provable_trust::Routes,
     took: &crate::taken::Took,
 ) -> Result<Option<crate::taken::TookSaid>, String> {
-    // The flake as the take's commit has it, when the gate was given one, and not as the
-    // checkout has become.
-    let resolved = nix.resolve(&options.flake)?;
-    let reference = match &options.commit {
-        Some(commit) => at_commit(&resolved.reference, commit),
-        None => resolved.reference,
-    };
-    let targets = nix.targets(&reference)?;
-    let Some(target) = targets
-        .get(&options.target)
-        .filter(|target| target.channel_remote.is_some())
-    else {
+    let targets = nix.targets(&nix.resolve(flake)?.reference)?;
+    let Some(target) = targets.get(target).filter(|target| target.channel_remote.is_some()) else {
         return Ok(None);
     };
-    let signers = signers(&options.cache.routes, target)?;
-    crate::taken::publish(&options.flake, took, &signers.publication(target)).map(Some)
+    crate::taken::publish(flake, took, &signers(routes, target)?.publication(target)).map(Some)
 }
