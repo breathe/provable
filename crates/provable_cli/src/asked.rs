@@ -1,21 +1,33 @@
 //! What was typed, read into a [`Request`] and carried out by the command (main.rs).
-//! [`USAGE`] lists every command and its options, and each command's options are taken in one
-//! function here; what they do and how the command exits is its help (help.rs).
+//! [`USAGE`] lists every command and its options. Each command's options are taken in one
+//! function, here or in the file of its group; what they do and how the command exits is its
+//! help (help.rs).
+
+mod authority;
+mod deploy;
+mod machine;
+mod root;
+mod shell;
+mod show;
+
+pub use authority::AuthorityAsked;
+pub use deploy::DeployRequest;
+pub use machine::{CollectedCache, ServiceAsked, ServiceRequest};
+pub use root::{RootAsked, RootRemote};
+pub use shell::ShellAsked;
+pub use show::{ChangeAsked, ShowAsked};
 
 use crate::admit::AdmitOptions;
 use crate::binary_cache::CacheOverride;
 use crate::build::BuildOptions;
 use crate::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use crate::check::Options;
-use crate::deploy::{self, Deployment, RunOptions as DeployRunOptions, WaitOptions};
 use crate::gate::GateOptions;
 use crate::given::Given;
-use crate::hook::Format;
 use crate::machine::told;
 use crate::run::RunOptions;
 use crate::subject::Of;
 use provable_observation::observer::Asked;
-use provable_steps::machine_state;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -203,212 +215,6 @@ pub enum Request {
     },
 }
 
-/// `provable authority …`.
-pub enum AuthorityAsked {
-    /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
-    Make {
-        make_key: bool,
-        /// For `make-key`: the kind of key, when not the hardware's first kind.
-        algorithm: Option<String>,
-        /// For `make-key`: a key that signs only once its holder is present, each time.
-        presence: bool,
-        helper: Option<PathBuf>,
-        out: PathBuf,
-    },
-    /// Make the declared keys this machine holds, and put their public keys in the lock.
-    Sync {
-        flake: PathBuf,
-        routes: Option<String>,
-        machine: String,
-        /// Make the keys and leave the lock as it is.
-        keys_only: bool,
-    },
-    /// Endorse a key in the lock with one it trusts.
-    Endorse {
-        flake: PathBuf,
-        routes: Option<String>,
-        name: String,
-        by: String,
-    },
-    /// Print a hardware key's public half as a JSON Web Key, for a vault's provider.
-    Jwk { name: String, routes: Option<String> },
-    /// Report what this machine can act as beside what the flake asks for; change nothing.
-    Audit {
-        routes: Option<String>,
-        flake: PathBuf,
-        state: Option<PathBuf>,
-        /// Fail when a replaceable mechanism is still in use.
-        check: bool,
-    },
-    /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
-    With {
-        name: String,
-        routes: Option<String>,
-        command: Vec<String>,
-    },
-    /// Sign what Git asks to have signed, as an authority whose key the hardware holds.
-    Git {
-        name: String,
-        routes: Option<String>,
-        asked: Vec<String>,
-    },
-}
-
-/// `provable show …`, and `provable status`.
-pub enum ShowAsked {
-    /// Where one change stands: `show change`.
-    Change(ChangeAsked),
-    /// Where the time of the checks recorded in a state folder goes, or what each run of
-    /// one of them cost.
-    Costs {
-        check: Option<String>,
-        state: PathBuf,
-        runs: usize,
-        json: bool,
-    },
-    /// How right each check's key has been, from what a state folder recorded.
-    Keys { state: PathBuf, runs: usize, json: bool },
-    /// Where each check a target requires of a commit stands: `show due`.
-    Due(GateOptions),
-    /// The records behind a commit, read together; and a file to write the chain to as a
-    /// Lean term.
-    /// The options, the file Lean is given the chain in, and whether it is said as JSON.
-    Evidence(crate::evidence::Options, Option<PathBuf>, bool),
-    Attempt {
-        flake: PathBuf,
-        state: PathBuf,
-        target: String,
-        name: Option<String>,
-        json: bool,
-    },
-    /// How long the newest runs took to say something, and where that time went.
-    Signal { state: PathBuf, runs: usize, json: bool },
-    /// Where each of some repositories is with the newest commit of an input any took.
-    Taken {
-        input: String,
-        folders: Vec<PathBuf>,
-        /// Said as one JSON document, for a program.
-        json: bool,
-    },
-    Status {
-        folders: Vec<PathBuf>,
-        cache: Option<PathBuf>,
-        json: bool,
-    },
-}
-
-/// `provable shell`, `shell-env` and `shell-hook`.
-pub enum ShellAsked {
-    Env {
-        flake: PathBuf,
-        attribute: Option<String>,
-        cache: PathBuf,
-        /// The language of the lines; POSIX `export` lines when `None`.
-        format: Option<Format>,
-        /// The folders whose projects a prompt loads the shell of; not a prompt when empty.
-        within: Vec<PathBuf>,
-        /// Print one line that loads the shell each time it is evaluated.
-        deferred: bool,
-        /// The shell that last loaded, not the one the flake has now.
-        last: bool,
-    },
-    Hook {
-        shell: crate::hook::Shell,
-        within: Vec<PathBuf>,
-        cache: PathBuf,
-    },
-    Start {
-        flake: PathBuf,
-        attribute: Option<String>,
-        cache: PathBuf,
-        /// As for `Env`.
-        last: bool,
-        /// The command to start; the caller's own shell when empty.
-        command: Vec<String>,
-    },
-}
-
-/// `show change`, and `show board`.
-pub struct ChangeAsked {
-    pub flake: PathBuf,
-    pub state: PathBuf,
-    pub cache: Option<PathBuf>,
-    pub target: Option<String>,
-    pub commit: String,
-    /// For `show board`: how many of the newest changes the page shows.
-    pub board: Option<usize>,
-    pub machines: Vec<String>,
-    pub takers: Vec<String>,
-    pub signed_by: Vec<String>,
-    /// How many seconds a change that waits is waited for.
-    pub wait: u64,
-    pub json: bool,
-}
-
-/// A service request, and whether whoever asks already holds the service's turn.
-pub struct ServiceAsked {
-    pub request: ServiceRequest,
-    pub holding: bool,
-}
-
-#[allow(clippy::large_enum_variant)]
-pub enum DeployRequest {
-    Want(Deployment),
-    /// As `Want`, with the commit and the path read from a channel when it is asked.
-    WantOffered(Deployment, crate::offered::From, Option<String>),
-    Run(String, DeployRunOptions),
-    Verify(String, bool),
-    Status(String),
-    Wait(String, WaitOptions),
-    /// An approval of the held id, or a blessing of a scope: the id or scope, for how long,
-    /// and what signs it.
-    Authorize {
-        name: String,
-        blessing: bool,
-        covers: String,
-        seconds: Option<u64>,
-        authority: Option<String>,
-        routes: Option<String>,
-    },
-    Confirm {
-        name: String,
-        id: String,
-        by: Option<String>,
-    },
-    Revoke(String, Option<String>),
-    /// Back to the last path that verified, and who asks.
-    Undo(String, Option<String>),
-}
-
-/// `provable machine service …`.
-pub enum ServiceRequest {
-    Restart {
-        label: String,
-        plist: PathBuf,
-        installed: Option<PathBuf>,
-        domain: Option<String>,
-        /// How long after it starts it must still be running, when it should be.
-        running: Option<std::time::Duration>,
-        if_running: bool,
-        while_stopped: Option<Vec<String>>,
-        program: Option<PathBuf>,
-        within: std::time::Duration,
-    },
-    Remove {
-        label: String,
-        installed: Option<PathBuf>,
-        domain: Option<String>,
-        within: std::time::Duration,
-    },
-    /// Stop an agent and leave it stopped.
-    Stop {
-        label: String,
-        domain: Option<String>,
-        program: Option<PathBuf>,
-        within: std::time::Duration,
-    },
-}
-
 /// One turn of a repository's gate (`provable gate`): the takes, what is due, and the
 /// admissions of what its branch brings, each by its own command.
 pub struct GateTurn {
@@ -429,50 +235,6 @@ pub struct GateInput {
     pub project: String,
     /// The keys it must be signed by.
     pub signed_by: Vec<String>,
-}
-
-/// `provable root …`.
-pub enum RootAsked {
-    /// The root service.
-    Serve {
-        config: PathBuf,
-        state: PathBuf,
-        socket: PathBuf,
-    },
-    /// Ask to run a command as root here, and wait for what it comes to.
-    Ask {
-        socket: PathBuf,
-        by: Option<String>,
-        command: Vec<String>,
-    },
-    /// Ask the service here one thing, and print its answer.
-    Here { socket: PathBuf, asked: crate::root::Asked },
-    /// Pass one message on standard input to the service here (for `ssh HOST`).
-    Submit { socket: PathBuf },
-    /// From the owner's machine, to the service on `host`, over `ssh`.
-    Remote {
-        host: String,
-        what: RootRemote,
-        authority: String,
-        routes: Option<String>,
-    },
-}
-
-pub enum RootRemote {
-    Approve(String),
-    Grant {
-        scope: String,
-        holder: Option<String>,
-        seconds: u64,
-    },
-    Revoke,
-    Pending,
-}
-
-pub struct CollectedCache {
-    pub url: String,
-    pub authority: Option<String>,
-    pub routes: Option<String>,
 }
 
 /// What `provable show` shows: each reads records and is typed only after `show`.
@@ -498,9 +260,9 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
         "take" => take(given, &mut brief),
         "gate" => gate(given),
         "ask" => ask(given),
-        "status" => status(given).map(Request::Show),
+        "status" => show::status(given).map(Request::Show),
         "converge" => converge(given),
-        "sample" => sample(given),
+        "sample" => show::sample(given),
         "run" => {
             let command = given.after()?.unwrap_or_default();
             let options = run(&mut given)?;
@@ -519,21 +281,21 @@ pub fn read(typed: Vec<String>) -> Result<(Request, bool), String> {
             command: given.after()?.unwrap_or_default(),
             attribute: given.at_most_one("shell")?,
         })),
-        "shell-env" => shell_env(given).map(Request::Shell),
-        "shell-hook" => shell_hook(given).map(Request::Shell),
+        "shell-env" => shell::shell_env(given).map(Request::Shell),
+        "shell-hook" => shell::shell_hook(given).map(Request::Shell),
         "guide" => match given.words()?.as_slice() {
             [subject] if subject == "docs" => Ok(Request::GuideDocs),
             _ => Err("provable guide: its one subject is docs".into()),
         },
         "mark" => mark(given),
-        "root" => root(given).map(Request::Root),
+        "root" => root::root(given).map(Request::Root),
         "deploy" | "authority" | "show" | "machine" => {
             let (word, given) = given.under();
             match first.as_str() {
-                "deploy" => deploy(&word, given).map(Request::Deploy),
-                "authority" => authority(&word, given).map(Request::Authority),
-                "show" => show(&word, given).map(Request::Show),
-                _ => machine(&word, given),
+                "deploy" => deploy::deploy(&word, given).map(Request::Deploy),
+                "authority" => authority::authority(&word, given).map(Request::Authority),
+                "show" => show::show(&word, given).map(Request::Show),
+                _ => machine::machine(&word, given),
             }
         }
         other => Err(unknown(other)),
@@ -588,7 +350,7 @@ fn cache(given: &mut Given, bounds: bool) -> Result<CacheConfig, String> {
 
 /// How this machine has the binary cache: what is typed, over what the machine is told.
 fn binary_cache(given: &mut Given) -> Result<CacheOverride, String> {
-    let mut routes = deploy::machine_routes(None)?;
+    let mut routes = crate::deploy::machine_routes(None)?;
     for route in given.all("--authority")? {
         routes
             .add(&route)
@@ -759,7 +521,7 @@ fn admit(mut given: Given, brief: &mut bool) -> Result<Request, String> {
             state: options.state.clone(),
             remote: given.text_or("--remote", "origin")?,
             branch: given.text_or("--branch", "main")?,
-            now: now() as i64,
+            now: machine::now() as i64,
         };
         given.nothing_more()?;
         return Ok(Request::Landed(looking, options));
@@ -884,23 +646,6 @@ fn gate(mut given: Given) -> Result<Request, String> {
     Ok(Request::Gate(turn))
 }
 
-/// The folders a report is of: the one it is typed in when none is.
-fn folders(words: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = words.into_iter().map(PathBuf::from).collect();
-    if folders.is_empty() {
-        folders.push(".".into());
-    }
-    folders
-}
-
-fn status(mut given: Given) -> Result<ShowAsked, String> {
-    Ok(ShowAsked::Status {
-        json: given.flag("--json"),
-        cache: given.path("--cache")?,
-        folders: folders(given.words()?),
-    })
-}
-
 fn converge(mut given: Given) -> Result<Request, String> {
     let request = Request::Converge {
         cache: cache_root(given.path("--cache")?)?,
@@ -913,169 +658,6 @@ fn converge(mut given: Given) -> Result<Request, String> {
     Ok(request)
 }
 
-fn show(view: &str, mut given: Given) -> Result<ShowAsked, String> {
-    match view {
-        "change" | "board" => {
-            let board = view == "board";
-            let (flake, state) = place(&mut given)?;
-            Ok(ShowAsked::Change(ChangeAsked {
-                state,
-                flake,
-                cache: given.path("--cache")?,
-                target: given.text("--target")?,
-                machines: given.all("--machine")?,
-                takers: given.all("--taker")?,
-                signed_by: given.all("--signed-by")?,
-                json: given.flag("--json"),
-                // The board is the same reading, for the newest changes, as a page.
-                board: match board {
-                    true => Some(given.above_zero("--changes")?.unwrap_or(10)),
-                    false => None,
-                },
-                wait: match board {
-                    true => 0,
-                    false => given.seconds("--wait")?.unwrap_or(0),
-                },
-                commit: match board {
-                    true => given.nothing_more().map(|()| None)?,
-                    false => given.at_most_one("commit")?,
-                }
-                .unwrap_or_else(|| "HEAD".into()),
-            }))
-        }
-        "due" => {
-            let (flake, state) = place(&mut given)?;
-            let mut options = of_commit(&mut given, flake, state, cache_root(None)?)?;
-            options.target = given.one("one target")?;
-            Ok(ShowAsked::Due(options))
-        }
-        "taken" => {
-            let json = given.flag("--json");
-            let (input, words) = given.one_and_more("a flake input")?;
-            Ok(ShowAsked::Taken {
-                input,
-                folders: folders(words),
-                json,
-            })
-        }
-        "costs" => Ok(ShowAsked::Costs {
-            state: state(&mut given, Path::new(""))?,
-            runs: given.above_zero("--runs")?.unwrap_or(provable_observation::costs::RUNS),
-            json: given.flag("--json"),
-            check: given.at_most_one("check")?,
-        }),
-        "keys" => {
-            let request = ShowAsked::Keys {
-                state: state(&mut given, Path::new(""))?,
-                runs: given.above_zero("--runs")?.unwrap_or(provable_observation::keys::RUNS),
-                json: given.flag("--json"),
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "signal" => {
-            let (_, state) = place(&mut given)?;
-            let request = ShowAsked::Signal {
-                state,
-                runs: given
-                    .above_zero("--runs")?
-                    .unwrap_or(provable_observation::signal::RUNS),
-                json: given.flag("--json"),
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "evidence" => {
-            let (flake, state) = place(&mut given)?;
-            let lean = given.path("--lean")?;
-            let json = given.flag("--json");
-            let mut options = crate::evidence::Options {
-                flake,
-                state,
-                target: String::new(),
-                commit: given.text("--rev")?,
-                shared: given.flag("--shared"),
-            };
-            options.target = given.one("one target")?;
-            Ok(ShowAsked::Evidence(options, lean, json))
-        }
-        "attempt" => {
-            let (flake, state) = place(&mut given)?;
-            let json = given.flag("--json");
-            let takes = given.wrong("it takes a target, and the name of one attempt");
-            let mut words = given.words()?.into_iter();
-            match (words.next(), words.next(), words.next()) {
-                (Some(target), name, None) => Ok(ShowAsked::Attempt {
-                    flake,
-                    state,
-                    target,
-                    name,
-                    json,
-                }),
-                _ => Err(takes),
-            }
-        }
-        _ => Err(format!("provable show: it shows one of {}", SHOWN.join(", "))),
-    }
-}
-
-fn sample(mut given: Given) -> Result<Request, String> {
-    let machine = given.text("--machine")?;
-    let there = given.typed();
-    let (flake, state) = (given.path("--flake")?, given.path("--state")?);
-    let deployment = given.text("--deployment")?;
-    let run = given.text("--run")?;
-    let report = given.flag("--report");
-    // What of the run is said; its report is of the whole.
-    let selector = match report {
-        true => None,
-        false => Some(provable_observation::sample::Selector {
-            kind: given.text("--kind")?,
-            after: given.number("--after")?.unwrap_or(0),
-            lines: given.number("--lines")?.unwrap_or(20),
-            wait: given.seconds("--wait")?,
-        }),
-    };
-    let waits = selector.as_ref().is_some_and(|selector| selector.wait.is_some());
-    let wrong = |why: &str| format!("provable sample: {why}");
-    let check = given.one("one check, or a deployment's step (deploy or verify)")?;
-    // Another machine's own provable reads the run there: it is given what this one was, but
-    // the machine. Its working folder is no checkout, so one is named.
-    if let Some(machine) = machine {
-        if flake.is_none() && state.is_none() && deployment.is_none() {
-            return Err(wrong(
-                "with --machine, say what to read there: --flake or --state, a folder of that machine's, or --deployment",
-            ));
-        }
-        let words = std::iter::once("sample".to_owned()).chain(there).collect();
-        return Ok(Request::SampleThere { machine, words });
-    }
-    // A deployment's attempts are runs kept in its own folder: that is the state folder a
-    // sample of it reads, and its step is `deploy` or `verify`.
-    let state = match deployment {
-        Some(_) if state.is_some() => return Err(wrong("--deployment and --state name two state folders")),
-        Some(_) if !matches!(check.as_str(), "deploy" | "verify") => {
-            return Err(wrong(&format!(
-                "a deployment's steps are deploy and verify, not {check:?}"
-            )));
-        }
-        Some(name) => {
-            let root = deploy::default_root().ok_or_else(|| wrong("HOME is not set"))?;
-            deploy::attempts(&root, &name, waits).map_err(|why| wrong(&why))?
-        }
-        None => state.unwrap_or_else(|| flake.unwrap_or_else(|| ".".into()).join(".provable")),
-    };
-    Ok(match selector {
-        None => Request::SampleReport { state, check, run },
-        Some(selector) => Request::Sample(provable_observation::sample::Asked {
-            state,
-            check,
-            run,
-            selector,
-        }),
-    })
-}
-
 /// What running or updating checks by hand is given.
 fn run(given: &mut Given) -> Result<RunOptions, String> {
     let (flake, state) = place(given)?;
@@ -1086,48 +668,6 @@ fn run(given: &mut Given) -> Result<RunOptions, String> {
         command: vec![],
         cache: cache(given, false)?,
     })
-}
-
-fn shell_env(mut given: Given) -> Result<ShellAsked, String> {
-    let format = match given.text("--format")? {
-        None => None,
-        Some(name) => {
-            let format = Format::named(&name);
-            Some(format.ok_or_else(|| given.wrong(format!("--format {name:?} is not posix or fish")))?)
-        }
-    };
-    let within: Vec<PathBuf> = given.all("--within")?.into_iter().map(PathBuf::from).collect();
-    let deferred = given.flag("--deferred");
-    if deferred && (format.is_some() || !within.is_empty()) {
-        return Err(given.wrong("--deferred prints one line for a POSIX shell; it takes neither --format nor --within"));
-    }
-    let last = given.flag("--last");
-    if last && (deferred || !within.is_empty()) {
-        return Err(given.wrong(
-            "--last is asked for each time it is wanted; it takes neither --deferred nor --within, which load a shell by themselves",
-        ));
-    }
-    Ok(ShellAsked::Env {
-        flake: flake(&mut given)?,
-        cache: cache_root(given.path("--cache")?)?,
-        format,
-        within,
-        deferred,
-        last,
-        attribute: given.at_most_one("shell")?,
-    })
-}
-
-fn shell_hook(mut given: Given) -> Result<ShellAsked, String> {
-    let cache = cache_root(given.path("--cache")?)?;
-    let takes = given.wrong("it takes bash, fish or zsh, and the folders whose projects it loads");
-    let mut words = given.words()?.into_iter();
-    let shell = words.next().and_then(|name| crate::hook::Shell::named(&name));
-    let within: Vec<PathBuf> = words.map(PathBuf::from).collect();
-    match shell {
-        Some(shell) if !within.is_empty() => Ok(ShellAsked::Hook { shell, within, cache }),
-        _ => Err(takes),
-    }
 }
 
 fn mark(mut given: Given) -> Result<Request, String> {
@@ -1156,443 +696,4 @@ fn mark(mut given: Given) -> Result<Request, String> {
         planted,
         files,
     })
-}
-
-fn machine(command: &str, mut given: Given) -> Result<Request, String> {
-    match command {
-        "gc" => {
-            let cache = cache_root(given.path("--cache")?)?;
-            // A binary cache is collected as an authority that may delete from it.
-            let binary_cache = match given.text("--binary-cache")? {
-                Some(url) => Some(CollectedCache {
-                    url,
-                    authority: given.text("--cache-authority")?,
-                    routes: given.text("--routes")?,
-                }),
-                None => None,
-            };
-            given.nothing_more()?;
-            Ok(Request::Gc { cache, binary_cache })
-        }
-        "hint" => {
-            let takes = given.wrong("it takes send HOST:PORT ..., or drain");
-            let mut words = given.words()?;
-            match words.first().map(String::as_str) {
-                Some("send") if words.len() > 1 => Ok(Request::HintSend(words.split_off(1))),
-                Some("drain") if words.len() == 1 => Ok(Request::HintDrain),
-                _ => Err(takes),
-            }
-        }
-        "answer" => {
-            let state = given.path("--state")?.or_else(|| machine_state("prove"));
-            let mut proves = crate::answer::Proves {
-                name: String::new(),
-                url: given.needed("--url")?,
-                project: given.needed("--project")?,
-                target: given.needed("--target")?,
-                signed_by: given.all("--signed-by")?,
-                state: state.ok_or_else(|| given.wrong("HOME is not set"))?,
-                provable: std::env::current_exe().map_err(|error| given.wrong(error))?,
-                turn: turn(&mut given)?,
-            };
-            proves.name = job(given)?;
-            proves.turn.name = format!("prove-{}", proves.name);
-            proves.turn.asked = true;
-            Ok(Request::Answer(proves))
-        }
-        "turn" => {
-            let command = given.after()?;
-            let command = given.need(command, "the job's command after --")?;
-            let mut turn = turn(&mut given)?;
-            turn.asked = given.flag("--asked");
-            turn.holds = given.all("--holds")?;
-            turn.name = job(given)?;
-            Ok(Request::Turn(turn, command))
-        }
-        "command" => {
-            let (word, mut given) = given.under();
-            if word != "stop" {
-                return Err("provable machine command: it takes stop".into());
-            }
-            let run = given.needed("--run")?.into();
-            let check = given.needed("--check")?;
-            let job = given.text("--job")?;
-            given.nothing_more()?;
-            Ok(Request::CommandStop { run, check, job })
-        }
-        "service" => service(given),
-        "" => Err(String::new()),
-        other => Err(format!(
-            "provable machine: {other:?} is not one of {}",
-            UPKEEP.join(", ")
-        )),
-    }
-}
-
-/// Seconds since 1970, by this machine's clock.
-fn now() -> u64 {
-    provable_observe::now_ms() as u64 / 1000
-}
-
-/// The turn a job of this machine's takes, but whose it is.
-fn turn(given: &mut Given) -> Result<crate::turn::Asked, String> {
-    let root = given.path("--turns")?.or_else(|| machine_state("turns"));
-    Ok(crate::turn::Asked {
-        root: root.ok_or_else(|| given.wrong("HOME is not set"))?,
-        name: String::new(),
-        asked: false,
-        holds: vec![],
-        capacity: given.above_zero("--capacity")?.unwrap_or(2),
-        interval: given.seconds("--interval")?.unwrap_or(60),
-        now: now(),
-    })
-}
-
-/// The one word that is left: a job's name, which names files.
-fn job(given: Given) -> Result<String, String> {
-    let wrong = given.wrong("a name has no / and no .");
-    let name = given.one("one name")?;
-    match name.is_empty() || name.contains(['/', '.']) {
-        true => Err(wrong),
-        false => Ok(name),
-    }
-}
-
-fn service(given: Given) -> Result<Request, String> {
-    let (word, mut given) = given.under();
-    let holding = given.flag("--holding");
-    if word == "return" {
-        let name = given.one("the name of a service")?;
-        return Ok(Request::ServiceReturn { name, holding });
-    }
-    let within = Duration::from_secs(given.seconds("--within")?.unwrap_or(30));
-    let request = match word.as_str() {
-        "restart" => {
-            let settle = Duration::from_secs(given.seconds("--settle")?.unwrap_or(2));
-            ServiceRequest::Restart {
-                plist: given.needed("--plist")?.into(),
-                installed: given.path("--installed")?,
-                domain: given.text("--domain")?,
-                running: given.flag("--running").then_some(settle),
-                if_running: given.flag("--if-running"),
-                while_stopped: given.after()?,
-                program: given.path("--program")?,
-                within,
-                label: launchd(given)?,
-            }
-        }
-        "remove" => ServiceRequest::Remove {
-            installed: given.path("--installed")?,
-            domain: given.text("--domain")?,
-            within,
-            label: launchd(given)?,
-        },
-        "stop" => ServiceRequest::Stop {
-            domain: given.text("--domain")?,
-            program: given.path("--program")?,
-            within,
-            label: launchd(given)?,
-        },
-        _ => {
-            return Err("provable machine service: it takes restart, stop or remove, launchd, and a label; or return and a name".into());
-        }
-    };
-    Ok(Request::Service(ServiceAsked { request, holding }))
-}
-
-/// The label of a service of the one manager there is.
-fn launchd(given: Given) -> Result<String, String> {
-    let takes = given.wrong("it takes launchd, and a label");
-    match given.exactly("launchd, and a label")? {
-        [manager, label] if manager == "launchd" => Ok(label),
-        _ => Err(takes),
-    }
-}
-
-fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
-    let name = |given: Given| given.one("a deployment's name");
-    match word {
-        "want" => want(given),
-        "run" => {
-            let options = DeployRunOptions {
-                agent: given.flag("--agent"),
-                force: given.flag("--force"),
-            };
-            Ok(DeployRequest::Run(name(given)?, options))
-        }
-        "verify" => {
-            let agent = given.flag("--agent");
-            Ok(DeployRequest::Verify(name(given)?, agent))
-        }
-        "status" => Ok(DeployRequest::Status(name(given)?)),
-        "approve" | "bless" => {
-            let blessing = word == "bless";
-            Ok(DeployRequest::Authorize {
-                blessing,
-                covers: given.needed(if blessing { "--scope" } else { "--id" })?,
-                seconds: given.seconds("--for")?,
-                authority: given.text("--authority")?,
-                routes: given.text("--routes")?,
-                name: name(given)?,
-            })
-        }
-        "confirm" => Ok(DeployRequest::Confirm {
-            id: given.needed("--id")?,
-            by: given.text("--by")?,
-            name: name(given)?,
-        }),
-        "revoke" => {
-            let by = given.text("--by")?;
-            Ok(DeployRequest::Revoke(name(given)?, by))
-        }
-        "undo" => {
-            let by = given.text("--by")?;
-            Ok(DeployRequest::Undo(name(given)?, by))
-        }
-        "wait" => {
-            let options = WaitOptions {
-                commit: given.text("--commit")?,
-                verified: given.flag("--verified"),
-                timeout: Duration::from_secs(given.seconds("--timeout")?.unwrap_or(900)),
-                poll: Duration::from_secs(2),
-            };
-            Ok(DeployRequest::Wait(name(given)?, options))
-        }
-        "" => Err("provable deploy needs want, run, verify, status, wait, approve, bless, confirm or revoke".into()),
-        // The word this had is no command.
-        "qualify" => Err(format!(
-            "unknown provable deploy command {word:?}: it is provable deploy verify"
-        )),
-        _ => Err(format!("unknown provable deploy command {word:?}")),
-    }
-}
-
-/// What is wanted is told (`--commit` and `--path`) or read from a channel (`--channel`, with
-/// the project, the offer and the system): one or the other.
-fn want(mut given: Given) -> Result<DeployRequest, String> {
-    let target = given.needed("--target")?;
-    let (commit, path) = (given.text("--commit")?, given.text("--path")?);
-    let from = match given.text("--channel")? {
-        None => None,
-        Some(_) if commit.is_some() || path.is_some() => {
-            return Err(given.wrong("--channel says what is wanted, so it takes no --commit and no --path"));
-        }
-        Some(url) => Some(crate::offered::From {
-            url,
-            project: given.needed("--project")?,
-            offer: given.needed("--offer")?,
-            system: given.needed("--system")?,
-            target: target.clone(),
-            signed_by: given.all("--signed-by")?,
-        }),
-    };
-    let told = |value: Option<String>, name: &str| match from {
-        Some(_) => Ok(String::new()),
-        None => given.need(value, &format!("{name}, or --channel")),
-    };
-    let (commit, path) = (told(commit, "--commit")?, told(path, "--path")?);
-    let mut wanted = Deployment {
-        name: String::new(),
-        repository: given.text("--repository")?,
-        target,
-        commit,
-        path,
-        command: given.needed("--command")?,
-        verify: given.text("--verify")?,
-        verify_detached: given.flag("--verify-detached"),
-        verified_authority: given.text("--verified-authority")?,
-        routes: given.text("--routes")?,
-        verified_remote: given.text("--verified-remote")?,
-        approved_by: given.all("--approved-by")?,
-        approve_authority: given.text("--approve-authority")?,
-        service: given.text("--service")?,
-        from: given.text("--from")?,
-        from_authority: given.text("--cache-authority")?,
-        nar_hash: None,
-        retry_interval: given.seconds("--retry-interval")?,
-        state: deploy::STATE,
-        log: given.text("--log")?,
-        timeout: given.seconds("--timeout")?,
-    };
-    wanted.name = given.one("a deployment's name")?;
-    Ok(match from {
-        // Where the path is fetched from is this machine's to say (`--from`); with nothing
-        // said, the channel's record is asked.
-        Some(from) => {
-            let store = wanted.from.clone();
-            DeployRequest::WantOffered(wanted, from, store)
-        }
-        None => DeployRequest::Want(wanted),
-    })
-}
-
-fn authority(word: &str, mut given: Given) -> Result<AuthorityAsked, String> {
-    let name = |given: Given| given.one("an authority's name");
-    match word {
-        "seal" | "make-key" => {
-            let make_key = word == "make-key";
-            let algorithm = if make_key { given.text("--algorithm")? } else { None };
-            let presence = make_key && given.flag("--presence");
-            if presence && algorithm.is_none() {
-                return Err(given.wrong(format!(
-                    "--presence is for a key of --algorithm {}, which an approval is signed with",
-                    provable_trust::algorithms::COSIGN
-                )));
-            }
-            let request = AuthorityAsked::Make {
-                make_key,
-                algorithm,
-                presence,
-                helper: given.path("--helper")?,
-                out: given.needed("--out")?.into(),
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "jwk" => Ok(AuthorityAsked::Jwk {
-            routes: given.text("--routes")?,
-            name: name(given)?,
-        }),
-        "with" => {
-            let command = given.after()?;
-            Ok(AuthorityAsked::With {
-                command: given.need(command, "a command after --")?,
-                routes: given.text("--routes")?,
-                name: name(given)?,
-            })
-        }
-        "git" => {
-            let asked = given.after()?;
-            Ok(AuthorityAsked::Git {
-                asked: given.need(asked, "what Git asks for after --")?,
-                routes: given.text("--routes")?,
-                name: name(given)?,
-            })
-        }
-        "audit" => {
-            let request = AuthorityAsked::Audit {
-                routes: given.text("--routes")?,
-                flake: flake(&mut given)?,
-                state: given.path("--state")?,
-                check: given.flag("--check"),
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "sync" => {
-            let request = AuthorityAsked::Sync {
-                flake: flake(&mut given)?,
-                routes: given.text("--routes")?,
-                machine: given.needed("--machine")?,
-                keys_only: given.flag("--keys-only"),
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "endorse" => Ok(AuthorityAsked::Endorse {
-            flake: flake(&mut given)?,
-            routes: given.text("--routes")?,
-            by: given.needed("--by")?,
-            name: name(given)?,
-        }),
-        _ => Err("provable authority needs seal, make-key, with, git, audit, jwk, sync or endorse".into()),
-    }
-}
-
-/// The socket of the root service.
-const ROOT_SOCKET: &str = "/run/provable/root.sock";
-
-fn root(given: Given) -> Result<RootAsked, String> {
-    use crate::root::Asked;
-    let (word, mut given) = given.under();
-    let or_root = |authority: Option<String>| authority.unwrap_or_else(|| "root".into());
-    let at = |socket: Option<PathBuf>| socket.unwrap_or_else(|| ROOT_SOCKET.into());
-    match word.as_str() {
-        // On this machine: the service, and what is asked of it.
-        "serve" | "ask" | "submit" | "declared" => {
-            let socket = at(given.path("--socket")?);
-            let request = match word.as_str() {
-                "serve" => RootAsked::Serve {
-                    config: given.needed("--config")?.into(),
-                    state: given.needed("--state")?.into(),
-                    socket,
-                },
-                "ask" => {
-                    let command = given.after()?;
-                    RootAsked::Ask {
-                        socket,
-                        by: given.text("--as")?,
-                        command: given.need(command, "-- COMMAND ...")?,
-                    }
-                }
-                "submit" => RootAsked::Submit { socket },
-                _ => RootAsked::Here {
-                    socket,
-                    asked: Asked::Declared,
-                },
-            };
-            given.nothing_more()?;
-            Ok(request)
-        }
-        "show" | "status" => {
-            let socket = at(given.path("--socket")?);
-            let id = given.one("the ID of what was asked")?;
-            let asked = match word == "show" {
-                true => Asked::Show(id),
-                false => Asked::Status(id),
-            };
-            Ok(RootAsked::Here { socket, asked })
-        }
-        // What waits is asked of the service here, or of a host's.
-        "pending" => {
-            let (socket, authority, routes) = (
-                given.path("--socket")?,
-                given.text("--authority")?,
-                given.text("--routes")?,
-            );
-            let mixed = given.wrong("--socket is for the service here, --authority and --routes for a HOST's");
-            match given.at_most_one("host")? {
-                None if authority.is_none() && routes.is_none() => Ok(RootAsked::Here {
-                    socket: at(socket),
-                    asked: Asked::Pending,
-                }),
-                Some(host) if socket.is_none() => Ok(RootAsked::Remote {
-                    host,
-                    what: RootRemote::Pending,
-                    authority: or_root(authority),
-                    routes,
-                }),
-                _ => Err(mixed),
-            }
-        }
-        // From the owner's machine, to the service on a host.
-        "approve" | "grant" | "revoke" => {
-            let authority = or_root(given.text("--authority")?);
-            let routes = given.text("--routes")?;
-            let (host, what) = match word.as_str() {
-                "approve" => {
-                    let [host, id] = given.exactly("a HOST, and the ID of what was asked there")?;
-                    (host, RootRemote::Approve(id))
-                }
-                "grant" => {
-                    let holder = given.text("--holder")?;
-                    let seconds = given.seconds("--for")?.unwrap_or(86_400);
-                    let [host, scope] = given.exactly("a HOST, and a SCOPE it declares")?;
-                    let grant = RootRemote::Grant { scope, holder, seconds };
-                    (host, grant)
-                }
-                _ => (given.one("a HOST")?, RootRemote::Revoke),
-            };
-            Ok(RootAsked::Remote {
-                host,
-                what,
-                authority,
-                routes,
-            })
-        }
-        _ => Err(
-            "provable root: it needs serve, ask, submit, pending, declared, show, status, approve, grant or revoke"
-                .into(),
-        ),
-    }
 }

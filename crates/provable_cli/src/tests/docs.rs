@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// What reads a command: `asked.rs`, and a file for each group of commands.
+const ASKED: &str = concat!(
+    include_str!("../asked.rs"),
+    include_str!("../asked/authority.rs"),
+    include_str!("../asked/deploy.rs"),
+    include_str!("../asked/machine.rs"),
+    include_str!("../asked/root.rs"),
+    include_str!("../asked/shell.rs"),
+    include_str!("../asked/show.rs"),
+);
+
 /// The files of these tests that name a variable only a test has.
 const TESTS: &str = concat!(
     include_str!("../tests.rs"),
@@ -461,10 +472,7 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
         }
     }
     assert!(read > 100, "{read} lines were read");
-    let code = include_str!("../asked.rs")
-        .split_once("provable authority endorse NAME")
-        .unwrap()
-        .1;
+    let code = ASKED.split_once("provable authority endorse NAME").unwrap().1;
     let (taken, named) = (
         words(code, "\"--", option),
         words(&USAGE.replace([' ', '['], "\""), "\"--", option),
@@ -586,7 +594,7 @@ fn help_is_of_the_command_that_was_typed() {
 fn the_reference_names_every_variable_and_attribute() {
     let reference = include_str!("../../../../docs/reference.md");
     let code = [
-        include_str!("../asked.rs"),
+        ASKED,
         // The variable a program is given its event channel in is named by the crate it
         // sends with.
         include_str!("../../../provable_events/src/lib.rs"),
