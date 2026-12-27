@@ -13,7 +13,8 @@
 //! exact processor time that belongs to processes that were read.
 
 use crate::follow::{self, Follower};
-use provable_steps::output::Usage;
+use crate::machine::Watch;
+use provable_steps::output::{MachineActivity, Usage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::{Duration, Instant};
@@ -53,6 +54,8 @@ pub struct Meter {
     unwaited: BTreeSet<i32>,
     used: Usage,
     read: Option<Instant>,
+    /// What the whole machine does meanwhile.
+    machine: Option<Watch>,
 }
 
 impl Meter {
@@ -73,12 +76,14 @@ impl Meter {
             unwaited: BTreeSet::new(),
             used: Usage::default(),
             read: None,
+            machine: None,
         })
     }
 
     pub(crate) fn follow(&mut self, leader: i32) {
         self.leader = leader;
         self.follower.watch(leader);
+        self.machine = Some(Watch::begin(leader));
     }
 
     /// Wait up to `timeout` for something to happen to a process, and read them all when a
@@ -88,6 +93,9 @@ impl Meter {
         let due = self.read.is_none_or(|last| last.elapsed() >= follow::EVERY);
         if due {
             self.reading();
+            if let Some(machine) = &mut self.machine {
+                machine.look(self.used.user_seconds + self.used.system_seconds);
+            }
         }
         due
     }
@@ -196,5 +204,13 @@ impl Meter {
     /// What has been used so far, or nothing when no process could be read.
     pub fn usage(&self) -> Option<Usage> {
         (!self.seen.is_empty()).then(|| self.used.clone())
+    }
+
+    /// How busy the machine was from when the command was first followed until now, once it
+    /// has ended. It is said once.
+    pub fn activity(&mut self) -> Option<MachineActivity> {
+        let its = self.seen.keys().copied().collect();
+        let own = self.used.user_seconds + self.used.system_seconds;
+        self.machine.take()?.end(own, &its)
     }
 }

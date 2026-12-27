@@ -27,6 +27,7 @@ mod follow;
 
 pub mod git;
 mod guard;
+mod machine;
 mod processor;
 mod session;
 mod usage;
@@ -35,7 +36,7 @@ pub use guard::{Guard, Left, left, lend};
 pub use processor::{processor, system_version};
 pub use usage::Meter;
 
-use provable_steps::output::Usage;
+use provable_steps::output::{MachineActivity, Usage};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, test_kill_process_group, waitid,
 };
@@ -114,6 +115,9 @@ pub struct Supervision {
     /// What the command and the processes below it used, or nothing when none could be read.
     #[serde(skip)]
     pub usage: Option<Usage>,
+    /// How busy the whole machine was meanwhile, where the system says that.
+    #[serde(skip)]
+    pub activity: Option<MachineActivity>,
     /// Whether the system reported no process left in the group, nor any followed one.
     pub gone: bool,
 }
@@ -198,6 +202,7 @@ pub fn run_telling(
         status,
         strays,
         usage: tracked.meter.usage(),
+        activity: tracked.meter.activity(),
         outside: tracked
             .outside
             .into_iter()

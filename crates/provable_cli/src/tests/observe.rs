@@ -1569,6 +1569,15 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
     assert!(report.all_passed());
     let recorded = &report.outcomes[0].record.output["usage"];
     assert_eq!(recorded["whole"], true, "{recorded}");
+    // With no observer asked, the step says how busy the machine was, and names what else ran.
+    let activity: provable_steps::output::MachineActivity =
+        serde_json::from_value(report.outcomes[0].record.output["machine_activity"].clone()).unwrap();
+    assert!(
+        activity.step_seconds >= 1.0 && activity.memory.is_some(),
+        "{activity:?}"
+    );
+    let others = activity.other_programs.unwrap();
+    assert!(!others.most.is_empty(), "{others:?}");
     let ended = sampled().unwrap();
     // As the record has it. (A number read back from text may differ in its last digit.)
     for field in ["memory_peak_bytes", "processes", "whole"] {

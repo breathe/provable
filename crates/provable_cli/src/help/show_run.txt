@@ -22,4 +22,12 @@ left after the command exited (strays), and whether all were gone in the end (go
 Missing fields establish nothing. These links do not cover all dependencies. Use
 sample --run RUN STEP for events and log tails.
 
+machine_activity says how busy the whole machine was while a step's command ran:
+cpu_seconds of the step, of rest_of_run (other steps and provable itself) and of outside_run
+(everything else, builds by the Nix daemon included), memory, disk, gpu, and other_programs,
+the busiest and largest programs outside the run by name. The processor numbers are of
+covered_seconds of the command's step_seconds, and the rest is unknown: low numbers with
+little covered do not mean a quiet machine. Steps overlap: do not add these over steps.
+What the system does not say is absent, and unread_processes counts those it kept back.
+
 Exit status: 0 when shown, 1 for no such run, 2 for an invalid request or unreadable run.

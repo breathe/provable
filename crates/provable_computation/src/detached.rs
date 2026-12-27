@@ -234,6 +234,10 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    let (usage, activity) = meter.map_or((None, None), |mut meter| {
+        meter.finish();
+        (meter.usage(), meter.activity())
+    });
     Ok(Supervision {
         group: 0,
         containment: Containment::ServiceManager,
@@ -241,10 +245,8 @@ pub fn run(
         status,
         strays: false,
         outside: vec![],
-        usage: meter.and_then(|mut meter| {
-            meter.finish();
-            meter.usage()
-        }),
+        usage,
+        activity,
         signals: if reason == Reason::Exited {
             vec![]
         } else {

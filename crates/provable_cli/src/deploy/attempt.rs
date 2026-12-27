@@ -424,10 +424,17 @@ fn supervised(
     };
     let seen = crate::command::run(program, watched)?;
     if first {
-        let used = seen.supervised.as_ref().ok().and_then(|ended| ended.usage.as_ref());
+        let ended = seen.supervised.as_ref().ok();
+        let used = ended.and_then(|ended| ended.usage.as_ref());
         let mut output = attempt.seen.borrow_mut();
         output.insert("quiet_seconds".into(), seen.quiet.into());
         output.insert("usage".into(), crate::usage::recorded(used));
+        if let Some(activity) = ended.and_then(|ended| ended.activity.as_ref()) {
+            output.insert(
+                "machine_activity".into(),
+                serde_json::to_value(activity).expect("plain data"),
+            );
+        }
         if let Some(wrote) = &seen.wrote {
             output.insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
         }

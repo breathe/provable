@@ -211,6 +211,8 @@ pub struct StepRecord {
     ///   `inputs_read_error`: why what it read could not be kept for a prediction.
     /// - `observed`: what the machine's observer saw of it ([`output::Observed`]),
     ///   or why it was `not_observed`.
+    /// - `machine_activity`: how busy the whole machine was while it ran, and which other
+    ///   programs used the most ([`output::MachineActivity`]).
     /// - `store`: what the Nix store gained and lost during each part of the step
     ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:
     ///   how many `paths` and `bytes`, `from` where, the `largest`, what was `removed` and
@@ -255,7 +257,8 @@ pub struct StepRecord {
     /// - `deployment`: which; `outcome`: its command's answer, as the deployment's own records
     ///   say it.
     /// - `log_cut`: that its log was over its limit and keeps only its end.
-    /// - `quiet_seconds`, `usage` and `stderr`, as a check's, of the first call of its command.
+    /// - `quiet_seconds`, `usage`, `machine_activity` and `stderr`, as a check's, of the first
+    ///   call of its command.
     ///
     /// And a collection of the store: `collection` (`provable_cli::collect::Collection`),
     /// or the runs that kept it from starting (`held_by`); and `store`.

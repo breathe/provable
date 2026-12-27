@@ -6,8 +6,8 @@
 //! watched process has its children listed too. What remains is a race: a process that
 //! forks and exits before it is watched leaves its child to `launchd`, unseen.
 //!
-//! The system calls here have no safe wrapper that fits, so this is the one module of
-//! provable that holds `unsafe` code.
+//! The system calls here have no safe wrapper that fits, so this module holds `unsafe`
+//! code. The only other that does is `machine_macos`.
 #![allow(unsafe_code)]
 
 use rustix::buffer::spare_capacity;
@@ -204,6 +204,16 @@ pub fn said(name: &std::ffi::CStr) -> Option<String> {
     name.to_str().ok().map(str::to_owned)
 }
 
+/// What the kernel says under `name`, when that is a number of 64 bits.
+pub fn number(name: &std::ffi::CStr) -> Option<u64> {
+    let mut value = 0u64;
+    let mut length = std::mem::size_of_val(&value);
+    // SAFETY: `name` ends in a zero; `value` is valid for writes of `length` bytes, and both
+    // outlive the call; nothing is set (`new` is null).
+    let failed = unsafe { sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut length, std::ptr::null(), 0) };
+    (failed == 0 && length == std::mem::size_of_val(&value)).then_some(value)
+}
+
 /// How many seconds one unit of a process's times is: the unit differs by processor.
 fn unit() -> f64 {
     static UNIT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -227,11 +237,16 @@ const USAGE_VERSION: i32 = 6;
 /// What process `pid` has used, while it runs or has ended and is not reaped: the system
 /// keeps an ended process's counts until its parent has waited for it.
 pub fn read(pid: i32) -> Option<Counts> {
+    words(pid).map(|words| counts(&words))
+}
+
+/// The system's own structure of that.
+pub(crate) fn words(pid: i32) -> Option<[u64; USAGE_WORDS]> {
     let mut words = [0u64; USAGE_WORDS];
     // SAFETY: `words` is as large as the structure this version writes, is aligned as it is
     // (its widest field is a `u64`), and outlives the call.
     let failed = unsafe { proc_pid_rusage(pid, USAGE_VERSION, words.as_mut_ptr().cast()) };
-    (failed == 0).then(|| counts(&words))
+    (failed == 0).then_some(words)
 }
 
 /// What the system's counts say.

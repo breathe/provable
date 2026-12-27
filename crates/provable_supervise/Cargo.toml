@@ -10,12 +10,12 @@ license.workspace = true
 
 [dependencies]
 provable-steps.workspace = true
-rustix = { version = "1", features = ["event", "process"] }
+rustix = { version = "1", features = ["event", "param", "process"] }
 serde.workspace = true
 signal-hook = "0.3"
 
-# The workspace forbids unsafe code. This crate denies it, except in `follow_macos`, whose
-# two system calls (kevent, proc_listchildpids) have no safe wrapper that fits.
+# The workspace forbids unsafe code. This crate denies it, except in `follow_macos` and
+# `machine_macos`, whose system calls have no safe wrapper that fits.
 [lints.rust]
 unsafe_code = "deny"
 

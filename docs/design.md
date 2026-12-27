@@ -649,6 +649,25 @@ Resource totals do not count work done by other processes on the step's behalf (
 build by the Nix daemon or a service it called), nor GPU time and energy. And numbers alone
 do not explain causes: one run costing less than another does not prove a change caused it.
 
+How busy the machine was meanwhile is recorded beside what the step used, so a slow time
+can be read against what else was running:
+
+- **Totals for the whole machine:** processor time of the step, of the rest of its run, and
+  of everything else; memory in use and how short of it the machine was; what its disks and
+  graphics processors did. The same is recorded on every system, as far as that system says it.
+- **What else was busiest:** the few programs outside the run that used the most while the
+  step ran, by name. Never their arguments, which can hold a secret, and never all of them.
+- **Every run has it.** The system tells any user its totals, so they need no observer and
+  are not limited to a run somebody chose to watch.
+- **It says how much of the step it covers.** The rest is unknown, not quiet. What a system
+  keeps from an ordinary user, such as what another user's process used, is said to be
+  missing.
+- **It is only context.** It never makes a measurement invalid or a check fail, and is part
+  of no key. It is recorded only while a step runs: provable does not watch an idle machine.
+
+Builds the Nix daemon does for a run count as outside it, so that number alone does not show
+that something unrelated ran.
+
 What each phase of a step added to or removed from the Nix store is also recorded by where
 each path came from, so a step slowed by garbage collection can be told apart from a slow
 step.
@@ -678,6 +697,13 @@ too.
   the command itself is a process. None of these ever reads as "opened nothing".
 - **It lives no longer than the run.** The run holds a pipe open, and when the pipe closes
   the observer stops.
+- **Any run of steps can be watched**, whatever started it: a person's prove, the checks of
+  an admission or a take, a deployment's command and verify, or what a machine starts on
+  its own. Whoever starts the run says so, and a machine's configuration says it for the
+  machine's own work. Watching is never part of a key.
+- **Watching does not change how a run is scheduled.** Steps still run beside one another: a
+  process belongs to the step whose command it descends from, not to whichever step was
+  running when it started.
 - **It has a cost**, so a run somebody waits for is watched only when they ask. A recheck
   running behind a run is watched whenever the machine has a collector: nobody waits for
   it, and over time it covers every check.
@@ -780,6 +806,17 @@ of rules for a repository's documents, printed by `provable guide docs`.
 - **It says what each document is for, not what it must look like.** There is no template,
   and a repository keeps only the documents it needs.
 - **Where a repository differs, it says so** beside that line.
+
+### What several projects need
+
+Projects that each solve the same problem drift apart: two toolchains pinned two ways, or
+two scripts that check the same thing slightly differently.
+
+- **Once two projects need the same thing, provable holds one version of it**, both use it,
+  and their own copies are deleted. One project's need is not enough: until a second has it,
+  nobody knows which part is common.
+- **A project that has to differ declares the difference and why**, so a difference that
+  is meant can be told from one that nobody noticed.
 
 ### Builds
 

@@ -30,7 +30,7 @@ pub const ENDED_UNWAITED: bool = true;
 
 /// How many ticks of processor time `/proc` counts in a second. It is a constant of what
 /// the kernel shows programs, on every architecture Rust's standard library runs on.
-const TICKS: f64 = 100.0;
+pub(crate) const TICKS: f64 = 100.0;
 
 #[derive(Default)]
 pub struct Follower {
@@ -145,7 +145,7 @@ pub fn read(pid: i32) -> Option<Counts> {
 }
 
 /// The number after `name:`.
-fn field(text: &str, name: &str) -> Option<u64> {
+pub(crate) fn field(text: &str, name: &str) -> Option<u64> {
     text.lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
         .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
@@ -153,7 +153,7 @@ fn field(text: &str, name: &str) -> Option<u64> {
 
 /// The fields of a `stat` line after the process and its name. The name, in brackets, may
 /// hold anything, a bracket too, so they are counted from the last one that closes.
-fn fields(stat: &str) -> Option<Vec<&str>> {
+pub(crate) fn fields(stat: &str) -> Option<Vec<&str>> {
     Some(stat.rsplit_once(')')?.1.split_whitespace().collect())
 }
 

@@ -138,6 +138,97 @@ pub struct Usage {
     pub covered: Option<f64>,
 }
 
+/// How busy the whole machine was while a step's command ran (`output.machine_activity`). It
+/// is context for reading the step's own numbers and decides nothing. What the system does
+/// not say is absent. Steps overlap, so these are not to be added over steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineActivity {
+    /// Processor time, over every processor.
+    pub cpu_seconds: MachineCpu,
+    /// For how much of the command's time the machine's own count was up to date, and how
+    /// long the command ran. macOS brings it up to date about once a second. What happened in
+    /// the rest is unknown.
+    pub covered_seconds: f64,
+    pub step_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MachineMemory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<MachineDisk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<MachineGpu>,
+    /// The programs outside the run that used the most. Absent for a command that ended
+    /// within half a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_programs: Option<OtherPrograms>,
+}
+
+/// Whose processor time it was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineCpu {
+    /// The step's own processes.
+    pub step: f64,
+    /// The other steps of its run, and the provable that runs them.
+    pub rest_of_run: f64,
+    /// Everything else on the machine, whatever started it: other runs, a build by the Nix
+    /// daemon (for this run too), and any other program.
+    pub outside_run: f64,
+}
+
+/// The machine's memory while the command ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineMemory {
+    pub total_bytes: u64,
+    /// The most that was in use at any one reading, a second apart: not counting what the
+    /// system can drop at once, such as files it keeps at hand.
+    pub used_peak_bytes: u64,
+    /// What was moved out to disk for lack of room, and what had to be brought back.
+    pub moved_out_bytes: u64,
+    pub returned_bytes: u64,
+    /// How long at least one program was held up for lack of memory (Linux).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_seconds: Option<f64>,
+}
+
+/// What all the machine's disks read and wrote while the command ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineDisk {
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+}
+
+/// How busy the machine's graphics processor was, the busiest where there are several: the
+/// part of the time it worked, from 0 to 1, as the mean of so many `readings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineGpu {
+    pub busy: f64,
+    pub readings: usize,
+}
+
+/// The programs outside the step's run, from two readings of the machine's processes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct OtherPrograms {
+    /// How far apart the two readings were: the first is made half a second into the command.
+    pub over_seconds: f64,
+    /// What every program outside the run used, those not listed too. Less than
+    /// `cpu_seconds.outside_run` where a process ended between the readings or was not read.
+    pub cpu_seconds: f64,
+    /// The five that used the most processor time and the three that held the most memory,
+    /// by the time they used.
+    pub most: Vec<Program>,
+    /// How many processes the system did not let this user read (other users', on macOS).
+    pub unread_processes: usize,
+}
+
+/// The processes of one name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Program {
+    /// As the system names it. Its arguments are never recorded: they may hold a secret.
+    pub name: String,
+    pub processes: usize,
+    pub cpu_seconds: f64,
+    pub memory_bytes: u64,
+}
+
 /// One line of a step's usage history (`runs/<run>/usage/<step>.jsonl`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {

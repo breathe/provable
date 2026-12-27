@@ -22,7 +22,7 @@ fn exists(pid: i32) -> bool {
 }
 
 /// The process id a script wrote to `file`, once it has.
-fn pid_in(file: &Path) -> i32 {
+pub(crate) fn pid_in(file: &Path) -> i32 {
     let started = Instant::now();
     loop {
         if let Ok(text) = fs::read_to_string(file)
@@ -44,7 +44,7 @@ const PID_FILE: &str = "PROVABLE_SUPERVISE_TEST_PID_FILE";
 /// its own making, which leaves its group or its session as a real one does, with no other
 /// program between (a shell cannot leave its group, and a tool to do it is not on every
 /// machine).
-fn actor(role: &str, pid_file: &Path) -> Command {
+pub(crate) fn actor(role: &str, pid_file: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", "tests::an_actor_plays_its_part", "--nocapture"])
@@ -101,6 +101,19 @@ fn an_actor_plays_its_part() {
         "a_daemon" => {
             says_its_id();
             stays();
+        }
+        // One that leaves a program behind which holds a processor, for as long as a test
+        // that failed to stop it would want at most.
+        "starts_a_load" => {
+            start("a_load");
+            waits();
+        }
+        "a_load" => {
+            says_its_id();
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(30) {
+                std::hint::spin_loop();
+            }
         }
         // A leader that exits once its job, which ignores TERM and has left the group, says so.
         "starts_one_that_ignores_term" => {

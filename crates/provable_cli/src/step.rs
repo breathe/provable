@@ -741,6 +741,9 @@ impl Step<'_> {
         record.observe("supervision", json!(&supervision));
         // What its processes used of the machine (docs/design.md, What a step used).
         record.observe("usage", crate::usage::recorded(supervision.usage.as_ref()));
+        if let Some(activity) = &supervision.activity {
+            record.observe("machine_activity", json!(activity));
+        }
         let ran_on = RanOn {
             system: self.system.to_owned(),
             version: self.nix.system_version(),
