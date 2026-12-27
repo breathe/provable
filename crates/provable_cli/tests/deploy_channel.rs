@@ -5,8 +5,9 @@
 //! published by hand into a repository (signed commits holding the record), and the
 //! deployment is asked what it wants after each thing that happens to the channel.
 
-use provable_cli::channel::{Channel, FLAKE, Offer, System, reference};
-use provable_cli::signing::public_of;
+use provable_effect::channel::FLAKE;
+use provable_effect::signing::public_of;
+use provable_observation::channel::{Channel, Offer, System, reference};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

@@ -81,7 +81,7 @@ pub struct Converged {
 
 /// The targets of `repository` that have a channel, by its own refs and its remotes'.
 fn targets(repository: &Path, remotes: &[crate::change::Published]) -> BTreeSet<String> {
-    let under = crate::channel::reference("");
+    let under = provable_observation::channel::reference("");
     let own = git(repository, &["for-each-ref", "--format=%(refname)", &under]).unwrap_or_default();
     let own = own
         .lines()

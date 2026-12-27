@@ -1,17 +1,17 @@
-//! Records kept on refs of a repository: what provable says where others can read it.
-//!
-//! A channel, a request, what a deployment proved and what a take came to are each a commit on
-//! a ref under `refs/provable/`, whose tree holds a record. They are no branches, so no push or
-//! branch listing carries them. This is how such a commit is read and written, whatever the
-//! record; who signs it is `crate::signing`.
+//! Records said on refs of a repository: a tree that holds one, and the ref moved to it, where
+//! it is published first. How they are read is `provable_observation::refs`; who signs the
+//! commit is `crate::signing`.
 
-use crate::nix::Turn;
-use provable_records::{Schema, digest};
-use provable_supervise::git::{bytes, git, told};
+use provable_supervise::git::{git, told};
 use provable_trust::hardware::Key;
-use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::process::Stdio;
+
+/// A turn that is held, as its locked file. A push made in it is given the file as its
+/// standard input, so the turn lasts until the push has ended, though what began it was
+/// killed: whoever has the turn next finds the ref where the push left it.
+#[derive(Debug, Clone)]
+pub struct Turn(pub std::sync::Arc<std::fs::File>);
 
 /// How a channel is published beyond the repository's own ref.
 #[derive(Debug, Clone, Copy, Default)]
@@ -36,18 +36,6 @@ pub struct Publication<'a> {
     pub onto: Option<&'a provable_judgement::declared::Land>,
     /// The turn the pushes are made in, when whoever publishes has one.
     pub turn: Option<&'a Turn>,
-}
-
-/// The record `file` of the commit `at`.
-pub fn record_at<T: Schema + DeserializeOwned>(repository: &Path, at: &str, file: &str) -> Result<T, String> {
-    let record = file_at(repository, at, file)?;
-    provable_records::decode(&record).map_err(|e| format!("{file} of {at}: {e}"))
-}
-
-/// The file `file` of the commit `at`, byte for byte: a signature is over what the file
-/// hashes to.
-pub fn file_at(repository: &Path, at: &str, file: &str) -> Result<Vec<u8>, String> {
-    bytes(repository, &[], &["show", &format!("{at}:{file}")])
 }
 
 /// A tree of `files`, each a name and its bytes, beside what `listed` has (as `git ls-tree`
@@ -97,30 +85,4 @@ pub fn say(repository: &Path, reference: &str, at: &str, before: Option<&str>, t
         push_to(repository, remote, at, reference, to.turn)?;
     }
     move_ref(repository, reference, at, before)
-}
-
-/// Fetch `refs/provable/<what>/*` of `address` to `refs/provable/<under>/<its digest>/*`.
-pub fn seen_of(repository: &Path, address: &str, what: &str, under: &str) -> Result<Vec<(String, String)>, String> {
-    let seen = format!("refs/provable/{under}/{}", digest(address));
-    git(
-        repository,
-        &[
-            "fetch",
-            "--quiet",
-            "--prune",
-            address,
-            &format!("+refs/provable/{what}/*:{seen}/*"),
-        ],
-    )?;
-    let listed = git(
-        repository,
-        &["for-each-ref", "--format=%(refname)", &format!("{seen}/")],
-    )?;
-    Ok(listed
-        .lines()
-        .filter_map(|reference| {
-            let input = reference.strip_prefix(&format!("{seen}/"))?;
-            Some((input.to_owned(), reference.to_owned()))
-        })
-        .collect())
 }

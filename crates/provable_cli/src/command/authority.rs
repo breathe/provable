@@ -4,10 +4,11 @@ use crate::{Done, ended, status_of, zero_if};
 use provable_cli::asked::AuthorityAsked;
 use provable_cli::deploy::machine_routes;
 use provable_cli::nix::{Nix, NixCli};
-use provable_cli::{authorities, channel, print, println, signing};
+use provable_cli::{authorities, print, println};
 use provable_judgement::declared::DeclaredCache;
 use provable_judgement::declared::Target;
 use provable_observation::audit::{Declared, Use, last_uses};
+use provable_observation::{channel, signed};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -27,7 +28,7 @@ pub fn command(asked: AuthorityAsked) -> ExitCode {
         AuthorityAsked::Git { name, routes, asked } => ended(
             "authority git",
             machine_routes(routes.as_deref())
-                .and_then(|routes| provable_cli::signing::sign_for_git(&routes, &name, &asked))
+                .and_then(|routes| provable_effect::signing::sign_for_git(&routes, &name, &asked))
                 .map(|code| ExitCode::from(u8::try_from(code).unwrap_or(1))),
         ),
         AuthorityAsked::Sync {
@@ -140,7 +141,7 @@ fn audit(routes: Option<&str>, flake: &Path, state: Option<PathBuf>) -> Result<u
         if let Some(authority) = &target.channel_authority
             && let Ok(public) = routes.public_key(authority)
             && let Ok(Some((at, _))) = channel::current(flake, name)
-            && signing::signed_by(flake, &at, &[public]).unwrap_or(false)
+            && signed::signed_by(flake, &at, &[public]).unwrap_or(false)
         {
             let when = provable_supervise::git::git(flake, &["log", "-1", "--format=%cI", &at]).unwrap_or_default();
             uses.insert(

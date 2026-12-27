@@ -25,9 +25,9 @@
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
-use crate::channel::{FILE, names_at};
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer, differed_said};
+use provable_observation::channel::{FILE, names_at};
 use provable_observation::differed::{checked, differed};
 use provable_steps::admission;
 use provable_steps::attempt::{Began, Effect, Ended, Open};
@@ -219,9 +219,9 @@ fn read(options: &TakeOptions, folder: &Path) -> Result<Result<Reading, Took>, S
     let lock = git(flake, &["show", &format!("{branch_at}:flake.lock")])?;
     let (url, from) = locked(&lock, &options.input)?;
 
-    let reference = crate::channel::reference(&options.channel);
+    let reference = provable_observation::channel::reference(&options.channel);
     let holding = folder.join(format!("{}.git", options.input));
-    let followed = crate::channel::Followed {
+    let followed = provable_observation::channel::Followed {
         url: &url,
         target: &options.channel,
         signed_by: (&options.signed_by, "--signed-by"),

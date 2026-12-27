@@ -3,14 +3,15 @@
 //! gate judges and this acts, and it acts only on what the gate handed it
 //! ([`ToPublish`]), which there is of an admitted commit and of no other.
 
-use crate::channel::{Channel, Published, Source, source_reference, source_url};
 use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::Nix;
-use crate::refs::Publication;
-use crate::signing::signers;
+use provable_effect::channel::Published;
+use provable_effect::refs::Publication;
+use provable_effect::signing::signers;
 use provable_judgement::declared::Builds;
 use provable_judgement::declared::Target;
 use provable_judgement::{MayLand, judge_landing};
+use provable_observation::channel::{Channel, Source, source_reference, source_url};
 use provable_records::{DirectoryStore, Name};
 
 /// What the gate knows of a commit it admitted that publishing it needs.
@@ -52,7 +53,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     // so the cache's collection keeps it (docs/design.md, What the binary cache keeps). A
     // channel that offers no build has nothing there, and needs no cache.
     let nothing_there = || {
-        crate::channel::held(&options.flake, &options.target)
+        provable_observation::channel::held(&options.flake, &options.target)
             .is_ok_and(|held| held.is_some_and(|(_, paths)| paths.is_empty()))
     };
     if matches!(
@@ -76,7 +77,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     // Nobody waits any more for what this admission answers. A request left standing asks
     // for what is already answered, so not withdrawing one is said and undoes nothing.
     if let Some(remote) = to.target.channel_remote.as_deref()
-        && let Err(why) = crate::request::withdraw(&options.flake, &options.target, &commit, remote)
+        && let Err(why) = provable_effect::request::withdraw(&options.flake, &options.target, &commit, remote)
     {
         eprintln!("provable admit: {why}");
     }
@@ -94,7 +95,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
             land.branch, land.remote
         ))),
         (Some(land), Some(may), None | Some(Ok(_))) => {
-            Some(crate::channel::land(&options.flake, may, land, caller.turn))
+            Some(provable_effect::channel::land(&options.flake, may, land, caller.turn))
         }
         _ => None,
     };

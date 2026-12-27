@@ -10,8 +10,8 @@ use super::*;
 #[test]
 fn real_nix_a_machine_answers_each_signed_request() {
     use crate::answer::{Came, Proves, answer};
-    use crate::refs::Publication;
-    use crate::request::ask;
+    use provable_effect::refs::Publication;
+    use provable_effect::request::ask;
     use std::collections::BTreeSet;
     let publisher = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -243,7 +243,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
             keys: &pinned,
             ..Default::default()
         };
-        crate::request::ask(publisher.path(), "main", commit, &["slow".into()], &[], &to).unwrap()
+        provable_effect::request::ask(publisher.path(), "main", commit, &["slow".into()], &[], &to).unwrap()
     };
     let slow = part(&ids[2]);
     ask(&ids[4]);

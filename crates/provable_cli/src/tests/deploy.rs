@@ -8,10 +8,11 @@ use super::*;
 /// offered, or without a key.
 #[test]
 fn what_a_deployment_verified_is_published_signed() {
-    use crate::channel::{Channel, Offer, System};
     use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, verify, want};
-    use crate::signing::signed_by;
-    use crate::verified::{Verified as Proven, VerifiedRef};
+    use provable_effect::verified::VerifiedRef;
+    use provable_observation::channel::{Channel, Offer, System};
+    use provable_observation::signed::signed_by;
+    use provable_observation::verified::Verified as Proven;
     let home = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1118,7 +1119,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     changed["expires"] = serde_json::json!(changed["expires"].as_u64().unwrap() + 60);
     fs::write(dir.join("approvals/zz-changed.json"), changed.to_string()).unwrap();
     let held = crate::hold::current(&dir, &wanted).unwrap().unwrap();
-    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &crate::shared::verifies);
+    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &provable_trust::algorithms::verifies);
     assert_eq!(
         found.by.as_ref().map(|by| (by.kind, by.token.as_str())),
         Some((Kind::Approval, approval.as_str()))
@@ -1133,7 +1134,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     );
     let later = now() + std::time::Duration::from_secs(2 * 86_400);
     assert_eq!(
-        crate::hold::authorization(&dir, &wanted, &held, later, &crate::shared::verifies).by,
+        crate::hold::authorization(&dir, &wanted, &held, later, &provable_trust::algorithms::verifies).by,
         None
     );
     fs::remove_file(dir.join("approvals/zz-changed.json")).unwrap();
@@ -1143,7 +1144,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     let unread = dir.join("revocations/unread.json");
     fs::create_dir_all(unread.parent().unwrap()).unwrap();
     fs::write(&unread, "{\"schema\":\"provable.deploy_revocation.v2\"}").unwrap();
-    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &crate::shared::verifies);
+    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &provable_trust::algorithms::verifies);
     assert!(found.by.is_none(), "{:?}", found.by);
     assert!(
         found.not.len() == 1

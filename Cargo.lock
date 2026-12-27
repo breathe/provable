@@ -455,7 +455,6 @@ dependencies = [
 name = "provable-cli"
 version = "0.0.0"
 dependencies = [
- "ml-dsa",
  "proptest",
  "provable-computation",
  "provable-effect",
@@ -505,8 +504,11 @@ name = "provable-effect"
 version = "0.0.0"
 dependencies = [
  "provable-judgement",
+ "provable-observation",
  "provable-records",
  "provable-steps",
+ "provable-supervise",
+ "provable-trust",
  "serde",
  "serde_json",
  "tempfile",
@@ -552,6 +554,7 @@ dependencies = [
  "provable-observe",
  "provable-records",
  "provable-steps",
+ "provable-supervise",
  "provable-trust",
  "rusqlite",
  "serde",
@@ -602,6 +605,7 @@ dependencies = [
 name = "provable-trust"
 version = "0.0.0"
 dependencies = [
+ "ml-dsa",
  "serde",
  "serde_json",
  "sha2",

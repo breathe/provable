@@ -144,7 +144,13 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     // it be; a person's run calls the command again, which says afresh what it would do.
     let holding = hold::current(&dir, &wanted)?;
     let hold::Authorization { by: authorized, not } = holding.as_ref().map_or_else(Default::default, |held| {
-        hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies)
+        hold::authorization(
+            &dir,
+            &wanted,
+            held,
+            SystemTime::now(),
+            &provable_trust::algorithms::verifies,
+        )
     });
     let judged = judge_due(&Place {
         wanted: &wanted.path,

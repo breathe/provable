@@ -3,8 +3,9 @@
 //! are `provable_steps::admission`'s.
 
 use crate::admit::{AdmitOptions, Begun, Step};
-use crate::channel::Published;
-use crate::nix::{Nix, Turn};
+use crate::nix::Nix;
+use provable_effect::channel::Published;
+use provable_effect::refs::Turn;
 use provable_judgement::declared::{Land, Target};
 use provable_records::{Error, Schema};
 use provable_steps::admission::{self, Admission, Attempt, Began, Branch, Came, Channel, Ended, Found, Has};
@@ -213,7 +214,7 @@ fn runs_of(state: &Path, began: &Began) -> Vec<String> {
 /// Whether the channel `began` was to move has named its commit, as its remote says now.
 fn has_channel(flake: &Path, began: &Began) -> Option<Has> {
     let Channel { remote, keys } = began.work.channel.as_ref()?;
-    let named = crate::channel::has_named(flake, &began.of, &began.work.commit, remote.as_deref(), keys);
+    let named = provable_observation::channel::has_named(flake, &began.of, &began.work.commit, remote.as_deref(), keys);
     Some(seen(began, "the channel", named))
 }
 

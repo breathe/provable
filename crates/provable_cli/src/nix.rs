@@ -22,12 +22,6 @@ pub struct Resolved {
     pub dirty: bool,
 }
 
-/// A turn that is held, as its locked file. A push made in it is given the file as its
-/// standard input, so the turn lasts until the push has ended, though what began it was
-/// killed: whoever has the turn next finds the ref where the push left it.
-#[derive(Debug, Clone)]
-pub struct Turn(pub std::sync::Arc<std::fs::File>);
-
 /// What the flake at one commit gives: its source's hash, the names of its outputs, and the
 /// derivation of each package.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

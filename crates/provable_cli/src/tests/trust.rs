@@ -411,7 +411,8 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
 /// is stood in for and gives it back.
 #[test]
 fn a_hardware_key_signs_a_commit_git_verifies() {
-    use crate::signing::{sign_commit, signed_by};
+    use provable_effect::signing::sign_commit;
+    use provable_observation::signed::signed_by;
     let public = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE7z/UhlMmA3UlSiB8OATVP7QSoy0Ph1bHbO0Vf+lBNBVLJKKGscxMwCFUpC7ZfjlRmeBWdx6nAKtDFYabcOf5Y=";
     let raw_hex = "6cfe194f99e4a78c329fd33896bb852de0e337e52b2a14da76983d7105dc43bc6ea60344ca9376c9fec3351ee328233e86f9675501793559105ecf21309336da";
     let raw: Vec<u8> = (0..64)

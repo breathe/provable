@@ -389,12 +389,12 @@ No branch, so no push or branch listing carries them.
 
 | Ref | Holds | Schema | Described in |
 |---|---|---|---|
-| `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs), [signing.rs](../crates/provable_cli/src/signing.rs) |
-| `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
-| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.request` | [request.rs](../crates/provable_cli/src/request.rs) |
-| `refs/provable/requests/<target>/<commit>.<checks>` | Checks of a commit that other machines are asked to prove, by a digest of their names. What a machine says of it is kept under the request's own id in the place of `<commit>` | `provable.request` | [request.rs](../crates/provable_cli/src/request.rs) |
-| `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [verified.rs](../crates/provable_cli/src/verified.rs) |
-| `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [taken.rs](../crates/provable_cli/src/taken.rs) |
+| `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_observation/src/channel.rs), [signed.rs](../crates/provable_observation/src/signed.rs) |
+| `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_observation/src/channel.rs) |
+| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.request` | [request.rs](../crates/provable_observation/src/request.rs) |
+| `refs/provable/requests/<target>/<commit>.<checks>` | Checks of a commit that other machines are asked to prove, by a digest of their names. What a machine says of it is kept under the request's own id in the place of `<commit>` | `provable.request` | [request.rs](../crates/provable_observation/src/request.rs) |
+| `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [verified.rs](../crates/provable_observation/src/verified.rs) |
+| `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [taken.rs](../crates/provable_observation/src/taken.rs) |
 | `refs/provable/seen/<digest>/<input>` | Another repository's taken ref, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
 | `refs/provable/seen_channel/<digest>/<target>` | A remote's channel, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
 

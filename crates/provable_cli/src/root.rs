@@ -124,7 +124,7 @@ impl Signed {
     fn holds(&self, config: &Config, message: &[u8]) -> bool {
         self.algorithm == COSIGN
             && config.pinned().contains(&self.public.as_str())
-            && crate::shared::verifies(&self.public, message, &self.signature).unwrap_or(false)
+            && provable_trust::algorithms::verifies(&self.public, message, &self.signature).unwrap_or(false)
     }
 }
 

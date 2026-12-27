@@ -7,8 +7,9 @@ use super::*;
 /// now and named before; and deletes what it no longer holds.
 #[test]
 fn an_admitted_commit_moves_the_targets_channel_forward() {
-    use crate::channel::{Channel, Offer, Published};
     use crate::gate::{GateOptions, gate};
+    use provable_effect::channel::Published;
+    use provable_observation::channel::{Channel, Offer};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -87,6 +88,14 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         links.sort();
         links
     };
+    // What the channel let go, and whether the store deleted it.
+    let let_go = || -> Vec<(String, Option<bool>)> {
+        crate::roots::releases(cache.path())
+            .into_iter()
+            .filter(|release| release.why == "channel")
+            .filter_map(|release| Some((release.path?, release.deleted)))
+            .collect()
+    };
 
     // No pass yet: the offer is not met, the commit not admitted, nothing published.
     let report = gated(&ids[0]);
@@ -106,14 +115,13 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     let Some(Ok(Published::Moved {
         reference,
         before: None,
-        released,
         ..
     })) = &report.channel
     else {
         panic!("{:#?}", report.channel)
     };
     assert_eq!(reference, "refs/provable/channel/main");
-    assert!(released.is_empty());
+    assert!(let_go().is_empty());
     let first = named();
     assert_eq!(
         (first.target.as_str(), first.commit.as_str()),
@@ -136,7 +144,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     );
     assert!(nar_hash.starts_with("sha256-") && pass.starts_with("passes/"));
     let flake = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:flake.nix"]);
-    assert_eq!(flake, crate::channel::FLAKE);
+    assert_eq!(flake, provable_effect::channel::FLAKE);
     // No branch: only a ref of provable's own.
     assert_eq!(run_in(repo.path(), "git", &["branch", "--list", "*channel*"]), "");
     assert_eq!(
@@ -170,7 +178,9 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     assert!(Path::new(&v1.path()).exists());
     // They are a check's outputs, which no binary cache is given: the channel needs nothing
     // kept there, and a gate asks for no cache and says nothing of one.
-    let (_, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
+    let (_, held) = provable_observation::channel::held(repo.path(), "main")
+        .unwrap()
+        .unwrap();
     assert_eq!(held, Vec::<String>::new());
     let report = gated(&ids[1]);
     assert_eq!((report.holds, report.holds_unrecorded), (None, None));
@@ -188,14 +198,12 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     *nix.specs.borrow_mut() = vec![spec("plain", &plain, &src), release("v3")];
     assert!(check(&nix, &checked).unwrap().all_passed());
     let report = gated(&ids[2]);
-    let Some(Ok(Published::Moved { released, .. })) = &report.channel else {
-        panic!("{:#?}", report.channel)
-    };
-    assert_eq!(released.len(), 1);
-    assert_eq!(
-        (released[0].path.as_str(), released[0].deleted),
-        (v1.path().as_str(), true)
+    assert!(
+        matches!(report.channel, Some(Ok(Published::Moved { .. }))),
+        "{:#?}",
+        report.channel
     );
+    assert_eq!(let_go(), [(v1.path().clone(), Some(true))]);
     assert!(!Path::new(&v1.path()).exists() && Path::new(&v2.path()).exists());
     // The channel's history is its commits: one for each move.
     let log = run_in(
@@ -224,9 +232,10 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
 /// commit evaluates it, once the binary cache holds it and it is in this machine's store.
 #[test]
 fn a_channel_offers_a_build_entry_the_target_requires() {
-    use crate::channel::{Offer, Published, current};
     use crate::gate::{GateOptions, gate};
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Offered, Target};
+    use provable_observation::channel::{Offer, current};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -342,7 +351,9 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     // A build is fetched from the binary cache, so the channel needs it kept there. The gate
     // could not write to that cache, says so, and records it beside the admission, where a
     // reader of the change finds it.
-    let (at, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
+    let (at, held) = provable_observation::channel::held(repo.path(), "main")
+        .unwrap()
+        .unwrap();
     assert_eq!(held, std::slice::from_ref(&out));
     let not_said = report.holds.clone().unwrap();
     assert!(not_said.object.is_none() && not_said.why.is_some(), "{not_said:?}");
@@ -388,9 +399,10 @@ fn an_object_being_written_is_not_listed() {
 /// alone: its output is not in this store, and nothing here holds it.
 #[test]
 fn a_channel_offers_another_systems_build_entry_from_the_cache() {
-    use crate::channel::{Offer, Published, current};
     use crate::gate::{GateOptions, gate};
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Offered, Target};
+    use provable_observation::channel::{Offer, current};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -459,8 +471,8 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
 /// pushes again.
 #[test]
 fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
-    use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -622,8 +634,8 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
 /// pushes it itself (`gate::Caller`), or the target's own (`land`).
 #[test]
 fn a_channel_moves_with_its_branch_or_not_at_all() {
-    use crate::channel::Published;
     use crate::gate::{Caller, GateOptions, gate_for};
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Land, Offered, Target};
     for by_a_take in [true, false] {
         let store = tempfile::tempdir().unwrap();
@@ -768,10 +780,12 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
 /// it, since none could tell whose the request is.
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
-    use crate::channel::{Channel, Offer, Published, System};
-    use crate::refs::Publication;
-    use crate::request::{ask, requested};
     use crate::shared::{Place, answer, working};
+    use provable_effect::channel::Published;
+    use provable_effect::refs::Publication;
+    use provable_effect::request::ask;
+    use provable_observation::channel::{Channel, Offer, System};
+    use provable_observation::request::requested;
     use provable_trust::hardware::{Helper, Key};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -914,7 +928,8 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
 /// already is published again, now naming it, and once.
 #[test]
 fn a_channel_is_published_again_when_its_project_gets_a_name() {
-    use crate::channel::{Channel, Published, current};
+    use provable_effect::channel::Published;
+    use provable_observation::channel::{Channel, current};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -951,10 +966,10 @@ fn a_channel_is_published_again_when_its_project_gets_a_name() {
 /// published again, signed; and Git itself tells whose signature a commit has.
 #[test]
 fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
-    use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::signing::signed_by;
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Offered, Target};
+    use provable_observation::signed::signed_by;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1090,10 +1105,11 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
 #[test]
 fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     use crate::binary_cache::CacheOverride;
-    use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::signing::{public_of, signed_by};
+    use provable_effect::channel::Published;
+    use provable_effect::signing::public_of;
     use provable_judgement::declared::{Offered, Target};
+    use provable_observation::signed::signed_by;
     use provable_trust::algorithms::SSH_POST_QUANTUM;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1225,8 +1241,9 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
 /// target.
 #[test]
 fn a_request_to_prove_is_co_signed_as_its_channel_is() {
-    use crate::refs::Publication;
-    use crate::request::{ask, requested};
+    use provable_effect::refs::Publication;
+    use provable_effect::request::ask;
+    use provable_observation::request::requested;
     let repo = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -1315,9 +1332,10 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
 #[test]
 fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     use crate::binary_cache::CacheOverride;
-    use crate::channel::{Published, cosignature, cosigned};
     use crate::gate::{GateOptions, gate};
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{Offered, Target};
+    use provable_observation::channel::{cosignature, cosigned};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1417,11 +1435,11 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         (signed.as_deref(), by.as_deref()),
         (Some(public.as_str()), Some(cosigner.as_str()))
     );
-    assert!(crate::signing::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
+    assert!(provable_observation::signed::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
     // A reader is told which of the keys it pins signed, and that one it does not pin did not.
     let read = |pinned: &[&String]| {
         let pinned: Vec<String> = pinned.iter().map(|key| (*key).clone()).collect();
-        let named = crate::channel::named(repo.path(), "main", &first, &pinned)
+        let named = provable_observation::channel::named(repo.path(), "main", &first, &pinned)
             .unwrap()
             .unwrap();
         (named.signed, named.signed_by)
@@ -1442,7 +1460,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         &signature.signature
     ));
     // Not over anything else: another count of moves, or another record, does not verify.
-    let other = cosigned("main", 2, b"another record", crate::channel::FLAKE.as_bytes());
+    let other = cosigned("main", 2, b"another record", provable_effect::channel::FLAKE.as_bytes());
     assert!(!ml_dsa_verifies(
         keys.path(),
         &signature.public,
@@ -1630,7 +1648,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     crate::offered::read(co_pinned.path(), &reads(&[&cosigner]))
         .unwrap()
         .unwrap();
-    let channel_ref = crate::channel::reference("main");
+    let channel_ref = provable_observation::channel::reference("main");
     let again = run_in(
         repo.path(),
         "git",
@@ -1667,22 +1685,22 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     // moves are not counted from what it says.
     let mut forged = cosignature(repo.path(), &at).unwrap();
     (forged.moves, forged.signature) = (u64::MAX, provable_trust::base64::base64(&[7; 3309]));
-    let shown = |file: &str| crate::refs::file_at(repo.path(), &at, file).unwrap();
+    let shown = |file: &str| provable_observation::refs::file_at(repo.path(), &at, file).unwrap();
     let files: [(&str, &[u8]); 3] = [
         ("channel.json", &shown("channel.json")),
         ("flake.nix", &shown("flake.nix")),
         ("channel.sig", &provable_records::encode(&forged).unwrap()),
     ];
-    let tree = crate::refs::tree_of(repo.path(), "", &files).unwrap();
-    let signer = Some((crate::signing::Signer::Key(key.clone()), public.clone()));
-    let bad = crate::signing::commit_signed(repo.path(), &tree, "forged", &[&at], &signer).unwrap();
+    let tree = provable_effect::refs::tree_of(repo.path(), "", &files).unwrap();
+    let signer = Some((provable_effect::signing::Signer::Key(key.clone()), public.clone()));
+    let bad = provable_effect::signing::commit_signed(repo.path(), &tree, "forged", &[&at], &signer).unwrap();
     run_in(repo.path(), "git", &["update-ref", &channel_ref, &bad]);
     let Some(Ok(Published::Moved { at: mended, .. })) = gated(&next, &[&public, &cosigner], Some("channel-pq")).channel
     else {
         panic!("a co-signature that does not verify was left on the channel")
     };
     let pinned = [public.clone(), cosigner.clone()];
-    let refused = crate::channel::not_signed(repo.path(), "main", &mended, &pinned).unwrap();
+    let refused = provable_observation::channel::not_signed(repo.path(), "main", &mended, &pinned).unwrap();
     assert_eq!((refused, held(&mended).0.moves), (None, 5));
 
     // A co-signer whose key the target does not pin does not co-sign.
@@ -1702,10 +1720,11 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
 /// published, before the channel names it. A channel without a source is the record it was.
 #[test]
 fn a_channel_gives_the_admitted_commits_own_outputs() {
-    use crate::channel::{Channel, Published, flake_url};
     use crate::gate::{GateOptions, gate};
     use crate::nix::Outputs;
+    use provable_effect::channel::Published;
     use provable_judgement::declared::{ChannelSource, Offered, Target};
+    use provable_observation::channel::{Channel, flake_url};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1815,7 +1834,9 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         Ok(Published::Unchanged { .. })
     ));
     // It is read back as it was written.
-    let (_, read) = crate::channel::current(repo.path(), "main").unwrap().unwrap();
+    let (_, read) = provable_observation::channel::current(repo.path(), "main")
+        .unwrap()
+        .unwrap();
     assert_eq!(read.source.as_ref().unwrap().outputs, given.names);
     assert_eq!(Channel::decode(&read.encode().unwrap()).unwrap(), read);
 
@@ -1939,8 +1960,9 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
 /// commit.
 #[test]
 fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
-    use crate::channel::{Channel, Offer, Published, Source, System, source_reference, source_url};
     use crate::nix::at_commit;
+    use provable_effect::channel::Published;
+    use provable_observation::channel::{Channel, Offer, Source, System, source_reference, source_url};
     let publisher = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let made = tempfile::tempdir().unwrap();
@@ -2183,7 +2205,8 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
 /// itself, found in the store and never built; a consumer names the ref as a flake input.
 #[test]
 fn real_nix_a_channels_offer_is_the_admitted_store_path() {
-    use crate::channel::{Channel, Offer, Published, System};
+    use provable_effect::channel::Published;
+    use provable_observation::channel::{Channel, Offer, System};
     let repo = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let made = tempfile::tempdir().unwrap();
@@ -2274,7 +2297,8 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
 /// Nix says which path is missing.
 #[test]
 fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
-    use crate::channel::{Channel, Offer, Published, System};
+    use provable_effect::channel::Published;
+    use provable_observation::channel::{Channel, Offer, System};
     let repo = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let made = tempfile::tempdir().unwrap();
@@ -2410,7 +2434,7 @@ fn a_remote_that_wants_a_name_is_refused_and_nobody_is_asked() {
 /// is an error, and not an answer that nothing named the commit asked for.
 #[test]
 fn a_move_of_a_channel_names_its_commit_in_whatever_form_it_was_written() {
-    use crate::channel::{FILE, named, reference};
+    use provable_observation::channel::{FILE, named, reference};
     let repo = tempfile::tempdir().unwrap();
     let folder = repo.path();
     run_in(folder, "git", &["init", "-q", "-b", "main"]);

@@ -353,7 +353,7 @@ fn repositories_that_take_each_other_are_both_said() {
 /// What a repository said of its takes is read whole, past a commit that holds no such word.
 #[test]
 fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
-    use crate::taken::{self, Took};
+    use provable_observation::taken::{self, Took};
     let machine = Machine::new(&["app"]);
     let app = machine.at("app");
     let took = |commit: &str, failed: &str| Took {
@@ -373,7 +373,7 @@ fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
     // A name of more bytes than letters, so that a length read as letters is seen.
     let (first, last) = (took("a", "é, ü and ñ"), took("b", "unit"));
     let reference = taken::reference("tool");
-    taken::publish(&app, &first, &Default::default()).unwrap();
+    provable_effect::taken::publish(&app, &first, &Default::default()).unwrap();
     let empty = run_in(&app, "git", &["hash-object", "-w", "-t", "tree", "/dev/null"]);
     let entry = format!("040000 tree {}\ttook.json\n", empty.trim());
     let folder = provable_supervise::git::finish(
@@ -392,7 +392,7 @@ fn a_taken_ref_is_read_past_a_commit_that_says_nothing() {
         let made = run_in(&app, "git", &made);
         run_in(&app, "git", &["update-ref", &reference, made.trim()]);
     }
-    taken::publish(&app, &last, &Default::default()).unwrap();
+    provable_effect::taken::publish(&app, &last, &Default::default()).unwrap();
     let read: Vec<Took> = taken::commits(&app, &reference)
         .into_iter()
         .map(|(_, took)| took)

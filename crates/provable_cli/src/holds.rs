@@ -69,7 +69,7 @@ pub fn write(
     objects: &Objects,
     with: Option<&Acquired>,
 ) -> Result<Option<(String, Holds)>, String> {
-    let Some((at, paths)) = crate::channel::held(flake, target)? else {
+    let Some((at, paths)) = provable_observation::channel::held(flake, target)? else {
         return Ok(None);
     };
     let holds = Holds {

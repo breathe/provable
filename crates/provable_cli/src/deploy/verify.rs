@@ -3,8 +3,8 @@
 use super::attempt::{Attempt, Called, call, kept, left_open, tail, turn};
 use super::store::hold_verified;
 use super::{Deployed, Deployment, NOT_YET, folder, machine_routes, read_json, read_told, read_wanted, undone};
-use crate::verified::{self, VerifiedRef};
-use crate::{refs, signing};
+use provable_effect::verified::{self, VerifiedRef};
+use provable_effect::{refs, signing};
 use provable_judgement::{Before, count_attempt};
 use provable_records::Schema;
 use provable_records::files::replace_json;
@@ -108,7 +108,7 @@ pub enum Verified {
         output: String,
         /// What publishing the proof did, or why it could not be published, when the path
         /// is verified and the deployment has a key to sign with.
-        published: Option<Result<crate::verified::VerifiedRef, String>>,
+        published: Option<Result<provable_effect::verified::VerifiedRef, String>>,
     },
 }
 

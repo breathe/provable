@@ -692,9 +692,9 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
 #[test]
 fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     use crate::gate::{GateOptions, gate};
-    use crate::request::Request;
-    use crate::signing::signed_by;
     use provable_judgement::declared::Target;
+    use provable_observation::request::Request;
+    use provable_observation::signed::signed_by;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1163,10 +1163,10 @@ fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
         branch: "main".into(),
     };
     let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
-    crate::channel::land(&work, may, &to, None).unwrap();
+    provable_effect::channel::land(&work, may, &to, None).unwrap();
     assert_eq!(
         git(&origin, &["rev-parse", "main"]),
-        crate::channel::commit_of(&work, "HEAD").unwrap()
+        provable_supervise::git::commit_of(&work, "HEAD").unwrap()
     );
     fs::write(work.join("a.txt"), "two\n").unwrap();
     crate::subject::take(&work, &crate::subject::Of::WorkingTree).unwrap();
@@ -1188,9 +1188,9 @@ fn a_push_made_in_a_turn() {
         remote: "origin".into(),
         branch: "main".into(),
     };
-    let turn = crate::nix::Turn(std::sync::Arc::new(held));
+    let turn = provable_effect::refs::Turn(std::sync::Arc::new(held));
     let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
-    crate::channel::land(Path::new("work"), may, &to, Some(&turn)).unwrap();
+    provable_effect::channel::land(Path::new("work"), may, &to, Some(&turn)).unwrap();
 }
 
 /// An attempt killed while it pushes leaves a push that goes on. Its turn is not free until

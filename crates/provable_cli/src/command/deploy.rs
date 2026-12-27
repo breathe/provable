@@ -3,8 +3,8 @@
 use crate::{Done, or_user, zero_if};
 use provable_cli::asked::DeployRequest;
 use provable_cli::deploy::{self, Ran, RunOptions as DeployRunOptions};
-use provable_cli::verified::VerifiedRef;
 use provable_cli::{eprintln, offered, print, println};
+use provable_effect::verified::VerifiedRef;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -186,7 +186,7 @@ fn want_offered(root: &Path, mut wanted: deploy::Deployment, from: &offered::Fro
                 "{} provable deploy {}: no {} in {} yet",
                 now(),
                 wanted.name,
-                provable_cli::channel::reference(&from.target),
+                provable_observation::channel::reference(&from.target),
                 from.url
             );
             Ok(ExitCode::SUCCESS)

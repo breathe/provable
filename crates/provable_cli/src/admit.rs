@@ -15,9 +15,10 @@ use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
 use crate::check::{Options, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
-use crate::nix::{Nix, Turn};
+use crate::nix::Nix;
 use crate::report::Report;
 use crate::subject::Of;
+use provable_effect::refs::Turn;
 use provable_judgement::declared::{Offered, Target};
 use provable_judgement::schedule::Task;
 use provable_steps::admission::Came;
@@ -50,7 +51,7 @@ pub enum Step<'a> {
     /// The commit is off the line of what it is to move, found before anything ran, and
     /// whether that ends the run.
     OffLine {
-        off: &'a crate::channel::OffLine,
+        off: &'a provable_effect::channel::OffLine,
         ends: bool,
     },
     Checked(&'a Report),
@@ -355,7 +356,7 @@ pub fn admit(
     // is the answer; where it lands nowhere, the judgement is still worth having.
     let onto = onto.or(target.land.as_ref());
     let begun = begin(target, onto, commit)?;
-    if let Some(off) = crate::channel::off_line(&options.flake, &options.target, target, onto, commit) {
+    if let Some(off) = provable_effect::channel::off_line(&options.flake, &options.target, target, onto, commit) {
         let ends = onto.is_some();
         said(Step::OffLine { off: &off, ends });
         if ends {

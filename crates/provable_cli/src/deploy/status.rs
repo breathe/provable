@@ -73,7 +73,13 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     let pending = dir.join("pending").exists();
     let held = match &wanted {
         Some(w) => crate::hold::current(&dir, w)?.map(|held| HeldStatus {
-            authorization: crate::hold::authorization(&dir, w, &held, SystemTime::now(), &crate::shared::verifies),
+            authorization: crate::hold::authorization(
+                &dir,
+                w,
+                &held,
+                SystemTime::now(),
+                &provable_trust::algorithms::verifies,
+            ),
             held,
         }),
         None => None,

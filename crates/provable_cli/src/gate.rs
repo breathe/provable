@@ -12,18 +12,19 @@
 use crate::answer::about;
 use crate::binary_cache::CacheOverride;
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Published};
 use crate::elsewhere::{Elsewhere, Waited};
 use crate::judging::{Judging, Passed, names};
 use crate::nix::Nix;
 use crate::publish::{ToPublish, publish};
 use crate::shared::{Reached, Shared, Sharing, place_in, share};
-use crate::signing::{pass_signer, signers};
+use provable_effect::channel::Published;
+use provable_effect::signing::{pass_signer, signers};
 use provable_judgement::declared::{Offered, Target};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, HeldBuild, Requirement, SharedFrom, WaitedFor, admits, judge_authorities,
     judge_build, judge_build_offer, judge_check_offer, judge_claims, judge_lock,
 };
+use provable_observation::channel::{Channel, Offer};
 use provable_records::Name;
 use provable_steps::runs::run_id;
 use provable_steps::{runs, timestamp};
@@ -147,7 +148,7 @@ pub struct Caller<'a> {
     /// channel moves only with it. Without one, the target's own `land` says it.
     pub onto: Option<&'a provable_judgement::declared::Land>,
     /// The turn the caller has, which every push the gate makes is made in.
-    pub turn: Option<&'a crate::nix::Turn>,
+    pub turn: Option<&'a provable_effect::refs::Turn>,
     /// Raised, it ends a wait for another machine with an error: nothing is judged or
     /// published. A gate that waits for nobody runs to its end.
     pub stop: Option<&'a AtomicBool>,
@@ -403,13 +404,13 @@ pub fn ask_ahead(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
         if lacked.is_empty() {
             return Ok(false);
         }
-        let standing = || crate::request::standing(&options.flake, &options.target, gate.commit, &[]);
+        let standing = || provable_observation::request::standing(&options.flake, &options.target, gate.commit, &[]);
         let before = standing();
         let at = gate.elsewhere.ask(&lacked)?;
         eprintln!(
             "provable admit: asked for what {} has no pass of yet ({} at {at})",
             lacked.join(" and "),
-            crate::request::reference(&options.target, gate.commit)
+            provable_observation::request::reference(&options.target, gate.commit)
         );
         Ok(before != Some(at))
     })
@@ -979,18 +980,18 @@ pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String,
 }
 
 /// Say how a take ended where the repository's channel is published: on its taken ref for
-/// the input, signed as its channel is (`crate::taken::publish`), as the checkout at `flake`
+/// the input, signed as its channel is (`provable_effect::taken::publish`), as the checkout at `flake`
 /// declares `target` now. Nothing is said by a repository whose target names no
 /// `channelRemote`, which publishes nowhere: none.
 pub fn say_taken(
     nix: &dyn Nix,
     (flake, target): (&Path, &str),
     routes: &provable_trust::Routes,
-    took: &crate::taken::Took,
-) -> Result<Option<crate::taken::TookSaid>, String> {
+    took: &provable_observation::taken::Took,
+) -> Result<Option<provable_effect::taken::TookSaid>, String> {
     let targets = nix.targets(&nix.resolve(flake)?.reference)?;
     let Some(target) = targets.get(target).filter(|target| target.channel_remote.is_some()) else {
         return Ok(None);
     };
-    crate::taken::publish(flake, took, &signers(routes, target)?.publication(target)).map(Some)
+    provable_effect::taken::publish(flake, took, &signers(routes, target)?.publication(target)).map(Some)
 }

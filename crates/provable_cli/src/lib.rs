@@ -53,9 +53,7 @@ pub mod publish;
 pub mod reach;
 pub mod recheck;
 pub mod red;
-pub mod refs;
 pub mod report;
-pub mod request;
 pub mod resources;
 pub mod root;
 pub mod roots;
@@ -63,18 +61,15 @@ pub mod run;
 pub mod schedule;
 pub mod shared;
 pub mod shell;
-pub mod signing;
 pub mod stands;
 pub mod status;
 pub mod step;
 pub mod steps;
 pub mod subject;
 pub mod take;
-pub mod taken;
 pub mod told;
 pub mod tree;
 pub mod turn;
-pub mod verified;
 
 #[cfg(test)]
 mod properties;

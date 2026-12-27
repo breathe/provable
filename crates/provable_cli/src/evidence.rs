@@ -17,10 +17,10 @@
 //! and a test holds the two to each other by having Lean judge chains this writes
 //! ([`lean`]).
 
-use crate::channel;
 use crate::shared::{Place, Runs, Taken};
 use provable_judgement::{Admission, Pass, Requirement};
 use provable_observation::admissions;
+use provable_observation::channel;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::short;
 use serde::Serialize;
@@ -247,7 +247,7 @@ pub fn gaps(chain: &Chain) -> Vec<String> {
 /// The chain behind `target` at a commit, from this machine's records and the repository's
 /// channel ref: the newest admission that admitted the commit, or with none the newest.
 pub fn gather(options: &Options) -> Result<Chain, String> {
-    let commit = channel::commit_of(&options.flake, options.commit.as_deref().unwrap_or("HEAD"))?;
+    let commit = provable_supervise::git::commit_of(&options.flake, options.commit.as_deref().unwrap_or("HEAD"))?;
     gather_at(options, commit)
 }
 

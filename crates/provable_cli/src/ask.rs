@@ -1,17 +1,17 @@
 //! `provable ask`: ask the machines of other systems for evidence of a commit, and go on
 //! (docs/design.md, Evidence gathered later).
 //!
-//! It makes the request an admission makes ([`crate::request::ask`]) and does not wait for
+//! It makes the request an admission makes ([`provable_effect::request::ask`]) and does not wait for
 //! what comes of it. A request may name checks, so that a costly one is asked for when it is
 //! worth asking and the others are not. The answer is each check's pass under its key, which
 //! serves every later commit whose key is the same.
 
 use crate::gate::{GateOptions, target_at};
 use crate::nix::Nix;
-use crate::request;
 use crate::shared::{Answer, place_of};
-use crate::signing::signers;
+use provable_effect::signing::signers;
 use provable_judgement::declared::Target;
+use provable_observation::request;
 use std::collections::BTreeMap;
 
 /// What was asked for.
@@ -82,7 +82,7 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
     }
     let signers = signers(&options.cache.routes, &target)?;
     let to = signers.publication(&target);
-    let at = request::ask(&options.flake, &options.target, &commit, checks, &after, &to)?;
+    let at = provable_effect::request::ask(&options.flake, &options.target, &commit, checks, &after, &to)?;
     Ok(Asked { commit, at, of })
 }
 
@@ -93,6 +93,6 @@ pub fn withdraw(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Resu
         .channel_remote
         .as_deref()
         .ok_or("the target names no channelRemote, so nothing is asked for")?;
-    let was = request::unask(&options.flake, &options.target, &commit, checks, remote)?;
+    let was = provable_effect::request::unask(&options.flake, &options.target, &commit, checks, remote)?;
     Ok((commit, was))
 }

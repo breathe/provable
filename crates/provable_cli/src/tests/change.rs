@@ -182,7 +182,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     // channel is published: on its taken ref, one commit a take, in commits and the names
     // of its checks. Whoever can read that repository reads it from there, wherever the
     // take ran.
-    use crate::taken::{self, Took};
+    use provable_observation::taken::{self, Took};
     let elsewhere = tempfile::tempdir().unwrap();
     let taker = elsewhere.path().join("consumer");
     fs::create_dir(&taker).unwrap();
@@ -202,12 +202,14 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         differed: vec![],
     };
     let held = took("checks_failed", &["unit", "lint"], "2026-01-01T00:00:00.000Z");
-    let said_once = taken::publish(&taker, &held, &Default::default()).unwrap();
+    let said_once = provable_effect::taken::publish(&taker, &held, &Default::default()).unwrap();
     assert_eq!(said_once.reference, "refs/provable/taken/tool");
     assert!(!said_once.signed && said_once.pushed.is_none());
     // The same take said again is said once.
     assert_eq!(
-        taken::publish(&taker, &held, &Default::default()).unwrap().at,
+        provable_effect::taken::publish(&taker, &held, &Default::default())
+            .unwrap()
+            .at,
         said_once.at
     );
     assert_eq!(
@@ -249,7 +251,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     );
     assert_eq!(found.stands, State::Held);
     // It takes the commit again and admits it: its newest word for that commit is read.
-    taken::publish(
+    provable_effect::taken::publish(
         &taker,
         &took("admitted", &[], "2026-01-02T00:00:00.000Z"),
         &Default::default(),
@@ -297,11 +299,11 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     );
     // It says a take signed with that key: that word is read, and the unsigned
     // "admitted" before it, which anyone could have written, is not.
-    let signing = crate::refs::Publication {
+    let signing = provable_effect::refs::Publication {
         key: Some(&key),
         ..Default::default()
     };
-    let said = taken::publish(
+    let said = provable_effect::taken::publish(
         &taker,
         &took("checks_failed", &["unit"], "2026-01-03T00:00:00.000Z"),
         &signing,
@@ -340,11 +342,11 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     // Someone who can push to the repository, and has not its key, says the commit was
     // admitted, signed with a key of their own. It is not read: the word that stands is
     // still the one the remembered key signed.
-    let forging = crate::refs::Publication {
+    let forging = provable_effect::refs::Publication {
         key: Some(&another_key),
         ..Default::default()
     };
-    taken::publish(&taker, &took("admitted", &[], "2026-01-04T00:00:00.000Z"), &forging).unwrap();
+    provable_effect::taken::publish(&taker, &took("admitted", &[], "2026-01-04T00:00:00.000Z"), &forging).unwrap();
     let again = stage(&with_takers(&asked_of[..1]), "taken");
     assert_eq!(
         (again.state, again.parts[0].who.as_str(), again.parts[0].said.as_str()),
@@ -958,12 +960,12 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
 
     // A key the target does not pin signed nothing: the same move, judged by another key.
     let (_, other_public) = ssh_key(keys.path(), "other");
-    let by_other = crate::channel::named(repo.path(), "main", &ids[0], &[other_public])
+    let by_other = provable_observation::channel::named(repo.path(), "main", &ids[0], &[other_public])
         .unwrap()
         .unwrap();
     assert!(by_other.names == ids[0] && !by_other.signed, "{by_other:?}");
     // And a commit no move named is said to be so, with what the channel names now.
-    let unnamed = crate::channel::named(
+    let unnamed = provable_observation::channel::named(
         repo.path(),
         "main",
         "0000000000000000000000000000000000000000",

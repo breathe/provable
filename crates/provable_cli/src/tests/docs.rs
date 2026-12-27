@@ -124,8 +124,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!("":
         admit answer ask asked attempt authorities binary_cache brought build change channel check claims collect
         converge crates deploy due elsewhere evidence gate given help hint hold holds hook inline_tests inputs judging
-        landed machine nix objects offered old_runs outputs outstanding passes phases prepared print publish reach recheck red refs report request resources root roots run
-        schedule shared shell signing stands status step steps subject take taken told tree turn verified
+        landed machine nix objects offered old_runs outputs outstanding passes phases prepared print publish reach recheck red report resources root roots run
+        schedule shared shell stands status step steps subject take told tree turn
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
         .lines()
@@ -204,6 +204,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../../provable_judgement/src/recheck.rs"),
         ),
         (
+            "crates/provable_observation/src/channel.rs",
+            include_str!("../../../provable_observation/src/channel.rs"),
+        ),
+        (
             "crates/provable_observation/src/costs.rs",
             include_str!("../../../provable_observation/src/costs.rs"),
         ),
@@ -218,6 +222,22 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_observation/src/observer.rs",
             include_str!("../../../provable_observation/src/observer.rs"),
+        ),
+        (
+            "crates/provable_observation/src/request.rs",
+            include_str!("../../../provable_observation/src/request.rs"),
+        ),
+        (
+            "crates/provable_observation/src/signed.rs",
+            include_str!("../../../provable_observation/src/signed.rs"),
+        ),
+        (
+            "crates/provable_observation/src/taken.rs",
+            include_str!("../../../provable_observation/src/taken.rs"),
+        ),
+        (
+            "crates/provable_observation/src/verified.rs",
+            include_str!("../../../provable_observation/src/verified.rs"),
         ),
         (
             "crates/provable_observation/src/reads.rs",

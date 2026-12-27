@@ -10,8 +10,11 @@ license.workspace = true
 
 [dependencies]
 provable-judgement.workspace = true
+provable-observation.workspace = true
 provable-records.workspace = true
 provable-steps.workspace = true
+provable-supervise.workspace = true
+provable-trust.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

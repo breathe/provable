@@ -63,6 +63,14 @@ pub fn tip_at(repository: &Path, remote: &str, reference: &str) -> Result<Option
     Ok(listed.split_whitespace().next().map(str::to_owned))
 }
 
+/// The commit `revision` names in `repository`.
+pub fn commit_of(repository: &Path, revision: &str) -> Result<String, String> {
+    git(
+        repository,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+    )
+}
+
 /// The message of `commit`.
 pub fn message(repository: &Path, commit: &str) -> Result<String, String> {
     git(repository, &["log", "-1", "--format=%B", commit])

@@ -5,11 +5,11 @@ use crate::{Done, brief, interrupts, this_program, warn_if_stale, zero_if};
 use provable_cli::admit::{AdmitOptions, Step};
 use provable_cli::asked::GateTurn;
 use provable_cli::build::LockOutcome;
-use provable_cli::channel::Published;
 use provable_cli::check::Options;
 use provable_cli::gate::{GateOptions, GateReport};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::{eprintln, println};
+use provable_effect::channel::Published;
 use provable_judgement::Requirement;
 use provable_records::Name;
 use provable_steps::admission::Came;
@@ -207,7 +207,7 @@ fn say_waits(report: &GateReport) {
             match &waited.asked {
                 Ok(at) => format!(
                     " (asked by {} at {at})",
-                    provable_cli::request::reference(&admission.target, &admission.commit)
+                    provable_observation::request::reference(&admission.target, &admission.commit)
                 ),
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
@@ -471,7 +471,7 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
                 &NixCli,
                 (&taking.flake, &options.target),
                 &options.binary_cache.routes,
-                &provable_cli::taken::Took::from(&record),
+                &provable_observation::taken::Took::from(&record),
             );
             match said {
                 Ok(Some(said)) => println!(

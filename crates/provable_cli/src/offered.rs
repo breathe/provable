@@ -16,8 +16,8 @@
 //! What was accepted is kept in a small repository in the deployment's folder
 //! (`channel.git`), which holds the channel's commits and nothing they name.
 
-use crate::channel::{Channel, FILE, names_at};
-use crate::refs::record_at;
+use provable_observation::channel::{Channel, FILE, names_at};
+use provable_observation::refs::record_at;
 use provable_supervise::git::{git, is_after, tip};
 use std::path::Path;
 
@@ -96,9 +96,9 @@ pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
 /// when the channel has not been published there. An error is why nothing was accepted,
 /// in words for whoever reads the deployment's status.
 pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
-    let reference = crate::channel::reference(&from.target);
+    let reference = provable_observation::channel::reference(&from.target);
     let holding = dir.join("channel.git");
-    let followed = crate::channel::Followed {
+    let followed = provable_observation::channel::Followed {
         url: &from.url,
         target: &from.target,
         signed_by: (&from.signed_by, "signedBy"),
@@ -121,7 +121,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
             ));
         }
         // And by the co-signed count, which only a later move has more of.
-        let moves = |commit: &str| crate::channel::cosignature(&holding, commit).map(|held| held.moves);
+        let moves = |commit: &str| provable_observation::channel::cosignature(&holding, commit).map(|held| held.moves);
         if let (Some(before), Some(now)) = (moves(accepted), moves(&at))
             && now <= before
         {
@@ -149,7 +149,9 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
         ));
     };
     let binary_cache = match offer {
-        crate::channel::Offer::Build { binary_cache, .. } if !binary_cache.is_empty() => Some(binary_cache.clone()),
+        provable_observation::channel::Offer::Build { binary_cache, .. } if !binary_cache.is_empty() => {
+            Some(binary_cache.clone())
+        }
         _ => None,
     };
     git(&holding, &["update-ref", ACCEPTED, &at])?;

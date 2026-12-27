@@ -450,6 +450,8 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
             "provable-supervise",
             "provable-judgement",
             "provable-trust",
+            // It looks at what it changes before and after, and a reading changes nothing.
+            "provable-observation",
         ],
     ),
     (

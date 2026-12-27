@@ -297,7 +297,7 @@ pub fn judge(parent: &Lock, commit: &Lock) -> Result<Option<String>, String> {
                 .map(|endorsement| (endorsement.by.as_str(), endorsement.signature.as_str())),
         })
         .collect();
-    provable_judgement::endorsed(&authorities, &endorsers, &crate::shared::verifies)
+    provable_judgement::endorsed(&authorities, &endorsers, &provable_trust::algorithms::verifies)
 }
 
 /// The keys held on this machine (each the lock names and this machine's `routes` have)

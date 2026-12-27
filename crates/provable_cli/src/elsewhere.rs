@@ -3,15 +3,15 @@
 //!
 //! A required check or build of a system this machine is not is made on a machine of that
 //! system. It is asked by a signed request where the channel is published
-//! ([`crate::request`]), answers where passes are shared ([`crate::shared`]), and nothing here
+//! ([`provable_effect::request`]), answers where passes are shared ([`crate::shared`]), and nothing here
 //! reaches into it.
 
 use crate::gate::GateOptions;
 use crate::judging::{Judging, Passed, UNREADABLE_PASS};
 use crate::nix::Nix;
-use crate::request::ask;
 use crate::shared::Place;
-use crate::signing::signers;
+use provable_effect::request::ask;
+use provable_effect::signing::signers;
 use provable_judgement::{Refusal, Requirement, WaitedFor};
 use provable_observation::admissions;
 use std::collections::{BTreeMap, BTreeSet};
@@ -360,7 +360,7 @@ impl Elsewhere<'_> {
         let asked = match asked {
             Ok(at) => format!(
                 "asked for it ({} at {at})",
-                crate::request::reference(&self.options.target, self.commit)
+                provable_observation::request::reference(&self.options.target, self.commit)
             ),
             Err(why) => format!("no machine was asked ({why})"),
         };

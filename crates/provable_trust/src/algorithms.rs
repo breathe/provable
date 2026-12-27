@@ -12,6 +12,8 @@
 //! pin the new key beside the old one, sign with the new one, and only when every verifier
 //! pins the new one, drop the old. [`migration`] says which step a list of pinned keys is at.
 
+use crate::base64::unbase64;
+
 /// How an algorithm stands against a quantum computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -156,6 +158,30 @@ impl Migration {
             )),
         }
     }
+}
+
+/// Whether `signature` is the ML-DSA-65 signature of `message` by the key `public` (both
+/// base64, the key as its line has it and the signature as it was made).
+///
+/// Judged here, by code that is part of provable and fixed when it is built (the `ml-dsa`
+/// crate, FIPS 204): no program found on `PATH` has a say. It was once the `openssl` a
+/// session happened to have, and a session with another library by that name could read no
+/// such key, which was then taken for every signature failing (time to explain, case 28).
+/// The tests sign with OpenSSL and check here, so the two implementations are held to each
+/// other. An error is a key that is no ML-DSA-65 key; a signature that is no signature of
+/// that kind does not verify.
+pub fn verifies(public: &str, message: &[u8], signature: &str) -> Result<bool, String> {
+    use ml_dsa::signature::Verifier as _;
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+    let key = unbase64(public)?;
+    let key = EncodedVerifyingKey::<MlDsa65>::try_from(&key[..])
+        .map_err(|_| format!("a key of {} bytes is not an ML-DSA-65 public key", key.len()))?;
+    let key = VerifyingKey::<MlDsa65>::decode(&key);
+    let signature = unbase64(signature)?;
+    let Ok(signature) = EncodedSignature::<MlDsa65>::try_from(&signature[..]) else {
+        return Ok(false);
+    };
+    Ok(Signature::<MlDsa65>::decode(&signature).is_some_and(|signature| key.verify(message, &signature).is_ok()))
 }
 
 #[cfg(test)]

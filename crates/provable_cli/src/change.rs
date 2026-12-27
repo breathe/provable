@@ -184,7 +184,7 @@ pub fn published(repository: &Path) -> Vec<Published> {
         .lines()
         .map(|remote| Published {
             remote: remote.to_owned(),
-            channels: crate::channel::channels_of(repository, remote),
+            channels: provable_observation::channel::channels_of(repository, remote),
         })
         .collect()
 }
@@ -192,7 +192,7 @@ pub fn published(repository: &Path) -> Vec<Published> {
 /// The ref whose moves say what `target`'s channel is: the checkout's own, or a remote's
 /// unless that is behind it.
 fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
-    let own = crate::channel::reference(target);
+    let own = provable_observation::channel::reference(target);
     let mut furthest = own.clone();
     for (_, theirs) in channels
         .iter()
@@ -223,7 +223,7 @@ pub fn named(repository: &Path, target: &str, channels: &[Published]) -> Vec<Str
 /// The remotes that have a channel of `target` and have not the move this checkout's own is
 /// at: what that move says is known here alone.
 fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> Vec<&'a str> {
-    let own = crate::channel::reference(target);
+    let own = provable_observation::channel::reference(target);
     channels
         .iter()
         .filter(|published| {
@@ -364,7 +364,7 @@ pub fn change(asked: &Asked) -> Change {
     let moves = moves(asked.repository, asked.target, &read);
     let look = Look::new(asked, &moves);
     let (proved, admitted) = (look.proved(&admissions), look.admitted(admissions.last()));
-    let published = look.published(read == crate::channel::reference(asked.target));
+    let published = look.published(read == provable_observation::channel::reference(asked.target));
     let stages = vec![proved, admitted, published, look.taken(), look.deployed()];
     Change {
         schema: SCHEMA,
@@ -660,7 +660,7 @@ impl<'a> Look<'a> {
         let repository = self.asked.repository;
         let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
         let name = name.trim_end_matches(".git");
-        let refs = match crate::taken::of(repository, address) {
+        let refs = match provable_observation::taken::of(repository, address) {
             Ok(refs) => refs,
             Err(why) => {
                 return Part {
@@ -671,9 +671,9 @@ impl<'a> Look<'a> {
                 };
             }
         };
-        let words: Vec<(String, crate::taken::Took)> = refs
+        let words: Vec<(String, provable_observation::taken::Took)> = refs
             .iter()
-            .flat_map(|(_, reference)| crate::taken::commits(repository, reference))
+            .flat_map(|(_, reference)| provable_observation::taken::commits(repository, reference))
             .collect();
         let heard = self.heard_by(address, &words);
         let who = format!("{name}, as it says, {}", heard.how);
@@ -686,7 +686,8 @@ impl<'a> Look<'a> {
         let mut unsigned = 0;
         let newest = of_it.chain(of_ours).find(|(at, _)| {
             let keys = &heard.keys;
-            let signed = keys.is_empty() || crate::signing::signed_by(repository, at, keys).unwrap_or(false);
+            let signed =
+                keys.is_empty() || provable_observation::signed::signed_by(repository, at, keys).unwrap_or(false);
             unsigned += usize::from(!signed);
             signed
         });
@@ -706,7 +707,10 @@ impl<'a> Look<'a> {
                 state,
                 at: Some(took.at.clone()),
                 said,
-                record: Some(format!("{} of {address}", crate::taken::reference(&took.input))),
+                record: Some(format!(
+                    "{} of {address}",
+                    provable_observation::taken::reference(&took.input)
+                )),
                 ..Default::default()
             };
         }
@@ -738,7 +742,7 @@ impl<'a> Look<'a> {
     /// the key that signed its newest word, which is remembered from now on. Whoever can push
     /// to a repository can write its taken ref; only who holds the key can sign what is on
     /// it, and after the first reading only that key's word is taken.
-    fn heard_by(&self, address: &str, words: &[(String, crate::taken::Took)]) -> Heard {
+    fn heard_by(&self, address: &str, words: &[(String, provable_observation::taken::Took)]) -> Heard {
         let asked = self.asked;
         let by = |keys: Vec<String>, how: &'static str| Heard {
             keys,
@@ -763,8 +767,8 @@ impl<'a> Look<'a> {
             };
         }
         let first = words.iter().find_map(|(at, _)| {
-            let key = crate::signing::signer_of(asked.repository, at)?;
-            let signed = crate::signing::signed_by(asked.repository, at, std::slice::from_ref(&key));
+            let key = provable_observation::signed::signer_of(asked.repository, at)?;
+            let signed = provable_observation::signed::signed_by(asked.repository, at, std::slice::from_ref(&key));
             signed.unwrap_or(false).then_some(key)
         });
         let Some(key) = first else {
