@@ -12,7 +12,7 @@
 let
   # The version `rust` gives. It is changed here, with `nix flake update rust-overlay` when
   # the locked rust-overlay does not have it yet.
-  rustVersion = "1.100.0";
+  rustVersion = "1.100.1";
   # Every attribute a check may have: see docs/reference.md, Flake attributes.
   known = [
     "command"
