@@ -93,7 +93,7 @@ struct FakeNix {
     dev_envs: Shared<std::collections::BTreeMap<String, String>>,
     shells: Shared<std::collections::BTreeMap<String, ShellRef>>,
     /// What `builds` evaluates to.
-    builds: Shared<Option<crate::nix::Builds>>,
+    builds: Shared<Option<provable_judgement::declared::Builds>>,
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
     targets: Shared<std::collections::BTreeMap<String, provable_judgement::declared::Target>>,
     /// A path that reaches the fake binary cache once it has been asked this many more
@@ -142,8 +142,8 @@ struct FakeNix {
     deleted: Shared<Vec<String>>,
     /// The store's registrations, and those it makes as it is asked: each time it is read,
     /// the next of `registers` is registered first. None: the store cannot be read.
-    registrations: Shared<Option<Vec<crate::nix::Registered>>>,
-    registers: Shared<std::collections::VecDeque<Vec<crate::nix::Registered>>>,
+    registrations: Shared<Option<Vec<provable_observation::store::Registered>>>,
+    registers: Shared<std::collections::VecDeque<Vec<provable_observation::store::Registered>>>,
     /// The paths a collection takes from the store, each time it is read, after what it
     /// registers.
     collects: Shared<std::collections::VecDeque<Vec<String>>>,
@@ -213,7 +213,7 @@ impl FakeNix {
 }
 
 impl Nix for FakeNix {
-    fn registered(&self, after: Option<u64>) -> Result<crate::nix::Registrations, String> {
+    fn registered(&self, after: Option<u64>) -> Result<provable_observation::store::Registrations, String> {
         let mut registrations = self.registrations.borrow_mut();
         let Some(registrations) = registrations.as_mut() else {
             return Err("the store's database could not be read".into());
@@ -224,13 +224,13 @@ impl Nix for FakeNix {
         if let Some(gone) = self.collects.borrow_mut().pop_front() {
             registrations.retain(|path| !gone.contains(&path.path));
         }
-        Ok(crate::nix::Registrations {
+        Ok(provable_observation::store::Registrations {
             newest: registrations.iter().map(|path| path.id).max().unwrap_or(0),
             after: match after {
                 Some(after) => registrations.iter().filter(|path| path.id > after).cloned().collect(),
                 None => vec![],
             },
-            held: crate::nix::Held {
+            held: provable_observation::store::Held {
                 paths: registrations.len() as u64,
                 bytes: registrations.iter().map(|path| path.nar_size).sum(),
             },
@@ -328,7 +328,7 @@ impl Nix for FakeNix {
         }
         Ok(())
     }
-    fn collect_garbage(&self) -> Result<crate::nix::Garbage, String> {
+    fn collect_garbage(&self) -> Result<provable_observation::store::Garbage, String> {
         let cache = self
             .collected_under
             .borrow()
@@ -338,7 +338,7 @@ impl Nix for FakeNix {
             .iter()
             .map(|name| format!("{}/{name}", self.store))
             .collect();
-        Ok(crate::nix::Garbage {
+        Ok(provable_observation::store::Garbage {
             said: format!("{} store paths deleted, 0.0 KiB freed", deleted.len()),
             deleted,
         })
@@ -414,7 +414,7 @@ impl Nix for FakeNix {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
         Ok(self.outputs.borrow().clone())
     }
-    fn builds(&self, reference: &str, _: &str) -> Result<crate::nix::Builds, String> {
+    fn builds(&self, reference: &str, _: &str) -> Result<provable_judgement::declared::Builds, String> {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
         self.builds.borrow().clone().ok_or("no builds".into())
     }
@@ -422,21 +422,25 @@ impl Nix for FakeNix {
         &self,
         installables: &[String],
         _: &Path,
-        said: &mut dyn FnMut(crate::nix::Building),
-    ) -> Result<crate::nix::BuildLog, String> {
+        said: &mut dyn FnMut(provable_observation::building::Building),
+    ) -> Result<provable_observation::building::BuildLog, String> {
         self.built.borrow_mut().extend(installables.iter().cloned());
         // As Nix says it while it builds: the derivation started, and a builder's line.
         for installable in installables {
-            said(crate::nix::Building::Built(crate::nix::Built {
-                drv: installable.trim_end_matches("^*").to_owned(),
-                machine: None,
-            }));
-            said(crate::nix::Building::Line(format!("building {installable}")));
+            said(provable_observation::building::Building::Built(
+                provable_observation::building::Built {
+                    drv: installable.trim_end_matches("^*").to_owned(),
+                    machine: None,
+                },
+            ));
+            said(provable_observation::building::Building::Line(format!(
+                "building {installable}"
+            )));
         }
-        Ok(crate::nix::BuildLog {
+        Ok(provable_observation::building::BuildLog {
             built: installables
                 .iter()
-                .map(|i| crate::nix::Built {
+                .map(|i| provable_observation::building::Built {
                     drv: i.trim_end_matches("^*").to_owned(),
                     machine: None,
                 })
@@ -849,8 +853,8 @@ fn mtime(path: &Path) -> std::time::SystemTime {
 
 /// A build entry in the fake store: its derivation, one output, and the same derivation
 /// with another revision unless `reads_revision`.
-fn entry(name: &str, reads_revision: bool) -> crate::nix::Entry {
-    crate::nix::Entry {
+fn entry(name: &str, reads_revision: bool) -> provable_judgement::declared::Entry {
+    provable_judgement::declared::Entry {
         name: name.into(),
         drv: format!("/nix/store/{name}.drv"),
         outputs: [("out".to_owned(), format!("/nix/store/{name}"))].into(),
@@ -863,26 +867,29 @@ fn entry(name: &str, reads_revision: bool) -> crate::nix::Entry {
 }
 
 /// How a machine has the tests' signing authority: the key in `key`, by name.
-fn signing(key: &Path) -> crate::nix::CacheOverride {
+fn signing(key: &Path) -> crate::binary_cache::CacheOverride {
     // A key in a file is had only when no one but its owner can read it.
     if key.exists() {
         fs::set_permissions(key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     }
-    crate::nix::CacheOverride {
+    crate::binary_cache::CacheOverride {
         routes: provable_trust::Routes::parse(&format!("signer={}", key.display())).unwrap(),
         ..Default::default()
     }
 }
 
-fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix::Builds {
-    crate::nix::Builds {
+fn builds(
+    revision: Option<&str>,
+    entries: Vec<provable_judgement::declared::Entry>,
+) -> provable_judgement::declared::Builds {
+    provable_judgement::declared::Builds {
         source: "/nix/store/source".into(),
         revision: revision.map(str::to_owned),
         dirty_revision: match revision {
             Some(_) => None,
             None => Some("abc-dirty".into()),
         },
-        binary_cache: Some(crate::nix::DeclaredCache {
+        binary_cache: Some(provable_judgement::declared::DeclaredCache {
             url: Some("file:///cache".into()),
             public_keys: vec!["test-1:key".into()],
             substituter: None,
@@ -1033,8 +1040,8 @@ const OUTSIDE: &str = if cfg!(target_os = "macos") {
     "/tmp"
 };
 
-fn registered(id: u64, bytes: u64, built_here: bool, signers: &[&str]) -> crate::nix::Registered {
-    crate::nix::Registered {
+fn registered(id: u64, bytes: u64, built_here: bool, signers: &[&str]) -> provable_observation::store::Registered {
+    provable_observation::store::Registered {
         id,
         path: format!("/nix/store/{id:032}-p{id}"),
         nar_size: bytes,

@@ -18,7 +18,8 @@
 //! a gate learns of a check from another machine's pass it learns through the same code as
 //! from its own.
 
-use crate::nix::{CacheOverride, Nix};
+use crate::binary_cache::CacheOverride;
+use crate::nix::Nix;
 use crate::objects::Objects;
 use crate::project::{self, OfProject};
 use provable_judgement::{Pass, Recheck, Since, rechecks, since};
@@ -974,7 +975,7 @@ pub(crate) fn place_of(
 /// The same, where the binary cache the flake declares is known.
 pub(crate) fn place_in(
     cache: &CacheOverride,
-    declared: Option<crate::nix::DeclaredCache>,
+    declared: Option<provable_judgement::declared::DeclaredCache>,
     target: &provable_judgement::declared::Target,
 ) -> Reached {
     let applied = cache.apply(declared)?;

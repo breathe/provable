@@ -8,9 +8,9 @@ use super::*;
 /// read is refused the push, saying which authority it lacks.
 #[test]
 fn the_binary_cache_is_reached_as_named_authorities() {
+    use crate::binary_cache::CacheOverride;
     use crate::build::{BuildOptions, build};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::CacheOverride;
     let state = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let signing = state.path().join("signing.key");
@@ -250,9 +250,10 @@ fn the_binary_cache_is_reached_as_named_authorities() {
 /// with is refused.
 #[test]
 fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
+    use crate::binary_cache::CacheOverride;
     use crate::build::{BuildOptions, build};
     use crate::gate::gate;
-    use crate::nix::{CacheOverride, DeclaredCache};
+    use provable_judgement::declared::DeclaredCache;
     let declared = DeclaredCache {
         url: Some("file:///declared".into()),
         public_keys: vec!["declared-1:k".into()],
@@ -313,13 +314,16 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     // A cache URL may carry a signing key, as Nix store URLs do: provable finds it there to
     // refuse it, since a key that signs is had by name.
     assert_eq!(
-        crate::nix::split_cache_url("file:///c?compression=zstd&secret-key=/k/one.sec"),
+        crate::binary_cache::split_cache_url("file:///c?compression=zstd&secret-key=/k/one.sec"),
         (
             "file:///c?compression=zstd".to_owned(),
             Some(PathBuf::from("/k/one.sec"))
         )
     );
-    assert_eq!(crate::nix::split_cache_url("file:///c"), ("file:///c".to_owned(), None));
+    assert_eq!(
+        crate::binary_cache::split_cache_url("file:///c"),
+        ("file:///c".to_owned(), None)
+    );
     let keys = tempfile::tempdir().unwrap();
     let secret = keys.path().join("one.sec");
     fs::write(&secret, "one-1:secret").unwrap();
@@ -362,7 +366,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         of: Default::default(),
     };
     assert!(build(&nix, &options).unwrap_err().contains("--binary-cache"));
-    options.cache = crate::nix::CacheOverride {
+    options.cache = crate::binary_cache::CacheOverride {
         routes: signing(&key).routes,
         ..given(Some("file:///mine"), &["mine-1:k"])
     };
@@ -391,7 +395,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         }
         b
     });
-    options.cache = crate::nix::CacheOverride {
+    options.cache = crate::binary_cache::CacheOverride {
         url: Some("file:///mine".into()),
         ..signing(&secret)
     };

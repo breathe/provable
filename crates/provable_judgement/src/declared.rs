@@ -327,3 +327,60 @@ pub struct TakesWith {
     /// (`crates.rs`).
     pub crates: bool,
 }
+
+/// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
+/// left to the run: a project may declare only who signs, and each machine name its cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DeclaredCache {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default, rename = "publicKeys")]
+    pub public_keys: Vec<String>,
+    /// Where those who follow a channel read the same cache from, when that is another URL
+    /// than the one it is pushed to (an object store written through its own protocol and
+    /// read over plain HTTP): what a channel's record names for a build entry it offers.
+    #[serde(default)]
+    pub substituter: Option<String>,
+    /// The authorities (see the design's Trust) that reading the cache and writing to it
+    /// need, by name; a machine says how it has each (`--authority`). One alone serves for
+    /// both. With neither the cache is reached with no credentials at all.
+    #[serde(default, rename = "readAuthority")]
+    pub read_authority: Option<String>,
+    #[serde(default, rename = "writeAuthority")]
+    pub write_authority: Option<String>,
+    /// The authority whose key signs what is pushed, by name: a Nix secret key, as this
+    /// machine has it (sealed, or in a file). A signing key given for a run stands over it.
+    #[serde(default, rename = "signAuthority")]
+    pub sign_authority: Option<String>,
+    /// The build entries, by name, whose outputs are pushed uncompressed: what does not
+    /// compress (a model's weights, an archive already compressed) costs the time to try,
+    /// at every push and every fetch, and is no smaller for it.
+    #[serde(default)]
+    pub uncompressed: Vec<String>,
+}
+
+/// One declared build entry, `provable.builds.<system>.<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub drv: String,
+    /// Each output's store path, by output name.
+    pub outputs: BTreeMap<String, String>,
+    /// The derivation the same entry has when the flake is given another revision and time.
+    /// Different from `drv` when the entry reads them.
+    #[serde(default)]
+    pub drv_without_revision: String,
+}
+
+/// What `provable.builds` evaluates to, from one snapshot of the flake's source.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Builds {
+    /// The source's store path: the snapshot.
+    pub source: String,
+    /// The commit, when the snapshot is exactly a commit's tree.
+    pub revision: Option<String>,
+    /// `<commit>-dirty`, when the snapshot holds changes not yet committed.
+    pub dirty_revision: Option<String>,
+    pub binary_cache: Option<DeclaredCache>,
+    pub entries: Vec<Entry>,
+}

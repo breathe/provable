@@ -501,19 +501,6 @@ fn status_names_what_else_collects_the_store() {
     assert_eq!(unread.level, crate::status::Level::Ok);
 }
 
-/// What `nix store gc` says is read for the paths it deleted and its total; the links
-/// folder's entries, and anything not a store path, are not paths.
-#[test]
-fn what_nix_says_of_a_collection_is_read_for_the_paths_it_deleted() {
-    let said = "finding garbage collector roots...\ndeleting garbage...\n\
-        deleting '/nix/store/aaa-one'\ndeleting '/nix/store/bbb-two.drv'\n\
-        deleting '/nix/store/.links/xyz'\ndeleting '/nix/store/trash/ccc'\ndeleting unused links...\n\
-        note: hard linking is currently saving 0.0 KiB\n2 store paths deleted, 1.5 MiB freed\n";
-    let garbage = crate::nix::garbage("/nix/store", said);
-    assert_eq!(garbage.deleted, ["/nix/store/aaa-one", "/nix/store/bbb-two.drv"]);
-    assert_eq!(garbage.said, "2 store paths deleted, 1.5 MiB freed");
-}
-
 /// A run and a build that begin while a garbage collection holds the store wait for it, and
 /// each step says for how long, apart from the evaluation, which had not begun.
 #[test]

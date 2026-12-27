@@ -438,7 +438,7 @@ impl Elsewhere<'_> {
         &mut self,
         system: &str,
         needed: &[String],
-        cache: &crate::nix::BinaryCache,
+        cache: &crate::binary_cache::BinaryCache,
     ) -> Result<Option<Waited>, String> {
         let nix = self.nix;
         let lacks = || {

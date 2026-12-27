@@ -600,7 +600,7 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -724,7 +724,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
             &nix,
             &GateOptions {
                 commit: Some(commit.into()),
-                cache: crate::nix::CacheOverride {
+                cache: crate::binary_cache::CacheOverride {
                     routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
                     ..Default::default()
                 },

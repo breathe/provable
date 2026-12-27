@@ -234,7 +234,7 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     let ids = commits(repo.path(), &["one"]);
     let nix = FakeNix::new(store.path(), vec![]);
     let out = store.path().join("tool-out").display().to_string();
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out.clone())].into(),
         ..entry("tool", false)
     };
@@ -399,7 +399,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     let nix = FakeNix::new(store.path(), vec![]);
     // Never made here: only the cache has it.
     let out = store.path().join("tool-out").display().to_string();
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out.clone())].into(),
         ..entry("tool", false)
     };
@@ -473,7 +473,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -670,7 +670,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         let out = store.path().join("tool-out").display().to_string();
         fs::create_dir(&out).unwrap();
         nix.cached.borrow_mut().insert(out.clone());
-        let tool = crate::nix::Entry {
+        let tool = provable_judgement::declared::Entry {
             outputs: [("out".to_owned(), out)].into(),
             ..entry("tool", false)
         };
@@ -969,7 +969,7 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -998,7 +998,7 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
             &nix,
             &GateOptions {
                 commit: Some(ids[0].clone()),
-                cache: crate::nix::CacheOverride {
+                cache: crate::binary_cache::CacheOverride {
                     routes,
                     ..Default::default()
                 },
@@ -1089,9 +1089,9 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
 /// with only the new one pinned, nothing more.
 #[test]
 fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
+    use crate::binary_cache::CacheOverride;
     use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::nix::CacheOverride;
     use crate::signing::{public_of, signed_by};
     use provable_judgement::declared::{Offered, Target};
     use provable_trust::algorithms::SSH_POST_QUANTUM;
@@ -1141,7 +1141,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -1314,9 +1314,9 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
 /// keys have nowhere further to migrate.
 #[test]
 fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
+    use crate::binary_cache::CacheOverride;
     use crate::channel::{Published, cosignature, cosigned};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::CacheOverride;
     use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1353,7 +1353,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -1718,7 +1718,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };

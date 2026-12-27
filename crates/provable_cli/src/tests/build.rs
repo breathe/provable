@@ -153,7 +153,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     assert!(matches!(again.lock, LockOutcome::Confirmed(_)), "{:?}", again.lock);
 
     // The same commit evaluating to other paths is refused, not overwritten.
-    let refused = |commit: &str, entries: Vec<crate::nix::Entry>| {
+    let refused = |commit: &str, entries: Vec<provable_judgement::declared::Entry>| {
         *nix.builds.borrow_mut() = Some(builds(Some(commit), entries));
         match build(&nix, &options).unwrap().lock {
             LockOutcome::Conflict(why) => why,
@@ -193,8 +193,8 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
 /// setting for the store it writes to; the others are pushed as the cache compresses.
 #[test]
 fn an_entry_that_does_not_compress_is_pushed_as_it_is() {
+    use crate::binary_cache::uncompressed;
     use crate::build::{BuildOptions, build};
-    use crate::nix::uncompressed;
     let state = tempfile::tempdir().unwrap();
     let key = state.path().join("signing.key");
     fs::write(&key, "test-1:secret").unwrap();
@@ -247,8 +247,8 @@ fn an_entry_that_does_not_compress_is_pushed_as_it_is() {
 /// step's failure is read.
 #[test]
 fn a_push_to_an_object_store_is_in_parts_and_a_failed_one_is_in_the_log() {
+    use crate::binary_cache::in_parts;
     use crate::build::{BuildOptions, build};
-    use crate::nix::in_parts;
     let state = tempfile::tempdir().unwrap();
     let key = state.path().join("signing.key");
     fs::write(&key, "test-1:secret").unwrap();
@@ -558,7 +558,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
     // A cache URL that carries a secret key, as a Nix store URL may, is refused: a key that
     // signs is had by name, and the refusal says how.
     let carried = BuildOptions {
-        cache: crate::nix::CacheOverride {
+        cache: crate::binary_cache::CacheOverride {
             url: Some(format!(
                 "file://{}?secret-key={}",
                 cache.path().display(),
@@ -593,49 +593,6 @@ fn a_store_that_fails_the_question_for_a_lacking_path_is_read_as_lacking_it() {
     assert!(!says_absent(
         "don't know how to build these paths:\n  /nix/store/aaa-app"
     ));
-}
-
-/// Nix's machine-readable build log gives what was built and on which machine, what was
-/// fetched and from where, and the error messages; other lines are kept as messages.
-#[test]
-fn nix_build_logs_name_the_machine_that_built() {
-    let stderr = concat!(
-        r#"@nix {"action":"start","id":1,"level":3,"parent":0,"text":"building","type":105,"fields":["/nix/store/a-x.drv","",1,1]}"#,
-        "\n",
-        r#"@nix {"action":"start","id":2,"level":3,"parent":0,"text":"building","type":105,"fields":["/nix/store/b-y.drv","ssh-ng://builder",1,1]}"#,
-        "\n",
-        r#"@nix {"action":"start","id":3,"level":4,"parent":0,"text":"copying","type":108,"fields":["/nix/store/c-z","https://cache.example"]}"#,
-        "\n",
-        r#"@nix {"action":"msg","level":0,"msg":"error: builder failed"}"#,
-        "\n",
-        r#"@nix {"action":"msg","level":3,"msg":"chatter"}"#,
-        "\nwarning: plain text\n"
-    );
-    let (mut log, mut messages) = (crate::nix::BuildLog::default(), vec![]);
-    for line in stderr.lines() {
-        log.take_in(line, &mut messages);
-    }
-    assert_eq!(
-        log.built,
-        [
-            crate::nix::Built {
-                drv: "/nix/store/a-x.drv".into(),
-                machine: None
-            },
-            crate::nix::Built {
-                drv: "/nix/store/b-y.drv".into(),
-                machine: Some("ssh-ng://builder".into())
-            },
-        ]
-    );
-    assert_eq!(
-        log.substituted,
-        [crate::nix::Substituted {
-            path: "/nix/store/c-z".into(),
-            from: "https://cache.example".into()
-        }]
-    );
-    assert_eq!(messages, ["error: builder failed", "warning: plain text"]);
 }
 
 /// The newest lock's outputs are held from garbage collection, one root folder per flake and

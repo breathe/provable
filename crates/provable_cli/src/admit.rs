@@ -10,11 +10,12 @@
 //! runs its checks and builds. It is asked at the start, so that it works while this one
 //! does, and the gate says what is missing.
 
+use crate::binary_cache::CacheOverride;
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
 use crate::check::{Options, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
-use crate::nix::{CacheOverride, Nix, Turn};
+use crate::nix::{Nix, Turn};
 use crate::report::Report;
 use crate::schedule::Task;
 use crate::subject::Of;

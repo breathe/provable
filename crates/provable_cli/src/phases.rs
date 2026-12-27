@@ -45,7 +45,7 @@ impl Phases {
 pub struct StoreWatch {
     /// The newest registration read and what the store held then, or why the store could
     /// not be read.
-    last: Result<(u64, crate::nix::Held), String>,
+    last: Result<(u64, provable_observation::store::Held), String>,
     said: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -63,10 +63,10 @@ impl StoreWatch {
         if let Ok((after, before)) = self.last {
             match nix.registered(Some(after)) {
                 Ok(read) => {
-                    let added = crate::nix::Added::of(&read.after);
+                    let added = provable_observation::store::Added::of(&read.after);
                     // What it held, and gained, and holds no more: removed. Which paths
                     // they were is not read, only how many and their bytes.
-                    let removed = crate::nix::Held {
+                    let removed = provable_observation::store::Held {
                         paths: (before.paths + added.paths as u64).saturating_sub(read.held.paths),
                         bytes: (before.bytes + added.bytes).saturating_sub(read.held.bytes),
                     };

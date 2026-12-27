@@ -10,11 +10,12 @@
 //! same evaluation.
 
 use crate::answer::about;
+use crate::binary_cache::CacheOverride;
 use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Published};
 use crate::elsewhere::{Elsewhere, Waited};
 use crate::judging::{Judging, Passed, names};
-use crate::nix::{CacheOverride, Nix, at_commit};
+use crate::nix::{Nix, at_commit};
 use crate::publish::{ToPublish, publish};
 use crate::shared::{Reached, Shared, Sharing, place_in, share};
 use crate::signing::{pass_signer, signers};
@@ -565,11 +566,11 @@ fn next_keys(options: &GateOptions, target: &provable_judgement::declared::Targe
 struct Evaluated<'a> {
     nix: &'a dyn Nix,
     at: &'a str,
-    systems: std::cell::RefCell<BTreeMap<String, Result<crate::nix::Builds, String>>>,
+    systems: std::cell::RefCell<BTreeMap<String, Result<provable_judgement::declared::Builds, String>>>,
 }
 
 impl Evaluated<'_> {
-    fn of(&self, system: &str) -> Result<crate::nix::Builds, String> {
+    fn of(&self, system: &str) -> Result<provable_judgement::declared::Builds, String> {
         self.systems
             .borrow_mut()
             .entry(system.to_owned())
@@ -578,14 +579,14 @@ impl Evaluated<'_> {
     }
 
     /// Those of `system`, when anyone asked.
-    fn known(&self, system: &str) -> Option<Result<crate::nix::Builds, String>> {
+    fn known(&self, system: &str) -> Option<Result<provable_judgement::declared::Builds, String>> {
         self.systems.borrow().get(system).cloned()
     }
 }
 
 /// A build entry the binary cache holds.
 struct Held {
-    entry: crate::nix::Entry,
+    entry: provable_judgement::declared::Entry,
     /// The cache this gate found it in, and what read it.
     cache: String,
     reads: Option<provable_trust::Acquired>,
@@ -625,7 +626,11 @@ struct Gate<'a> {
 
 impl Gate<'_> {
     /// Whether the binary cache holds what `entry` makes, wholly there and signed.
-    fn is_held(&self, entry: &crate::nix::Entry, cache: &crate::nix::BinaryCache) -> Result<(), String> {
+    fn is_held(
+        &self,
+        entry: &provable_judgement::declared::Entry,
+        cache: &crate::binary_cache::BinaryCache,
+    ) -> Result<(), String> {
         if entry.drv != entry.drv_without_revision {
             return Err("it reads the flake's revision or time".to_owned());
         }

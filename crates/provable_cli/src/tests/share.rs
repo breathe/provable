@@ -10,8 +10,8 @@ use super::*;
 /// read as no pass.
 #[test]
 fn a_gate_takes_the_passes_another_machine_shared_signed() {
+    use crate::binary_cache::CacheOverride;
     use crate::gate::{GateOptions, gate};
-    use crate::nix::CacheOverride;
     use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

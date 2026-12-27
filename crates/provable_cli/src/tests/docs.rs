@@ -122,7 +122,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!("":
-        admit answer ask asked attempt authorities brought build change channel check chosen claims collect
+        admit answer ask asked attempt authorities binary_cache brought build change channel check chosen claims collect
         converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging
         landed machine nix objects offered old_runs outputs outstanding passes phases prepared print project publish reach recheck red refs report request resources root roots run
         schedule shared shell signing stands status step steps subject take taken told tree turn verified
@@ -576,6 +576,7 @@ fn the_reference_names_every_variable_and_attribute() {
         include_str!("../shell.rs"),
         include_str!("../hook.rs"),
         include_str!("../../../provable_computation/src/cache.rs"),
+        include_str!("../binary_cache.rs"),
         include_str!("../nix.rs"),
         include_str!("../deploy.rs"),
         include_str!("../hold.rs"),
@@ -657,7 +658,7 @@ fn the_reference_names_every_variable_and_attribute() {
         ]
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
-    assert!(nix.contains("pub url: String") && nix.contains("rename = \"publicKeys\""));
+    assert!(declared.contains("pub url: Option<String>") && declared.contains("rename = \"publicKeys\""));
 
     // A target's attributes are the fields of `Target`, read from provable.targets.
     let table = &reference[reference.find("### Targets").unwrap()..reference.find("### Sessions").unwrap()];

@@ -14,6 +14,7 @@ pub mod ask;
 pub mod asked;
 pub mod attempt;
 pub mod authorities;
+pub mod binary_cache;
 pub mod brought;
 pub mod build;
 pub mod change;

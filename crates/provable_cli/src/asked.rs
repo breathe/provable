@@ -3,6 +3,7 @@
 //! function here; what they do and how the command exits is its help (help.rs).
 
 use crate::admit::AdmitOptions;
+use crate::binary_cache::CacheOverride;
 use crate::build::BuildOptions;
 use crate::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use crate::check::Options;
@@ -11,7 +12,6 @@ use crate::gate::GateOptions;
 use crate::given::Given;
 use crate::hook::Format;
 use crate::machine::told;
-use crate::nix::CacheOverride;
 use crate::run::RunOptions;
 use crate::subject::Of;
 use provable_observation::observer::Asked;

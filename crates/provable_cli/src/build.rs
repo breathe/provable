@@ -7,10 +7,12 @@
 //! reads the flake's revision or time (its derivation differs when the same source is given
 //! another) is refused, so a commit that changes nothing rebuilds nothing.
 
-use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
+use crate::binary_cache::{BinaryCache, CacheOverride};
+use crate::nix::Nix;
 use crate::phases::Phases;
 use crate::report::{Outcome, Report};
 use crate::step::Ended;
+use provable_judgement::declared::{Builds, Entry};
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::runs::{OfAttempt, RunRecord};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
@@ -490,16 +492,16 @@ impl Making<'_> {
         let mut log = fs::create_dir_all(log_path.parent().expect("logs/<entry>.log"))
             .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
             .ok();
-        let mut building = |said: crate::nix::Building| match said {
-            crate::nix::Building::Line(line) => {
+        let mut building = |said: provable_observation::building::Building| match said {
+            provable_observation::building::Building::Line(line) => {
                 if let Some(log) = &mut log {
                     let _ = writeln!(log, "{line}");
                 }
             }
-            crate::nix::Building::Built(built) => {
+            provable_observation::building::Building::Built(built) => {
                 self.say("building", json!({ "drv": built.drv, "machine": built.machine }))
             }
-            crate::nix::Building::Substituted(substituted) => self.say(
+            provable_observation::building::Building::Substituted(substituted) => self.say(
                 "fetching",
                 json!({ "path": substituted.path, "from": substituted.from }),
             ),
@@ -592,10 +594,10 @@ impl Making<'_> {
         // it pushes on one processor, and gigabytes that will not shrink take as long as any.
         let as_it_is = cache.uncompressed.contains(name);
         let to = match as_it_is {
-            true => crate::nix::uncompressed(&cache.url),
+            true => crate::binary_cache::uncompressed(&cache.url),
             false => cache.url.clone(),
         };
-        let to = crate::nix::in_parts(&to);
+        let to = crate::binary_cache::in_parts(&to);
         let pushed = phases.time("push", || nix.push(&to, key, &self.outputs, writes));
         if let Err(error) = &pushed {
             // What Nix said of a push that failed is the step's log too: the log is where a

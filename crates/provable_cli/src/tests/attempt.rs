@@ -40,7 +40,7 @@ impl Place {
         let out = store.join("tool-out").display().to_string();
         fs::create_dir(&out).unwrap();
         nix.cached.borrow_mut().insert(out.clone());
-        let tool = crate::nix::Entry {
+        let tool = provable_judgement::declared::Entry {
             outputs: [("out".to_owned(), out)].into(),
             ..entry("tool", false)
         };

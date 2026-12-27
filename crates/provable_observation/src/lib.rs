@@ -2,6 +2,7 @@
 //!
 //! - `admissions`: what the gates here answered of a commit, read from a state folder.
 //! - `audit`: what this machine can act as, against what a flake declares and what was used.
+//! - `building`: what Nix says while it builds, and what a build did.
 //! - `costs`: where checks' time and resources go, read from recorded runs.
 //! - `earlier`: an earlier run of the same tree, read from a state folder's runs.
 //! - `events`: test events read from a step's recorded event log.
@@ -15,9 +16,11 @@
 //! - `reads`: what a check read of its inputs, kept to predict when a changed file was not read.
 //! - `sample`: reading a running or finished step, waiting on its events, and waking on silence.
 //! - `signal`: when runs signal failure and where their time goes, read from recorded runs.
+//! - `store`: what the Nix store holds and a phase added to it, and what a collection deleted.
 
 pub mod admissions;
 pub mod audit;
+pub mod building;
 pub mod costs;
 pub mod differed;
 pub mod earlier;
@@ -30,6 +33,7 @@ pub mod observer;
 pub mod reads;
 pub mod sample;
 pub mod signal;
+pub mod store;
 
 #[cfg(test)]
 pub(crate) fn holds<S: proptest::strategy::Strategy>(

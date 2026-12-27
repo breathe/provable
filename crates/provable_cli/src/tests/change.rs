@@ -24,7 +24,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -760,7 +760,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     let out = store.path().join("tool-out").display().to_string();
     fs::create_dir(&out).unwrap();
     nix.cached.borrow_mut().insert(out.clone());
-    let tool = crate::nix::Entry {
+    let tool = provable_judgement::declared::Entry {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
@@ -785,7 +785,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             &nix,
             &GateOptions {
                 commit: Some(commit.to_owned()),
-                cache: crate::nix::CacheOverride {
+                cache: crate::binary_cache::CacheOverride {
                     routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
                     ..Default::default()
                 },

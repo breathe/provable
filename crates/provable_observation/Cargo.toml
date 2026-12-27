@@ -15,6 +15,9 @@ provable-observe.workspace = true
 provable-records.workspace = true
 provable-steps.workspace = true
 provable-trust.workspace = true
+# Reads the Nix store's database. Linked against the system's SQLite (nixpkgs' `sqlite`,
+# found by pkg-config), as nixpkgs builds Rust: the package and the checks link the same.
+rusqlite = "0.43.0"
 serde.workspace = true
 serde_json.workspace = true
 
