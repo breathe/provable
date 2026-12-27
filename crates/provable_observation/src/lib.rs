@@ -41,6 +41,7 @@ pub mod reads;
 pub mod refs;
 pub mod request;
 pub mod sample;
+pub mod seen;
 pub mod signal;
 pub mod signed;
 pub mod store;

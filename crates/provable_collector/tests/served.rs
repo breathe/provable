@@ -163,12 +163,12 @@ impl Daemon {
         let asked = Asked {
             usage,
             root,
-            out: self.folder.join(out),
             under: vec![self.folder.clone()],
             socket: self.socket.clone(),
         };
         let (lease, held) = std::io::pipe().unwrap();
-        (held, std::thread::spawn(move || ask::run(&asked, lease)))
+        let mut said = std::fs::File::create(self.folder.join(out)).unwrap();
+        (held, std::thread::spawn(move || ask::run(&asked, lease, &mut said)))
     }
 
     fn lines(&self, out: &str) -> Vec<Value> {

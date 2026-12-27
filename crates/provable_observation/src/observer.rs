@@ -60,12 +60,16 @@
 //! record lists: by the folder they are in, and by path. That is a finding, as marked data
 //! is: recorded, and deciding nothing.
 
-use provable_steps::output::{Observed, System, Unplaced, Used};
+pub use crate::seen::{Commanded, Places, Within, attributed};
+use crate::seen::{Reached, Seen};
+use provable_steps::output::{Observed, Used};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long an observer has to say it is ready.
@@ -77,34 +81,17 @@ const LAST: Duration = Duration::from_secs(5);
 /// How often a run renews its lease on its observer.
 const RENEW: Duration = Duration::from_secs(60);
 
-/// The waits between looks at what an observer wrote. Every step waits for its observer,
-/// which mostly answers within a few milliseconds, so the first waits are short. One that
-/// takes longer is looked at less often.
-struct Looks {
-    next: Duration,
-}
-
-impl Looks {
-    const LONGEST: Duration = Duration::from_millis(20);
-
-    fn begin() -> Looks {
-        Looks {
-            next: Duration::from_millis(1),
-        }
-    }
-
-    fn wait(&mut self) {
-        std::thread::sleep(self.next);
-        self.next = (self.next * 2).min(Looks::LONGEST);
-    }
-}
+/// The waits between looks at the file an observer writes. What it writes comes mostly within
+/// a few milliseconds of the last, so the first waits are short, and longer when it is quiet.
+const SOONEST: Duration = Duration::from_millis(1);
+const LATEST: Duration = Duration::from_millis(20);
 
 /// The largest an observer's file is kept past its run: 1 MiB.
 pub const KEPT_BYTES: u64 = 1 << 20;
 /// The most paths one step's record lists.
 pub const PATH_LIMIT: usize = 200;
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
@@ -335,22 +322,22 @@ impl std::fmt::Display for Asked {
     }
 }
 
-/// What writes an observer's lines to the run's file: the program started, or this
-/// process's own thread that hands on what the collector answers.
+/// What an observer's lines come from: the program started, whose file is read as it writes
+/// it, or this process's own thread that reads what the collector answers.
 enum Writer {
-    Program(Child),
+    Program(Child, Following),
     Asking(Option<std::thread::JoinHandle<Result<(), String>>>),
 }
 
 impl Writer {
-    /// How it ended, once it has: nothing more will be written.
+    /// How it ended, once it has: nothing more will be written, and all that was is read.
     fn ended(&mut self) -> Option<String> {
         match self {
-            Writer::Program(child) => child
-                .try_wait()
-                .ok()
-                .flatten()
-                .map(|status| format!("it ended ({status})")),
+            Writer::Program(child, following) => {
+                let status = child.try_wait().ok().flatten()?;
+                following.end();
+                Some(format!("it ended ({status})"))
+            }
             Writer::Asking(asking) if asking.as_ref().is_some_and(|asking| !asking.is_finished()) => None,
             Writer::Asking(asking) => Some(match asking.take().map(std::thread::JoinHandle::join) {
                 Some(Ok(Err(why))) => why,
@@ -363,9 +350,10 @@ impl Writer {
     /// Stop it, when it did not end by itself. A thread cannot be stopped: its lease is
     /// closed by now, and it ends when the collector does its part or is gone.
     fn stop(&mut self) {
-        if let Writer::Program(child) = self {
+        if let Writer::Program(child, following) = self {
             let _ = child.kill();
             let _ = child.wait();
+            following.end();
         }
     }
 }
@@ -374,11 +362,17 @@ impl Writer {
 type Pipe = Box<dyn std::io::Write + Send>;
 
 impl Asked {
-    /// Have the descendants of this process watched, with what is seen written to `out`.
-    /// `under` are the run's own folders.
-    fn begin(&self, out: &Path, under: Vec<PathBuf>) -> Result<(Writer, Pipe), String> {
+    /// Have the descendants of this process watched, and what is seen read into `reading`,
+    /// by way of the file `out`. `under` are the run's own folders.
+    fn begin(&self, reading: &Arc<Reading>, out: &Path, under: Vec<PathBuf>) -> Result<(Writer, Pipe), String> {
+        let reader = Reader {
+            reading: Arc::clone(reading),
+            part: vec![],
+        };
+        let file = fs::File::create(out).map_err(|error| format!("{}: {error}", out.display()))?;
         match self {
             Asked::Program(program) => {
+                let following = Following::begin(reader, out)?;
                 let mut child = Command::new(program)
                     .arg("--root")
                     .arg(std::process::id().to_string())
@@ -395,44 +389,36 @@ impl Asked {
                     .spawn()
                     .map_err(|error| format!("it could not be started: {error}"))?;
                 let pipe = child.stdin.take().ok_or("it was started with no pipe")?;
-                Ok((Writer::Program(child), Box::new(pipe)))
+                Ok((Writer::Program(child, following), Box::new(pipe)))
             }
             Asked::Collector(socket) => {
                 let asked = provable_observe::ask::Asked {
                     root: std::process::id(),
-                    out: out.to_owned(),
                     under,
                     socket: socket.clone(),
                     usage: true,
                 };
+                let (queue, said) = std::sync::mpsc::sync_channel(QUEUED);
+                let mut copied = Copied {
+                    reader: queue,
+                    out: out.to_owned(),
+                    file: Some(file),
+                    bytes: 0,
+                };
                 let (lease, pipe) = std::io::pipe().map_err(|error| format!("a pipe: {error}"))?;
-                let asking = std::thread::spawn(move || provable_observe::ask::run(&asked, lease));
+                let asking = std::thread::spawn(move || {
+                    let reading = std::thread::spawn(move || {
+                        let mut reader = reader;
+                        said.iter().for_each(|bytes: Vec<u8>| reader.take(&bytes));
+                    });
+                    let asked = provable_observe::ask::run(&asked, lease, &mut copied);
+                    // All that was said is read by the time this ends.
+                    drop(copied);
+                    reading.join().map_err(|_| "reading what it said panicked")?;
+                    asked
+                });
                 Ok((Writer::Asking(Some(asking)), Box::new(pipe)))
             }
-        }
-    }
-}
-
-/// A step's command, as an observer's lines are read for it.
-#[derive(Debug, Clone, Copy)]
-pub struct Commanded {
-    /// Where the observer wrote as the step started ([`Observer::place`]).
-    pub place: u64,
-    /// The process the command was. None where the step ran with none beside it, and every
-    /// process this one started meanwhile is the step's.
-    pub leader: Option<i64>,
-    pub started_ms: i64,
-    pub ended_ms: i64,
-}
-
-#[cfg(test)]
-impl Commanded {
-    fn alone(started_ms: i64, ended_ms: i64) -> Commanded {
-        Commanded {
-            place: 0,
-            leader: None,
-            started_ms,
-            ended_ms,
         }
     }
 }
@@ -441,6 +427,7 @@ impl Commanded {
 pub struct Observer {
     writer: Writer,
     lease: Option<Lease>,
+    reading: Arc<Reading>,
     out: PathBuf,
     pub name: String,
     pub version: String,
@@ -467,33 +454,28 @@ impl Observer {
         // compared with this.
         let run_dir = fs::canonicalize(run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let out = run_dir.join("observed.jsonl");
-        fs::write(&out, "").map_err(|error| format!("{}: {error}", out.display()))?;
         let began = Instant::now();
         let under = under
             .iter()
             .filter_map(|folder| fs::canonicalize(folder).ok())
             .collect();
-        let (mut writer, pipe) = asked.begin(&out, under)?;
-        let mut ended = None;
-        let mut looks = Looks::begin();
+        let root = i64::from(std::process::id());
+        let reading = Arc::new(Reading::of(root, &out.with_file_name(probe_name())));
+        let (mut writer, pipe) = asked.begin(&reading, &out, under)?;
         let said = loop {
-            let first = fs::read_to_string(&out).unwrap_or_default();
-            if let Some(line) = first.lines().next().filter(|_| first.contains('\n')) {
-                break serde_json::from_str::<Line>(line)
-                    .map_err(|error| format!("its first line is not one: {error}"));
+            // One that has ended has written all it will, and that is read by then.
+            let ended = writer.ended();
+            let read = reading.read();
+            if let Some(first) = &read.first {
+                break first.clone().map_err(|()| "its first line is not one".to_owned());
             }
-            // One that has ended has written all it will, and the file is read once more after.
-            if let Some(how) = ended.take() {
+            if let Some(how) = ended {
                 break Err(format!("{how} before it said it was ready"));
-            }
-            ended = writer.ended();
-            if ended.is_some() {
-                continue;
             }
             if began.elapsed() > READY {
                 break Err(format!("it had not said it was ready after {} s", READY.as_secs()));
             }
-            looks.wait();
+            drop(reading.more(read, LATEST));
         };
         let stop = |mut writer: Writer, pipe: Pipe, why: String| {
             drop(pipe);
@@ -509,10 +491,11 @@ impl Observer {
                 follows,
                 usage,
                 ..
-            }) => match proven(&out) {
+            }) => match reading.proven(&out) {
                 Ok(proven_path_bytes) => Ok(Observer {
                     writer,
                     lease: Some(Lease::keep(pipe, RENEW)),
+                    reading,
                     out,
                     name,
                     version,
@@ -553,17 +536,37 @@ impl Observer {
         self.follows == provable_observe::line::FOLLOWS
     }
 
-    /// Where in the observer's file it writes now: a step that has not started yet is read
-    /// from here, and what came before is not read again for it. It is the start of the last
-    /// line, so that one which says the observer has stopped is found by each step after it.
+    /// How far what the observer wrote is read now, for a step that has not started yet.
     pub fn place(&self) -> u64 {
-        last_line(&self.out).unwrap_or(0)
+        self.reading.read().seen.place()
     }
 
-    /// What was observed of the step whose command was `ran`, by what was written from then
-    /// on: the opens of the process this one started for it and of every one descended from
-    /// that, with those under none of `own` (the step's folders, the store) listed. With no
-    /// leader, of every process this one started while it ran.
+    /// Wait until the observer has written up to the end of the step whose command was
+    /// `ran`, which it does a little behind, and counted what was used up to then. It is
+    /// given up on once it says nothing later for [`CATCH_UP`]. What has been read by then,
+    /// and whether it reached the step's end, and counted.
+    fn caught_up(&self, ran: &Commanded) -> (MutexGuard<'_, SoFar>, bool, bool) {
+        let mut read = self.reading.read();
+        let (mut latest, mut since) = (read.seen.latest_ms, Instant::now());
+        loop {
+            let reached = read.seen.latest_ms > ran.ended_ms;
+            let counted = self.counts.is_none() || read.seen.counted_ms >= ran.ended_ms;
+            if !reached && read.seen.latest_ms > latest {
+                (latest, since) = (read.seen.latest_ms, Instant::now());
+            }
+            match CATCH_UP.checked_sub(since.elapsed()) {
+                Some(left) if !(reached && counted) && read.seen.ended.is_none() => {
+                    read = self.reading.more(read, left);
+                }
+                _ => return (read, reached, counted),
+            }
+        }
+    }
+
+    /// What was observed of the step whose command was `ran`: the opens of the process this
+    /// one started for it and of every one descended from that, with those under none of
+    /// `own` (the step's folders, the store) listed. With no leader, of every process this
+    /// one started while it ran. A step is asked about once.
     ///
     /// An observer that said its last while the run still held its lease stopped watching
     /// of its own accord: the step is then not observed, and the error says why it stopped.
@@ -578,65 +581,27 @@ impl Observer {
         inputs: Option<&Path>,
         hidden: Option<&Path>,
     ) -> Result<(Observed, Option<BTreeSet<String>>), String> {
-        // The observer writes as things happen, a little behind: the step is read once it
-        // has written something later than the step's end, or has had long enough to.
-        let began = Instant::now();
         // What the step used is counted now, and not at the observer's next second: the
         // count that says it is the first made after the step's end.
         if let (Some(_), Some(lease)) = (&self.counts, &self.lease) {
             lease.count();
         }
-        let mut written = Written::from(ran.place);
-        let mut looks = Looks::begin();
-        let mut counted = self.counts.is_none();
-        // Whether a line is of something later than the step's end.
-        let mut later = false;
-        let behind = loop {
-            let seen = written.lines.len();
-            written.read(&self.out);
-            for line in &written.lines[seen..] {
-                counted |= matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ran.ended_ms);
-                later |= match line {
-                    Ok(
-                        Line::Fork { at_ms, .. }
-                        | Line::Open { at_ms, .. }
-                        | Line::Look { at_ms, .. }
-                        | Line::Lost { at_ms, .. }
-                        | Line::Mark { at_ms },
-                    ) => *at_ms > ran.ended_ms,
-                    Ok(Line::Observed { .. }) => true,
-                    _ => false,
-                };
-            }
-            if let Some(ended) = written.lines[seen..].iter().find_map(|line| match line {
-                Ok(Line::Observed { ended }) => Some(ended.clone()),
-                _ => None,
-            }) {
-                return Err(format!(
-                    "the observer stopped watching before the step's end ({}), while the run still held its lease",
-                    ended.unwrap_or_else(|| "it did not say why".into())
-                ));
-            }
-            if (later && counted) || began.elapsed() > CATCH_UP {
-                break !later;
-            }
-            looks.wait();
-        };
-        let lines = written.lines;
+        let (mut read, reached, counted) = self.caught_up(ran);
+        if let Some(ended) = &read.seen.ended {
+            return Err(format!(
+                "the observer stopped watching before the step's end ({}), while the run still held its lease",
+                ended.as_deref().unwrap_or("it did not say why")
+            ));
+        }
+        let behind = !reached;
         let places = Places {
             own,
             system: SYSTEM,
             not_system: NOT_SYSTEM,
             hidden,
         };
-        let (mut observed, within) = attributed(
-            &lines,
-            i64::from(std::process::id()),
-            ran,
-            &places,
-            self.proven_path_bytes,
-            inputs,
-        );
+        let (mut observed, within) = read.seen.step(ran, &places, self.proven_path_bytes, inputs);
+        drop(read);
         // Provable started the step's command, so at least one process descends from this
         // one in the step's time. With none, the observer did not write the command's
         // start (it was lost, or written late), and what it wrote of the step is not the
@@ -684,23 +649,19 @@ impl Observer {
     pub fn end(mut self) -> bool {
         drop(self.lease.take());
         let began = Instant::now();
-        let mut looks = Looks::begin();
         while self.writer.ended().is_none() {
             if began.elapsed() > LAST {
                 self.writer.stop();
                 break;
             }
-            looks.wait();
+            drop(self.reading.more(self.reading.read(), LATEST));
         }
-        let mut written = Written::from(self.place());
-        written.read(&self.out);
-        let said_its_last = matches!(written.lines.last(), Some(Ok(Line::Observed { .. })));
         // Each step holds its part. Every event of a run can be large, and is the run's
         // alone: past the limit it is removed with the run's end, so none accrues per run.
         if fs::metadata(&self.out).is_ok_and(|file| file.len() > KEPT_BYTES) {
             let _ = fs::remove_file(&self.out);
         }
-        said_its_last
+        self.reading.read().seen.ended.is_some()
     }
 }
 
@@ -711,128 +672,237 @@ pub fn probe_name() -> String {
     format!("probe_{}", "p".repeat(234))
 }
 
-/// Prove the observer that writes to `out` before any step relies on it: open a file with
-/// a long path beside `out` and look for that open, by this process, with the path whole.
-/// A kernel's trace may cut a long path short, and an observer that passes a cut path on
-/// would have a step's files listed under names that are not theirs. The length of the
-/// path it reported whole, or why the run is not observed.
-fn proven(out: &Path) -> Result<usize, String> {
-    let probe = out.with_file_name(probe_name());
-    let path = probe.to_string_lossy().into_owned();
-    fs::write(&probe, "").map_err(|error| format!("{path}: {error}"))?;
-    // Held open until the observer has said its part: one that has to ask the system for
-    // the path of an open file can then do so, and what is tested is the observer and not
-    // how soon it looked.
-    let opened = fs::File::open(&probe);
-    let root = i64::from(std::process::id());
-    let began = Instant::now();
-    let mut written = Written::from(0);
-    let mut looks = Looks::begin();
-    // The nearest thing it said of this process: the open itself, or one of a path that
-    // starts as the probe's does and is not it.
-    let mut near: Option<(String, bool)> = None;
-    let found = loop {
-        written.read(out);
-        for line in written.lines.drain(..) {
-            if let Ok(Line::Open {
-                pid,
-                path: said,
-                resolved,
-                ..
-            }) = line
-                && pid == root
-                && (said == path || said.contains("/probe_p"))
-            {
-                let whole = said == path && resolved;
-                if whole || near.is_none() {
-                    near = Some((said, whole));
-                }
+/// What a run has read of its observer so far, and who waits for more of it.
+struct Reading {
+    read: Mutex<SoFar>,
+    news: Condvar,
+}
+
+struct SoFar {
+    seen: Seen,
+    /// Its first line, which says what it is.
+    first: Option<Result<Line, ()>>,
+    /// The path this process opens to prove it, until it has.
+    probe: Option<String>,
+    /// The nearest thing it said of that: the open itself, or one of a path that starts as
+    /// the probe's does and is not it; and whether it is the open, with its path whole.
+    near: Option<(String, bool)>,
+}
+
+impl SoFar {
+    /// Add an open or a look, which may be of the file this process opened to prove it.
+    fn reached(&mut self, reached: &Reached) {
+        if let Some(probe) = &self.probe
+            && reached.is_open()
+            && reached.pid == i64::from(std::process::id())
+            && (reached.path == *probe || reached.path.contains("/probe_p"))
+        {
+            let whole = reached.path == *probe && reached.resolved;
+            if whole || self.near.is_none() {
+                self.near = Some((reached.path.to_string(), whole));
             }
         }
+        self.seen.reached(reached);
+    }
+}
+
+impl Reading {
+    fn of(root: i64, probe: &Path) -> Reading {
+        Reading {
+            read: Mutex::new(SoFar {
+                seen: Seen::of(root),
+                first: None,
+                probe: Some(probe.to_string_lossy().into_owned()),
+                near: None,
+            }),
+            news: Condvar::new(),
+        }
+    }
+
+    fn read(&self) -> MutexGuard<'_, SoFar> {
+        self.read.lock().expect("no reader panics")
+    }
+
+    /// Wait until more is read, for at most `time`.
+    fn more<'a>(&self, read: MutexGuard<'a, SoFar>, time: Duration) -> MutexGuard<'a, SoFar> {
+        self.news.wait_timeout(read, time).expect("no reader panics").0
+    }
+
+    /// Add what whole lines say.
+    fn take(&self, lines: &[u8]) {
+        // Parsed before anyone who waits for more is kept from it.
+        let lines: Vec<_> = lines
+            .split_inclusive(|byte| *byte == b'\n')
+            .map(|line| Reached::read(line).ok_or_else(|| Box::new(serde_json::from_slice(line).map_err(|_| ()))))
+            .collect();
+        let mut read = self.read();
+        for line in lines {
+            if read.first.is_none() {
+                read.first = Some(line.as_ref().err().map_or(Err(()), |line| (**line).clone()));
+            }
+            match &line {
+                Ok(reached) => read.reached(reached),
+                Err(line) => match line.as_ref().as_ref().ok().and_then(Reached::of) {
+                    Some(reached) => read.reached(&reached),
+                    None => read.seen.take(line),
+                },
+            }
+        }
+        self.news.notify_all();
+    }
+
+    /// Prove the observer before any step relies on it: open a file with a long path beside
+    /// `out` and look for that open, by this process, with the path whole. A kernel's trace
+    /// may cut a long path short, and an observer that passes a cut path on would have a
+    /// step's files listed under names that are not theirs. The length of the path it
+    /// reported whole, or why the run is not observed.
+    fn proven(&self, out: &Path) -> Result<usize, String> {
+        let probe = out.with_file_name(probe_name());
+        let path = probe.to_string_lossy().into_owned();
+        fs::write(&probe, "").map_err(|error| format!("{path}: {error}"))?;
+        // Held open until the observer has said its part: one that has to ask the system for
+        // the path of an open file can then do so, and what is tested is the observer and not
+        // how soon it looked.
+        let opened = fs::File::open(&probe);
+        let began = Instant::now();
+        let mut read = self.read();
+        while !matches!(read.near, Some((_, true)))
+            && let Some(left) = CATCH_UP.checked_sub(began.elapsed())
+        {
+            read = self.more(read, left);
+        }
+        read.probe = None;
+        let near = read.near.take();
+        drop(read);
+        let _ = fs::remove_file(&probe);
+        opened.map_err(|error| format!("{path}: {error}"))?;
         match near {
-            Some((_, true)) => break Ok(path.len()),
-            _ if began.elapsed() > CATCH_UP => break Err(near),
-            _ => looks.wait(),
-        }
-    };
-    let _ = fs::remove_file(&probe);
-    opened.map_err(|error| format!("{path}: {error}"))?;
-    found.map_err(|near| match near {
-        Some((said, _)) => format!(
-            "it did not report a path of {} bytes whole: this process opened {path} and it wrote {said} ({} bytes)",
-            path.len(),
-            said.len()
-        ),
-        None => format!(
-            "it did not report an open this process made, of a path of {} bytes, within {} s",
-            path.len(),
-            CATCH_UP.as_secs()
-        ),
-    })
-}
-
-/// What has been read of the observer's file: each look reads only what was written since
-/// the one before it.
-struct Written {
-    /// Each whole line, read or not.
-    lines: Vec<Result<Line, ()>>,
-    /// Where the last whole line ends: the next look begins there.
-    to: u64,
-}
-
-impl Written {
-    /// Nothing yet, to be read from the byte `from`, which is the start of a line.
-    fn from(from: u64) -> Written {
-        Written {
-            lines: vec![],
-            to: from,
+            Some((_, true)) => Ok(path.len()),
+            Some((said, false)) => Err(format!(
+                "it did not report a path of {} bytes whole: this process opened {path} and it wrote {said} ({} bytes)",
+                path.len(),
+                said.len()
+            )),
+            None => Err(format!(
+                "it did not report an open this process made, of a path of {} bytes, within {} s",
+                path.len(),
+                CATCH_UP.as_secs()
+            )),
         }
     }
+}
 
-    /// Add the whole lines written since. A line that is not yet whole is left for the next
-    /// look.
-    fn read(&mut self, out: &Path) {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut bytes = vec![];
-        let _ = fs::File::open(out).and_then(|mut file| {
-            file.seek(SeekFrom::Start(self.to))?;
-            file.read_to_end(&mut bytes)
-        });
+/// Reads what an observer writes, as it comes: each line once, when it is whole.
+struct Reader {
+    reading: Arc<Reading>,
+    /// The start of a line whose end has not come.
+    part: Vec<u8>,
+}
+
+impl Reader {
+    fn take(&mut self, bytes: &[u8]) {
         let whole = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
-        for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
-            self.to += line.len() as u64;
-            self.lines.push(serde_json::from_slice(line).map_err(|_| ()));
+        let (mut lines, rest) = bytes.split_at(whole);
+        // The line begun before is finished first, by itself.
+        if !self.part.is_empty()
+            && let Some(end) = lines.iter().position(|byte| *byte == b'\n')
+        {
+            let (first, others) = lines.split_at(end + 1);
+            self.part.extend(first);
+            self.reading.take(&self.part);
+            self.part.clear();
+            lines = others;
+        }
+        if !lines.is_empty() {
+            self.reading.take(lines);
+        }
+        self.part.extend(rest);
+    }
+}
+
+/// How many pieces of what the collector says, of 64 KiB at most, wait to be read: 256 MiB.
+/// A run's processes may do a million things in a second, which is more than is read in one
+/// on a busy machine. The collector keeps less for each run, and tells it nothing of what
+/// is over that, so what it says is taken from it at once and read in turn.
+const QUEUED: usize = 4096;
+
+/// Takes what the collector says, to be read, with a copy in the run's file. The file is
+/// there to be looked at when something is wrong with an observer. It is given up once it is
+/// over [`KEPT_BYTES`], so a run that does a great deal writes no more than that.
+struct Copied {
+    reader: std::sync::mpsc::SyncSender<Vec<u8>>,
+    out: PathBuf,
+    file: Option<fs::File>,
+    bytes: u64,
+}
+
+impl std::io::Write for Copied {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.reader.send(bytes.to_vec()).map_err(std::io::Error::other)?;
+        self.bytes += bytes.len() as u64;
+        if self.bytes > KEPT_BYTES
+            && let Some(file) = self.file.take()
+        {
+            drop(file);
+            fs::remove_file(&self.out)?;
+        }
+        if let Some(file) = &mut self.file {
+            file.write_all(bytes)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads the file a program writes, for as long as it writes it.
+struct Following {
+    until: Option<std::sync::mpsc::Sender<()>>,
+    reading: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Following {
+    fn begin(mut reader: Reader, out: &Path) -> Result<Following, String> {
+        use std::io::Read;
+        let mut file = fs::File::open(out).map_err(|error| format!("{}: {error}", out.display()))?;
+        let (until, ended) = std::sync::mpsc::channel::<()>();
+        let reading = std::thread::spawn(move || {
+            let mut some = vec![0; 1 << 16];
+            let mut wait = SOONEST;
+            loop {
+                // Whether it had ended before this look, which then finds all it wrote.
+                let last = matches!(ended.recv_timeout(wait), Err(RecvTimeoutError::Disconnected));
+                wait = (wait * 2).min(LATEST);
+                while let Ok(count @ 1..) = file.read(&mut some) {
+                    reader.take(&some[..count]);
+                    wait = SOONEST;
+                }
+                if last {
+                    break;
+                }
+            }
+        });
+        Ok(Following {
+            until: Some(until),
+            reading: Some(reading),
+        })
+    }
+
+    /// Read what is left. The program has ended.
+    fn end(&mut self) {
+        drop(self.until.take());
+        if let Some(reading) = self.reading.take() {
+            let _ = reading.join();
         }
     }
 }
 
-/// Where the last whole line of the file `out` starts. None when there is none, or it
-/// cannot be read.
-fn last_line(out: &Path) -> Option<u64> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(out).ok()?;
-    let mut from = file.metadata().ok()?.len();
-    // The end of the file, from further back until it holds the line's start: a line may be
-    // longer than any one look.
-    let mut end: Vec<u8> = vec![];
-    while from > 0 {
-        let mut part = vec![0; usize::try_from(from.min(64 * 1024)).expect("fits")];
-        from -= part.len() as u64;
-        file.seek(SeekFrom::Start(from)).ok()?;
-        file.read_exact(&mut part).ok()?;
-        end.splice(..0, part);
-        let whole = end.iter().rposition(|byte| *byte == b'\n');
-        if let Some(before) = whole.and_then(|whole| end[..whole].iter().rposition(|byte| *byte == b'\n')) {
-            return Some(from + before as u64 + 1);
-        }
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.end();
     }
-    end.contains(&b'\n').then_some(0)
-}
-
-/// The folder a path is counted under: its first two parts.
-fn folder(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).take(2).collect();
-    format!("/{}", parts.join("/"))
 }
 
 /// The folders that hold the operating system as it was shipped, where this system keeps
@@ -855,337 +925,37 @@ fn system_build() -> Option<String> {
     Some(build.trim().to_owned())
 }
 
-/// How a path that was looked for and not there is listed: `-`, or `?` when the path is
-/// only the name as the program asked for it, links along it not followed, so that the
-/// file meant may be another.
-fn absent(as_asked: bool) -> char {
-    match as_asked {
-        true => '?',
-        false => '-',
-    }
-}
-
-/// Where a step's opens are placed: its `own` folders, and the system's.
-pub struct Places<'a> {
-    pub own: &'a [PathBuf],
-    pub system: &'a [&'a str],
-    pub not_system: &'a [&'a str],
-    /// The folder the step's confinement hid from it, when it hid one: a read there that
-    /// failed was refused, whatever the folder holds.
-    pub hidden: Option<&'a Path>,
-}
-
-/// What a step's processes opened or asked about inside one folder, the one its command
-/// works in: each path once, relative to the folder. And whether that is all of it: not
-/// when one of the step's opens or looks could not be placed and may have been there (a
-/// path the observer could not make whole, unless it is an absolute path elsewhere).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Within {
-    pub paths: BTreeSet<String>,
-    pub whole: bool,
-}
-
-/// What `processes` used, from the counts in `lines`: their part of what the tree used is
-/// their part of the time it ran. A stretch in which none of them ran is none of theirs.
-/// It is asked once all of the step's processes are known, since a count may hold one whose
-/// start is written after it. None when no count holds any of them.
-fn used_by(lines: &[Result<Line, ()>], processes: &BTreeSet<i64>) -> Option<Used> {
-    let add = |sum: &mut Option<f64>, microjoules: f64| *sum = Some(sum.unwrap_or(0.0) + microjoules / 1e6);
-    let mut all: Option<Used> = None;
-    for line in lines.iter().flatten() {
-        let Line::Usage {
-            cpu_us,
-            machine_cpu_us,
-            energy_uj,
-            cores_uj,
-            package_uj,
-            pids,
-            network,
-            ..
-        } = line
-        else {
-            continue;
-        };
-        // What was sent and received is each process's own, and nothing is divided.
-        for (_, received, sent) in network.iter().filter(|(pid, ..)| processes.contains(pid)) {
-            let used = all.get_or_insert_default();
-            *used.received_bytes.get_or_insert(0) += received;
-            *used.sent_bytes.get_or_insert(0) += sent;
-        }
-        let own: u64 = pids
-            .iter()
-            .filter(|(pid, _)| processes.contains(pid))
-            .map(|(_, ran)| ran)
-            .sum();
-        if own == 0 {
-            continue;
-        }
-        // The tree's time as it is counted by processor, or by process: the two are read
-        // one after the other, and a part is never more than the whole.
-        let tree = pids.iter().map(|(_, ran)| ran).sum::<u64>().max(*cpu_us);
-        let used = all.get_or_insert_default();
-        used.cpu_seconds += own as f64 / 1e6;
-        used.machine_cpu_seconds += *machine_cpu_us as f64 / 1e6;
-        if let Some(energy) = energy_uj {
-            add(&mut used.energy_joules, *energy as f64 * own as f64 / tree as f64);
-        }
-        if let Some(drawn) = cores_uj.or(*package_uj) {
-            add(&mut used.drawn_joules, drawn as f64);
-        }
-    }
-    all
-}
-
-/// [`attributed`], of a step whose reads of its inputs are not asked about.
-#[cfg(test)]
-fn attribute(
-    lines: &[Result<Line, ()>],
-    root: i64,
-    started_ms: i64,
-    ended_ms: i64,
-    places: &Places,
-    proven: usize,
-) -> Observed {
-    attributed(
-        lines,
-        root,
-        &Commanded::alone(started_ms, ended_ms),
-        places,
-        proven,
-        None,
-    )
-    .0
-}
-
-/// A step's part of `lines`: the process `root` started for its command, or with no leader
-/// each it started while that `ran`; those descended from them; their opens, and of those
-/// the ones under none of the step's own folders and not a device; those in the system's
-/// folders counted apart. And
-/// what the step's processes opened or asked about inside `inputs`, the folder its command
-/// works in, when one is given.
-pub fn attributed(
-    lines: &[Result<Line, ()>],
-    root: i64,
-    ran: &Commanded,
-    places: &Places,
-    proven: usize,
-    inputs: Option<&Path>,
-) -> (Observed, Within) {
-    let Commanded {
-        leader,
-        started_ms,
-        ended_ms,
-        ..
-    } = *ran;
-    let mut within = Within {
-        paths: BTreeSet::new(),
-        whole: true,
-    };
-    // An open or a look of the step's, placed inside the folder its command works in, or
-    // said to be one that may have been and cannot be told. One whose outcome was not seen
-    // (`unseen`) may have been found through a link, and what it led to is not told either.
-    let mut placed = |path: &str, resolved: bool, unseen: bool| {
-        let Some(inputs) = inputs else { return };
-        if unseen && Path::new(path).starts_with(inputs) {
-            within.whole = false;
-        }
-        match (resolved, Path::new(path).strip_prefix(inputs)) {
-            (true, Ok(inside)) => {
-                if let Some(inside) = inside.to_str().filter(|inside| !inside.is_empty()) {
-                    within.paths.insert(inside.to_owned());
-                }
-            }
-            (true, Err(_)) => {}
-            // Not whole: an absolute path that is elsewhere is not here; anything else may be.
-            (false, _) => {
-                if !path.starts_with('/') || Path::new(path).starts_with(inputs) {
-                    within.whole = false;
-                }
-            }
-        }
-    };
-    let own = places.own;
-    let of_system = |path: &str| {
-        let under = |folders: &[&str]| folders.iter().any(|folder| Path::new(path).starts_with(folder));
-        under(places.system) && !under(places.not_system)
-    };
-    // In the folder confinement hid from the step: a read there that failed was refused.
-    let refused = |path: &str| places.hidden.is_some_and(|hidden| Path::new(path).starts_with(hidden));
-    let mut observed = Observed {
-        proven_path_bytes: proven,
-        ..Observed::default()
-    };
-    let mut processes: BTreeSet<i64> = BTreeSet::new();
-    let mut paths: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
-    // What each of the step's processes runs, as the observer said it: a new process runs
-    // what the one that made it does, until it runs something else.
-    let mut programs: BTreeMap<i64, String> = BTreeMap::new();
-    let mut unplaced: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
-    for line in lines {
-        let Ok(line) = line else {
-            observed.unread += 1;
-            continue;
-        };
-        match line {
-            Line::Fork {
-                at_ms,
-                pid,
-                ppid,
-                adopted,
-            } => {
-                let within = (started_ms..=ended_ms).contains(at_ms);
-                let leads = *ppid == root && within && leader.is_none_or(|leader| leader == *pid);
-                if leads || processes.contains(ppid) {
-                    processes.insert(*pid);
-                    if let Some(program) = programs.get(ppid).cloned() {
-                        programs.insert(*pid, program);
-                    }
-                } else if adopted.is_some() && within && leader.is_none() {
-                    // One the system started, which the observer follows because its
-                    // program is in a folder of the run's: the step's, since one step's
-                    // command runs at a time with an observer that does so.
-                    processes.insert(*pid);
-                    observed.adopted += 1;
-                } else if leader.is_some() {
-                    // The number of one that ended, given to a process of something else.
-                    processes.remove(pid);
-                }
-            }
-            Line::Open {
-                pid,
-                path,
-                mode,
-                ok,
-                resolved,
-                as_asked,
-                ..
-            } if processes.contains(pid) => {
-                placed(path, *resolved, *ok && *as_asked);
-                observed.opens += 1;
-                if path.len() > proven {
-                    observed.longer += 1;
-                }
-                // A path the observer could not make whole is under no folder that can be
-                // told: counted, and not placed.
-                if !resolved {
-                    observed.unresolved += 1;
-                    let kind = (programs.get(pid).cloned().unwrap_or_default(), path.clone());
-                    let (opens, failed) = unplaced.entry(kind).or_default();
-                    *opens += 1;
-                    *failed += usize::from(!ok);
-                    continue;
-                }
-                let of_its_own = own.iter().any(|own| Path::new(path).starts_with(own))
-                    || path == "/dev"
-                    || path.starts_with("/dev/");
-                if of_its_own {
-                    continue;
-                }
-                // What the system shipped is the same wherever that system is: counted
-                // by folder under the system's build, and not listed file by file.
-                if of_system(path) {
-                    let system = observed.system.get_or_insert_with(System::default);
-                    system.opens += 1;
-                    *system.folders.entry(folder(path)).or_default() += 1;
-                    continue;
-                }
-                if !ok && refused(path) {
-                    observed.refused += 1;
-                    continue;
-                }
-                *observed.outside.entry(folder(path)).or_default() += 1;
-                // One that was looked for and not there is listed as that (`-`): make the
-                // file and what the step does may change, as with one it read.
-                // One whose outcome was not seen may be either, and is listed as both.
-                let listed = paths.entry(path.clone()).or_default();
-                if *ok {
-                    listed.extend(mode.chars().filter(|c| "rw".contains(*c)));
-                }
-                if !ok || *as_asked {
-                    listed.insert(absent(*as_asked));
-                }
-            }
-            // A file asked about and not opened. Listed as an open is, where it is outside
-            // the step's own folders and not the system's: `s` for one that was there, and
-            // as a failed open for one that was not. Counted apart from the opens.
-            Line::Look {
-                pid,
-                path,
-                ok,
-                resolved,
-                as_asked,
-                ..
-            } if processes.contains(pid) => {
-                placed(path, *resolved, *ok && *as_asked);
-                observed.looks += 1;
-                if !resolved {
-                    observed.unresolved += 1;
-                    let kind = (programs.get(pid).cloned().unwrap_or_default(), path.clone());
-                    let (asked, failed) = unplaced.entry(kind).or_default();
-                    *asked += 1;
-                    *failed += usize::from(!ok);
-                    continue;
-                }
-                let of_its_own = own.iter().any(|own| Path::new(path).starts_with(own))
-                    || path == "/dev"
-                    || path.starts_with("/dev/");
-                if of_its_own || of_system(path) {
-                    continue;
-                }
-                if !ok && refused(path) {
-                    observed.refused += 1;
-                    continue;
-                }
-                let listed = paths.entry(path.clone()).or_default();
-                if *ok {
-                    listed.insert('s');
-                }
-                if !ok || *as_asked {
-                    listed.insert(absent(*as_asked));
-                }
-            }
-            Line::Exec { pid, path } if processes.contains(pid) && !path.is_empty() => {
-                programs.insert(*pid, path.clone());
-            }
-            Line::Lost { at_ms, from_ms } if from_ms.unwrap_or(*at_ms) <= ended_ms && started_ms <= *at_ms => {
-                observed.lost = true;
-            }
-            _ => {}
-        }
-    }
-    observed.processes = processes.len();
-    observed.used = used_by(lines, &processes);
-    let mut kinds: Vec<Unplaced> = unplaced
-        .into_iter()
-        .map(|((program, path), (opens, failed))| Unplaced {
-            program,
-            path,
-            opens,
-            failed,
-        })
-        .collect();
-    // The most frequent first; the order of the map (program, then path) among equals.
-    kinds.sort_by_key(|kind| std::cmp::Reverse(kind.opens));
-    observed.unplaced_more = kinds.len().saturating_sub(UNPLACED_LIMIT);
-    kinds.truncate(UNPLACED_LIMIT);
-    observed.unplaced = kinds;
-    observed.more = paths.len().saturating_sub(PATH_LIMIT);
-    observed.paths = paths
-        .into_iter()
-        .take(PATH_LIMIT)
-        .map(|(path, modes)| (path, modes.into_iter().collect()))
-        .collect();
-    (observed, within)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provable_steps::output::Unplaced;
+    use std::collections::BTreeMap;
 
     fn lines(text: &str) -> Vec<Result<Line, ()>> {
         text.lines()
             .map(|line| serde_json::from_str(line).map_err(|_| ()))
             .collect()
+    }
+
+    /// What a step was seen to do that ran alone, of those times.
+    fn attribute(
+        lines: &[Result<Line, ()>],
+        root: i64,
+        started_ms: i64,
+        ended_ms: i64,
+        places: &Places,
+        proven: usize,
+    ) -> Observed {
+        attributed(lines, root, &alone(started_ms, ended_ms), places, proven, None).0
+    }
+
+    fn alone(started_ms: i64, ended_ms: i64) -> Commanded {
+        Commanded {
+            place: 0,
+            leader: None,
+            started_ms,
+            ended_ms,
+        }
     }
 
     #[test]
@@ -1379,7 +1149,7 @@ not a line
 {more}
 "#
             ));
-            attributed(&said, 1, &Commanded::alone(100, 200), &places, 400, Some(work)).1
+            attributed(&said, 1, &alone(100, 200), &places, 400, Some(work)).1
         };
         let all = within("");
         assert!(all.whole);
@@ -1402,7 +1172,7 @@ not a line
             assert_eq!(cut.paths, all.paths);
         }
         // Asked for no folder, nothing is gathered.
-        let none = attributed(&lines(""), 1, &Commanded::alone(100, 200), &places, 400, None).1;
+        let none = attributed(&lines(""), 1, &alone(100, 200), &places, 400, None).1;
         assert!(none.whole && none.paths.is_empty());
     }
 
@@ -1557,54 +1327,48 @@ not a line
         assert!(said.contains("{\"renew\":true}\n"), "{said}");
     }
 
-    /// Every step waits for its observer, and a step may open many thousands of files: what
-    /// one look read, the next does not read again.
+    /// A run does many thousands of things, and its lines come cut anywhere: each is read
+    /// once, when it is whole.
     #[test]
     fn each_line_is_read_once_and_a_part_of_one_is_left_until_it_is_whole() {
-        let folder = std::env::temp_dir().join(format!("read-once-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let out = folder.join("observed.jsonl");
         let mark = |at_ms: i64| format!("{{\"kind\":\"mark\",\"at_ms\":{at_ms}}}\n");
         let all: String = (1..=40).map(mark).collect();
-        // However the lines come to be in the file: whole, or cut anywhere.
         for size in [1, 7, mark(1).len(), all.len()] {
-            fs::write(&out, "").unwrap();
-            let mut written = Written::from(0);
-            for piece in all.as_bytes().chunks(size) {
-                let mut file = fs::File::options().append(true).open(&out).unwrap();
-                std::io::Write::write_all(&mut file, piece).unwrap();
-                written.read(&out);
+            let mut reader = Reader {
+                reading: Arc::new(Reading::of(1, Path::new("/probe"))),
+                part: vec![],
+            };
+            for (piece, sent) in all.as_bytes().chunks(size).zip(1..) {
+                reader.take(piece);
+                let whole = all[..(sent * size).min(all.len())].matches('\n').count();
+                let read = reader.reading.read();
+                assert_eq!(read.seen.place(), whole as u64, "in pieces of {size}");
+                assert!(whole == 0 || read.seen.latest_ms == whole as i64, "in pieces of {size}");
             }
-            let expected: Vec<Result<Line, ()>> = (1..=40).map(|at_ms| Ok(Line::Mark { at_ms })).collect();
-            assert_eq!(written.lines, expected, "in pieces of {size}");
-            assert_eq!(written.to, all.len() as u64);
+            assert_eq!(reader.reading.read().first, Some(Ok(Line::Mark { at_ms: 1 })));
         }
-        fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A step is read from the last whole line written before it: that line and all after it,
-    /// however long a line is, and whether or not one is being written.
+    /// A line says the same however it is written: what is read on its own because it is one
+    /// of very many, when it starts as provable's collector writes it, and what is not.
     #[test]
-    fn a_step_is_read_from_the_last_whole_line_before_it() {
-        let folder = std::env::temp_dir().join(format!("last-line-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let out = folder.join("observed.jsonl");
-        assert_eq!(last_line(&out), None);
-        let long = "a".repeat(200_000);
-        for (text, last) in [
-            ("", None),
-            ("no end", None),
-            ("one\n", Some("one\n")),
-            ("one\ntwo\n", Some("two\n")),
-            ("one\ntwo\npart", Some("two\npart")),
-            (&format!("one\n{long}\n"), Some(&*format!("{long}\n"))),
-            (&format!("one\ntwo\n{long}"), Some(&*format!("two\n{long}"))),
+    fn an_open_or_a_look_says_the_same_however_its_line_is_written() {
+        for (kind, rest) in [
+            ("open", r#""at_ms":5,"pid":7,"path":"/etc/a","mode":"rw""#),
+            (
+                "open",
+                r#""at_ms":5,"pid":7,"path":"a \"b\" \\ \n","mode":"r","ok":false,"errno":2,"as_asked":true"#,
+            ),
+            ("look", r#""at_ms":5,"pid":7,"path":"/etc/a","resolved":false"#),
+            ("look", r#""at_ms":5,"pid":7,"path":"/etc/\u00e9","ok":false"#),
         ] {
-            fs::write(&out, text).unwrap();
-            let from = last_line(&out).map(|from| &text[from as usize..]);
-            assert!(from == last, "of {} bytes", text.len());
+            let first = format!("{{\"kind\":\"{kind}\",{rest}}}\n");
+            let last = format!("{{{rest},\"kind\":\"{kind}\"}}\n");
+            assert_eq!(Reached::read(last.as_bytes()), None);
+            let line: Line = serde_json::from_str(&last).unwrap();
+            assert_eq!(Reached::read(first.as_bytes()), Reached::of(&line), "{first}");
+            assert!(Reached::of(&line).is_some());
         }
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A lease is renewed for as long as it is held, by a line on its pipe each time, and

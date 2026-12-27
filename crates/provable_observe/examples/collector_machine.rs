@@ -73,12 +73,12 @@ fn ask(what: &str, process: &str, out: &str) -> Done {
     };
     let asked = Asked {
         root: process.parse()?,
-        out: PathBuf::from(out),
         under: vec![],
         socket: PathBuf::from(provable_observe::SOCKET),
         usage,
     };
-    ask::run(&asked, std::io::stdin())?;
+    let mut said = std::fs::File::options().create(true).append(true).open(out)?;
+    ask::run(&asked, std::io::stdin(), &mut said)?;
     std::fs::File::create(format!("{out}.whole"))?;
     Ok(())
 }

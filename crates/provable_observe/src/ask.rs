@@ -1,17 +1,16 @@
-//! A run's side of a watch: it asks the machine's collector to follow a process, and writes
-//! what the collector answers to the run's file as it comes. It has no privilege.
+//! A run's side of a watch: it asks the machine's collector to follow a process, and hands
+//! on what the collector answers as it comes. It has no privilege.
 //!
 //! The run holds a lease, a pipe:
 //! - a line on the pipe renews the lease, or asks for a count of what the tree has used up
 //!   to now (`{"count":true}`), and is passed on to the collector;
 //! - the pipe's end closes it: the collector is told, writes its last line, and this ends.
 //!
-//! It always leaves the file saying what happened. Where the collector cannot be reached,
-//! the file's one line says so (`"ready":false`). Where the collector is gone before it said
-//! its last, this writes a last line in its place, with `"ended":"died"`.
+//! What it hands on always says what happened. Where the collector cannot be reached, its
+//! one line says so (`"ready":false`). Where the collector is gone before it said its last,
+//! this writes a last line in its place, with `"ended":"died"`.
 
 use crate::{line, now_ms};
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -26,8 +25,6 @@ pub const OBSERVE_WITH_USAGE: &str = "observe+usage";
 pub struct Asked {
     /// The process whose descendants are followed.
     pub root: u32,
-    /// The file the lines are written to.
-    pub out: PathBuf,
     /// The run's own folders.
     pub under: Vec<PathBuf>,
     /// Where the collector listens.
@@ -71,8 +68,8 @@ fn passed_on(said: &mut Vec<u8>) -> Vec<u8> {
         .collect()
 }
 
-/// What has been written to the file, as far as this needs to know: how its first line
-/// starts, and its last whole line.
+/// What has been handed on, as far as this needs to know: how its first line starts, and its
+/// last whole line.
 #[derive(Default)]
 struct Written {
     first: Option<Vec<u8>>,
@@ -123,17 +120,12 @@ impl Written {
     }
 }
 
-/// Ask the collector, and write what it answers to the file until it has said its last.
-/// `lease` is the pipe the run holds. The error is one that left the file unwritten.
-pub fn run(asked: &Asked, lease: impl Read + Send + 'static) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&asked.out)
-        .map_err(|error| format!("{}: {error}", asked.out.display()))?;
+/// Ask the collector, and write what it answers to `out` until it has said its last.
+/// `lease` is the pipe the run holds. The error is one that left `out` unwritten.
+pub fn run(asked: &Asked, lease: impl Read + Send + 'static, out: &mut impl Write) -> Result<(), String> {
     let mut write = |bytes: &[u8]| {
-        file.write_all(bytes)
-            .map_err(|error| format!("{}: {error}", asked.out.display()))
+        out.write_all(bytes)
+            .map_err(|error| format!("what the collector says could not be kept: {error}"))
     };
     let not_ready = |why: String| {
         let mut out = vec![];
@@ -214,7 +206,6 @@ mod tests {
     fn the_request_names_the_process_and_each_folder() {
         let asked = Asked {
             root: 41,
-            out: "o".into(),
             under: vec!["/scratch".into(), "/cache dir".into()],
             socket: "s".into(),
             usage: false,
