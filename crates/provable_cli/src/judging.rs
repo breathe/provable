@@ -5,10 +5,11 @@
 //! judgement crate's to say. The gate decides from this, and `provable show due` says from
 //! it what is missing.
 
-use crate::keying::{consumed_from_passes, member_spec, members_from_passes, named};
-use crate::nix::{Nix, Spec};
-use crate::order::order;
+use crate::nix::Nix;
 use crate::shared::{Place, Runs, Shared};
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::{consumed_from_passes, member_spec, members_from_passes, named};
+use provable_judgement::order::order;
 use provable_judgement::{
     Consumed, Found, Item, Manifest, Missing, Requirement, explain, find_pass, judge_missing, judge_pass, pass_name,
 };
@@ -53,7 +54,7 @@ pub(crate) struct Judging<'a> {
     /// The flake at the commit.
     pub at: &'a str,
     pub commit: &'a str,
-    pub target: &'a crate::nix::Target,
+    pub target: &'a provable_judgement::declared::Target,
     pub local_system: &'a str,
     /// This machine's own records.
     pub store: &'a crate::passes::Records,
@@ -135,7 +136,7 @@ impl Judging<'_> {
     ) -> (Requirement, Option<PassedAs>) {
         let mut requirement = unmet(system, &spec.name);
         let shared_in = self.place.map(|place| place.url.as_str());
-        let key_inputs = crate::keying::key_inputs(spec, system, consumed.clone(), item);
+        let key_inputs = provable_judgement::keying::key_inputs(spec, system, consumed.clone(), item);
         let key = match key_inputs.key(self.nix.store()) {
             Ok(key) => key,
             Err(error) => {

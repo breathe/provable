@@ -76,7 +76,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
                 .collect();
             let lines = lines.join("\n");
             let inputs = format!("/nix/store/{n}-src");
-            let key_inputs = crate::keying::key_inputs(
+            let key_inputs = provable_judgement::keying::key_inputs(
                 &spec("tests", "/nix/store/x-run/bin/run", Path::new(&inputs)),
                 "s",
                 Default::default(),

@@ -1,10 +1,10 @@
 //! What a passing check's command made: what it generated held to what is committed, and
 //! its outputs, stored, held, and compared with an earlier pass's.
 
-use crate::keying::Refused;
 use crate::nix::Nix;
 use crate::passes::Records;
 use crate::roots::{OutputsError, Released, hold_outputs};
+use provable_judgement::keying::Refused;
 use provable_judgement::{Manifest, NotCommitted, Outputs, compare, judge_generated, read_manifest, record_manifest};
 use serde::Serialize;
 use serde_json::json;

@@ -401,7 +401,7 @@ pub(crate) struct Signers {
 }
 
 impl Signers {
-    pub(crate) fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
+    pub(crate) fn publication<'a>(&'a self, target: &'a provable_judgement::declared::Target) -> Publication<'a> {
         Publication {
             project: target.project.as_deref(),
             remote: target.channel_remote.as_deref(),
@@ -415,7 +415,10 @@ impl Signers {
     }
 }
 
-pub(crate) fn signers(routes: &provable_trust::Routes, target: &crate::nix::Target) -> Result<Signers, String> {
+pub(crate) fn signers(
+    routes: &provable_trust::Routes,
+    target: &provable_judgement::declared::Target,
+) -> Result<Signers, String> {
     let held = match &target.channel_authority {
         Some(authority) => Some(Held::of(routes, authority, "the channel's authority")?),
         None => None,

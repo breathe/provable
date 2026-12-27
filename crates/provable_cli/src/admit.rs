@@ -14,10 +14,11 @@ use crate::build::{BuildOptions, BuildReport, LockOutcome, build_for};
 use crate::cache::CacheConfig;
 use crate::check::{Options, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
-use crate::nix::{CacheOverride, Nix, Offered, Target, Turn};
+use crate::nix::{CacheOverride, Nix, Turn};
 use crate::report::Report;
 use crate::schedule::Task;
 use crate::subject::Of;
+use provable_judgement::declared::{Offered, Target};
 use provable_steps::admission::Came;
 use provable_steps::runs::{OfAttempt, Subject};
 use std::path::PathBuf;
@@ -145,7 +146,8 @@ fn red_first_wanted(report: &GateReport, system: &str) -> bool {
 /// Called once what is to be admitted is known, and before anything is done for it: the
 /// target, the branch it lands on and the commit. What was begun, when the caller keeps an
 /// attempt; an error ends it there.
-pub type Begin<'a> = dyn FnMut(&Target, Option<&crate::nix::Land>, &str) -> Result<Option<Begun>, String> + 'a;
+pub type Begin<'a> =
+    dyn FnMut(&Target, Option<&provable_judgement::declared::Land>, &str) -> Result<Option<Begun>, String> + 'a;
 
 /// An attempt that has begun: the turn its pushes are made in, and what each of its runs
 /// calls it.
@@ -352,7 +354,7 @@ impl Admitting<'_> {
 pub fn admit(
     nix: &dyn Nix,
     options: &AdmitOptions,
-    onto: Option<&crate::nix::Land>,
+    onto: Option<&provable_judgement::declared::Land>,
     begin: &mut Begin,
     said: &mut dyn FnMut(Step),
 ) -> Result<Came, String> {

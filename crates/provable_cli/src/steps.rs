@@ -3,17 +3,18 @@
 
 use crate::check::{Observing, Options, Taken, Within};
 use crate::chosen::Chosen;
-use crate::keying::{
-    Member, Refused, consumed_from_passes, key_inputs, member_spec, members, members_from_passes, system_updated,
-};
-use crate::nix::{Nix, Spec};
-use crate::order::{before, each_source, producers};
-use crate::passes::Records;
+use crate::nix::Nix;
+use crate::passes::{Records, system_updated};
 use crate::phases::Phases;
 use crate::report::Outcome;
 use crate::roots::{check_root, outputs_root};
 use crate::scratch;
 use crate::step::Step;
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::{
+    Member, Origin, Refused, consumed_from_passes, key_inputs, member_spec, members, members_from_passes,
+};
+use provable_judgement::order::{before, each_source, producers};
 use provable_judgement::{Consumed, Pass, Tally, find_pass, read_manifest, rechecked, seen_since};
 use provable_records::{Name, Store, files};
 use provable_steps::{Cause, State, StepRecord};
@@ -62,25 +63,6 @@ pub(crate) struct Steps<'a> {
 pub(crate) struct Made {
     pub consumed: Consumed,
     pub from: Origin,
-}
-
-/// Where a run has a check's outputs from, so a consumer's record leads there.
-#[derive(Debug, Clone)]
-pub enum Origin {
-    /// The step record that made or reused them.
-    Step(String),
-    /// The folder that was given in their place.
-    Given(PathBuf),
-}
-
-impl Origin {
-    /// Say it in `named`, what a step's record says of what it was given.
-    pub(crate) fn say(&self, named: &mut serde_json::Value) {
-        match self {
-            Origin::Step(step) => named["step"] = json!(step),
-            Origin::Given(folder) => named["given"] = json!(folder),
-        }
-    }
 }
 
 /// What a step is given: the outputs it consumes, by variable, and for a member of a family

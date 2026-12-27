@@ -33,13 +33,18 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     };
     let plain = acts(store.path(), "plain", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("plain", &plain, &src), release("v1")]);
-    let target = |offers: &[(&str, &str)]| crate::nix::Target {
+    let target = |offers: &[(&str, &str)]| provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["release".to_owned()])].into(),
         channel: [(
             "test-system".to_owned(),
             offers
                 .iter()
-                .map(|(name, check)| (name.to_string(), crate::nix::Offered::Check(check.to_string())))
+                .map(|(name, check)| {
+                    (
+                        name.to_string(),
+                        provable_judgement::declared::Offered::Check(check.to_string()),
+                    )
+                })
                 .collect(),
         )]
         .into(),
@@ -221,7 +226,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
 fn a_channel_offers_a_build_entry_the_target_requires() {
     use crate::channel::{Offer, Published, current};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -385,7 +390,7 @@ fn an_object_being_written_is_not_listed() {
 fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     use crate::channel::{Offer, Published, current};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -456,7 +461,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
 fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -590,7 +595,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     let landing = |branch: &str| {
         let mut targets = nix.targets.borrow_mut();
         let declared = targets.get_mut("main").unwrap();
-        declared.land = Some(crate::nix::Land {
+        declared.land = Some(provable_judgement::declared::Land {
             remote: remote.display().to_string(),
             branch: branch.into(),
         });
@@ -619,7 +624,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
 fn a_channel_moves_with_its_branch_or_not_at_all() {
     use crate::channel::Published;
     use crate::gate::{Caller, GateOptions, gate_for};
-    use crate::nix::{Land, Offered, Target};
+    use provable_judgement::declared::{Land, Offered, Target};
     for by_a_take in [true, false] {
         let store = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -948,8 +953,8 @@ fn a_channel_is_published_again_when_its_project_gets_a_name() {
 fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
     use crate::signing::signed_by;
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1086,8 +1091,9 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
 fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     use crate::channel::Published;
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{CacheOverride, Offered, Target};
+    use crate::nix::CacheOverride;
     use crate::signing::{public_of, signed_by};
+    use provable_judgement::declared::{Offered, Target};
     use provable_trust::algorithms::SSH_POST_QUANTUM;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1310,7 +1316,8 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
 fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     use crate::channel::{Published, cosignature, cosigned};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{CacheOverride, Offered, Target};
+    use crate::nix::CacheOverride;
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1697,7 +1704,8 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
 fn a_channel_gives_the_admitted_commits_own_outputs() {
     use crate::channel::{Channel, Published, flake_url};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{ChannelSource, Offered, Outputs, Target};
+    use crate::nix::Outputs;
+    use provable_judgement::declared::{ChannelSource, Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

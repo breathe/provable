@@ -100,7 +100,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     // The newest run under the key decides, for the gate as for a check. Its newest run
     // failed: the gate refuses the commit by that check, and says what would mend it.
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
         ..Default::default()
     };

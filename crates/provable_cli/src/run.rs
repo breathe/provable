@@ -2,9 +2,10 @@
 //! development shell's variables, for a person or an agent working by hand. None records
 //! anything; a pass counts only from `provable prove`.
 
-use crate::nix::{Nix, ShellRef};
+use crate::nix::Nix;
 use crate::prepared::{Prepared, Preparing};
 use crate::shell::{ShellEnv, quote};
+use provable_judgement::declared::ShellRef;
 use provable_records::files;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -32,7 +33,7 @@ pub struct RunOptions {
 pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, String> {
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let Some((declared, item)) = crate::keying::named(&specs, &options.check) else {
+    let Some((declared, item)) = provable_judgement::keying::named(&specs, &options.check) else {
         let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
         return Err(format!(
             "no check named {:?}; the flake declares {known:?}",
@@ -41,14 +42,14 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     };
     // What it consumes, and for a family its members, come from its producers' passes: run
     // makes no outputs and no pass, and holds nothing.
-    crate::order::order(&specs)?;
+    provable_judgement::order::order(&specs)?;
     let records = provable_records::DirectoryStore::new(&options.state);
     let first = |why: String| format!("{why}; run `provable prove {}` first", declared.name);
     let member = if declared.each.is_empty() {
         None
     } else {
-        let members =
-            crate::keying::members_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
+        let members = provable_judgement::keying::members_from_passes(&records, nix.store(), &specs, &system, declared)
+            .map_err(first)?;
         let found = members.iter().find(|member| Some(member.item.name.as_str()) == item);
         let Some(found) = found else {
             let names: Vec<String> = members
@@ -63,7 +64,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         Some(found.clone())
     };
     let spec = &match &member {
-        Some(member) => crate::keying::member_spec(declared, member),
+        Some(member) => provable_judgement::keying::member_spec(declared, member),
         None => declared.clone(),
     };
     let command = if options.command.is_empty() {
@@ -90,8 +91,8 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .and_then(|_| crate::scratch::remember(&kept, &scratch))
         .map_err(|error| format!("{}: {error}", kept.display()))?;
     let root = crate::roots::check_root(&options.cache.root, &flake, &declared.name);
-    let consumed =
-        crate::keying::consumed_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
+    let consumed = provable_judgement::keying::consumed_from_passes(&records, nix.store(), &specs, &system, declared)
+        .map_err(first)?;
     for (variable, outputs) in &consumed {
         if fs::symlink_metadata(&outputs.path).is_err() {
             return Err(format!(
@@ -528,7 +529,8 @@ pub fn update(nix: &dyn Nix, options: &RunOptions, only: &[String]) -> Result<Ve
     use provable_judgement::{Entry, Manifest};
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let generating = |name: &str| crate::keying::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());
+    let generating =
+        |name: &str| provable_judgement::keying::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());
     let names: Vec<String> = if only.is_empty() {
         specs
             .iter()

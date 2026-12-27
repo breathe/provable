@@ -354,11 +354,15 @@ fn a_hint_reaches_a_machine_that_listens_and_a_gate_sends_them() {
         ..entry("tool", false)
     };
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
         channel: [(
             "test-system".to_owned(),
-            [("tool".to_owned(), crate::nix::Offered::Build { build: "tool".into() })].into(),
+            [(
+                "tool".to_owned(),
+                provable_judgement::declared::Offered::Build { build: "tool".into() },
+            )]
+            .into(),
         )]
         .into(),
         ..Default::default()
@@ -415,7 +419,8 @@ fn the_hints_waiting_on_a_handed_over_socket_are_taken_at_once() {
 #[test]
 fn an_admission_asks_other_machines_at_its_start() {
     use crate::admit::AdmitOptions;
-    use crate::nix::{CacheOverride, Target};
+    use crate::nix::CacheOverride;
+    use provable_judgement::declared::Target;
     let keys = tempfile::tempdir().unwrap();
     let (channel_key, channel_public) = ssh_key(keys.path(), "channel");
     let written = keys.path().join("routes.json");
@@ -554,7 +559,8 @@ fn an_admission_asks_other_machines_at_its_start() {
 #[test]
 fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{CacheOverride, Target};
+    use crate::nix::CacheOverride;
+    use provable_judgement::declared::Target;
     for by_a_build in [false, true] {
         let store = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
@@ -770,8 +776,9 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
     use crate::answer::{taking, waiting};
     use crate::ask::{ask, withdraw};
     use crate::gate::{GateOptions, judge};
-    use crate::nix::{CacheOverride, Target};
+    use crate::nix::CacheOverride;
     use crate::outstanding::{State, outstanding, said};
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let shared = tempfile::tempdir().unwrap();
@@ -1013,7 +1020,8 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
 #[test]
 fn the_gate_waits_for_another_systems_passes() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{CacheOverride, Target};
+    use crate::nix::CacheOverride;
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let here = tempfile::tempdir().unwrap();

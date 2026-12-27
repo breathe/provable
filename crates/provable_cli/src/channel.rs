@@ -15,12 +15,13 @@
 //! lets go is deleted from the store unless something else holds it.
 
 use crate::git::{git, has, is_after, tip, tip_at};
-use crate::nix::{Land, Nix, Turn};
+use crate::nix::{Nix, Turn};
 use crate::project::{self, OfProject};
 use crate::refs::{Publication, file_at, move_ref, push, push_to, record_at, seen_of, tree_of};
 use crate::roots::{Released, mark_used};
 use crate::signing::{Cosignature, Cosigner, Pinned, Signer, commit_signed, cosigner_for, signed_by, signer_for};
 use crate::verified::{self, Verified};
+use provable_judgement::declared::Land;
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
 use provable_records::{Schema, digest, hash};
 use provable_trust::algorithms::COSIGN;
@@ -578,7 +579,7 @@ pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
 /// The branch `commit` is to land on beside its channel's move: whether it has still to be
 /// pushed there, or an error when the branch has moved to where the commit is not on its
 /// line, so that a channel naming the commit would be one the branch never reaches.
-fn to_land(flake: &Path, land: &crate::nix::Land, commit: &str) -> Result<bool, String> {
+fn to_land(flake: &Path, land: &provable_judgement::declared::Land, commit: &str) -> Result<bool, String> {
     let reference = format!("refs/heads/{}", land.branch);
     let asked = tip_at(flake, &land.remote, &reference)
         .map_err(|error| format!("{} could not be asked where {reference} is: {error}", land.remote))?;
@@ -631,8 +632,8 @@ impl OffLine {
 pub fn off_line(
     flake: &Path,
     name: &str,
-    target: &crate::nix::Target,
-    onto: Option<&crate::nix::Land>,
+    target: &provable_judgement::declared::Target,
+    onto: Option<&provable_judgement::declared::Land>,
     commit: &str,
 ) -> Option<OffLine> {
     let has = |commit: &str| has(flake, commit);

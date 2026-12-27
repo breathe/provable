@@ -123,8 +123,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!("":
         admit answer ask asked attempt authorities brought build change channel check chosen claims collect
-        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging keying
-        landed machine nix objects offered old_runs order outputs outstanding passes phases prepared print project publish reach recheck red refs report request resources root roots run
+        converge crates deploy due elsewhere evidence gate git given help hint hold holds hook inline_tests inputs judging
+        landed machine nix objects offered old_runs outputs outstanding passes phases prepared print project publish reach recheck red refs report request resources root roots run
         schedule shared shell signing stands status step steps subject take taken told tree turn verified
     );
     let modules: BTreeSet<String> = include_str!("../lib.rs")
@@ -600,6 +600,7 @@ fn the_reference_names_every_variable_and_attribute() {
     );
 
     let nix = include_str!("../nix.rs");
+    let declared = include_str!("../../../provable_judgement/src/declared.rs");
     let apply = &nix[nix.find("const APPLY").unwrap()..];
     let attributes: std::collections::BTreeSet<String> = words(&apply[..apply.find("\"#;").unwrap()], "check.", |c| {
         c.is_ascii_alphabetic()
@@ -658,7 +659,7 @@ fn the_reference_names_every_variable_and_attribute() {
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
     assert!(nix.contains("pub url: String") && nix.contains("rename = \"publicKeys\""));
 
-    // A target's attributes are the fields of nix::Target, read from provable.targets.
+    // A target's attributes are the fields of `Target`, read from provable.targets.
     let table = &reference[reference.find("### Targets").unwrap()..reference.find("### Sessions").unwrap()];
     let rows: Vec<&str> = table
         .lines()
@@ -688,14 +689,14 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.targets.<name>.passAuthority"
         ]
     );
-    assert!(nix.contains("rename = \"channelRemote\"") && nix.contains("rename = \"channelSource\""));
+    assert!(declared.contains("rename = \"channelRemote\"") && declared.contains("rename = \"channelSource\""));
     assert!(
-        nix.contains("pub wait: Option<u64>")
-            && nix.contains("rename = \"recheckAfter\"")
-            && nix.contains("pub land: Option<Land>")
-            && nix.contains("pub claims: Option<ClaimsRequired>")
+        declared.contains("pub wait: Option<u64>")
+            && declared.contains("rename = \"recheckAfter\"")
+            && declared.contains("pub land: Option<Land>")
+            && declared.contains("pub claims: Option<ClaimsRequired>")
     );
-    let target = &nix[nix.find("pub struct Target").unwrap()..];
+    let target = &declared[declared.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
     assert!(target.contains("pub checks:") && target.contains("pub builds:") && target.contains("pub channel:"));
     assert!(nix.contains("provable.targets or {{ }}") && nix.contains("project = provable.project or null"));

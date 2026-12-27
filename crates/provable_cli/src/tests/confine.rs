@@ -347,7 +347,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         assert_eq!(record.state, State::Succeeded, "{record:#?}");
     }
     let key = |network: bool| {
-        crate::keying::key_inputs(&declared(network), "test-system", Default::default(), None)
+        provable_judgement::keying::key_inputs(&declared(network), "test-system", Default::default(), None)
             .key(nix.store())
             .unwrap()
     };
@@ -637,7 +637,7 @@ fn a_confined_check_runs_once_more_when_the_machines_system_is_updated() {
         ],
     );
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
         ..Default::default()
     };

@@ -14,10 +14,11 @@ use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Published};
 use crate::elsewhere::{Elsewhere, Waited};
 use crate::judging::{Judging, Passed, names};
-use crate::nix::{CacheOverride, Nix, Offered, at_commit};
+use crate::nix::{CacheOverride, Nix, at_commit};
 use crate::publish::{ToPublish, publish};
 use crate::shared::{Reached, Shared, Sharing, place_in, share};
 use crate::signing::{pass_signer, signers};
+use provable_judgement::declared::Offered;
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, HeldBuild, Requirement, SharedFrom, WaitedFor, admits, judge_authorities,
     judge_build, judge_build_offer, judge_check_offer, judge_claims, judge_lock,
@@ -143,7 +144,7 @@ impl GateReport {
 pub struct Caller<'a> {
     /// The branch the caller pushes the admitted commit to itself, as a take does: the
     /// channel moves only with it. Without one, the target's own `land` says it.
-    pub onto: Option<&'a crate::nix::Land>,
+    pub onto: Option<&'a provable_judgement::declared::Land>,
     /// The turn the caller has, which every push the gate makes is made in.
     pub turn: Option<&'a crate::nix::Turn>,
     /// Raised, it ends a wait for another machine with an error: nothing is judged or
@@ -204,7 +205,12 @@ fn asked_of(nix: &dyn Nix, options: &GateOptions) -> Result<Asked, String> {
 
 /// The target `options` names, as the flake declares it at `at`, once a record can be named
 /// for it.
-fn declared_at(nix: &dyn Nix, options: &GateOptions, commit: &str, at: &str) -> Result<crate::nix::Target, String> {
+fn declared_at(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    commit: &str,
+    at: &str,
+) -> Result<provable_judgement::declared::Target, String> {
     let mut targets = nix.targets(at)?;
     let Some(target) = targets.remove(&options.target) else {
         return Err(format!(
@@ -225,7 +231,7 @@ fn declared_at(nix: &dyn Nix, options: &GateOptions, commit: &str, at: &str) -> 
 /// A gate that publishes nothing makes its own system's part for a gate elsewhere, which is
 /// the one that waits: were both to wait, each for the other's passes before sharing its own,
 /// neither would have them until one gave up. So it never waits, and never asks.
-fn waits(options: &GateOptions, target: &crate::nix::Target) -> Duration {
+fn waits(options: &GateOptions, target: &provable_judgement::declared::Target) -> Duration {
     match (options.publish, options.wait) {
         (false, _) => Duration::ZERO,
         (true, Some(told)) => told,
@@ -235,7 +241,7 @@ fn waits(options: &GateOptions, target: &crate::nix::Target) -> Duration {
 
 /// Whether the gate may ask another machine for a check: it waits, and `target` requires one
 /// of a system that is not `local`.
-pub fn may_ask(options: &GateOptions, target: &crate::nix::Target, local: &str) -> bool {
+pub fn may_ask(options: &GateOptions, target: &provable_judgement::declared::Target, local: &str) -> bool {
     let mut checks = target.checks.iter();
     !waits(options, target).is_zero() && checks.any(|(system, checks)| system != local && !checks.is_empty())
 }
@@ -300,7 +306,7 @@ impl Deciding<'_> {
         &self,
         store: &crate::passes::Records,
         mut requirements: Vec<Requirement>,
-        required: Option<crate::nix::ClaimsRequired>,
+        required: Option<provable_judgement::ClaimsRequired>,
     ) -> Result<(Admission, Option<Claimed>), String> {
         let mut claimed = None;
         if let (Some(required), true, true) = (required, admits(&requirements), self.options.publish) {
@@ -538,7 +544,7 @@ fn decided(opened: Opened, subject: Option<runs::Subject>, request: Option<&str>
 
 /// The next step of each list of keys the target pins on its way to post-quantum keys;
 /// `built` are those a required build must be signed by.
-fn next_keys(options: &GateOptions, target: &crate::nix::Target, built: &[String]) -> Vec<String> {
+fn next_keys(options: &GateOptions, target: &provable_judgement::declared::Target, built: &[String]) -> Vec<String> {
     let algorithms = |keys: &[String]| -> Vec<String> {
         keys.iter()
             .map(|key| provable_observation::audit::algorithm_of(key))
@@ -608,7 +614,7 @@ struct Built {
 struct Gate<'a> {
     nix: &'a dyn Nix,
     options: &'a GateOptions,
-    target: &'a crate::nix::Target,
+    target: &'a provable_judgement::declared::Target,
     commit: &'a str,
     local_system: &'a str,
     state: &'a Path,
@@ -1005,7 +1011,10 @@ impl Gate<'_> {
 }
 
 /// The commit `options` names, by its id; the flake at it; and the target as it declares it.
-pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String, String, crate::nix::Target), String> {
+pub(crate) fn target_at(
+    nix: &dyn Nix,
+    options: &GateOptions,
+) -> Result<(String, String, provable_judgement::declared::Target), String> {
     let (commit, _, at) = asked_of(nix, options)?;
     let target = declared_at(nix, options, &commit, &at)?;
     Ok((commit, at, target))

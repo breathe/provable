@@ -26,13 +26,14 @@
 
 use crate::cache::CacheConfig;
 use crate::chosen::{Chosen, in_order};
-use crate::nix::{Nix, Spec};
-use crate::order::producers;
+use crate::nix::Nix;
 use crate::passes::Records;
 use crate::report::Report;
 use crate::roots;
 use crate::scratch;
 use crate::steps::{Going, Made, Steps};
+use provable_judgement::declared::Spec;
+use provable_judgement::order::producers;
 use provable_judgement::{Source, tally};
 use provable_steps::runs;
 use std::collections::{BTreeMap, BTreeSet};

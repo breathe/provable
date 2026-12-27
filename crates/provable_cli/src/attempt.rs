@@ -4,7 +4,8 @@
 
 use crate::admit::{AdmitOptions, Begun, Step};
 use crate::channel::Published;
-use crate::nix::{Land, Nix, Target, Turn};
+use crate::nix::{Nix, Turn};
+use provable_judgement::declared::{Land, Target};
 use provable_records::{Error, Schema};
 use provable_steps::admission::{self, Admission, Attempt, Began, Branch, Came, Channel, Ended, Found, Has};
 use provable_steps::attempt::{Attempts, NotBegun, Open};

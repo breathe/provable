@@ -3,7 +3,7 @@
 //! soonest, as the runs recorded here have it. `schedule` then starts them in that order as
 //! what they hold allows.
 
-use crate::nix::Spec;
+use crate::declared::Spec;
 use provable_steps::{State, runs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::path::Path;
 /// The producer check name and optional folder inside its outputs named by an `each`
 /// value: `"compile"` is `("compile", None)` and `"compile/tests-slow"` is
 /// `("compile", Some("tests-slow"))`.
-pub(crate) fn each_source(value: &str) -> (&str, Option<&str>) {
+pub fn each_source(value: &str) -> (&str, Option<&str>) {
     match value.split_once('/') {
         Some((producer, under)) => (producer, Some(under)),
         None => (value, None),
@@ -20,7 +20,7 @@ pub(crate) fn each_source(value: &str) -> (&str, Option<&str>) {
 
 /// Whether the folder part of an `each` source names a clean relative path inside the
 /// producer's outputs (no empty segments, `.` or `..`).
-pub(crate) fn valid_each_under(under: &str) -> bool {
+pub fn valid_each_under(under: &str) -> bool {
     !under.is_empty()
         && under
             .split('/')
@@ -28,7 +28,7 @@ pub(crate) fn valid_each_under(under: &str) -> bool {
 }
 
 /// The checks whose outputs `spec` reads, whole or by item.
-pub(crate) fn producers(spec: &Spec) -> impl Iterator<Item = &str> {
+pub fn producers(spec: &Spec) -> impl Iterator<Item = &str> {
     spec.consumes
         .values()
         .map(String::as_str)
@@ -36,7 +36,7 @@ pub(crate) fn producers(spec: &Spec) -> impl Iterator<Item = &str> {
 }
 
 /// The checks that run before `spec`: those whose outputs it reads and those it needs.
-pub(crate) fn before(spec: &Spec) -> impl Iterator<Item = &str> {
+pub fn before(spec: &Spec) -> impl Iterator<Item = &str> {
     producers(spec).chain(spec.needs.iter().map(String::as_str))
 }
 

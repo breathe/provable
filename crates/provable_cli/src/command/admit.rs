@@ -399,7 +399,7 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
             of: Default::default(),
             ..options.clone()
         };
-        let onto = provable_cli::nix::Land {
+        let onto = provable_judgement::declared::Land {
             remote: taking.remote.clone(),
             branch: taking.branch.clone(),
         };

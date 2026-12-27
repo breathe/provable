@@ -1,8 +1,9 @@
 use crate::asked::USAGE;
 use crate::cache::CacheConfig;
 use crate::check::{Options, check};
-use crate::nix::{Nix, NixCli, ShellRef, Spec};
+use crate::nix::{Nix, NixCli};
 use crate::run::{RunOptions, last_session, prepare_run, session, stale_shell, start};
+use provable_judgement::declared::{ShellRef, Spec};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
 use provable_steps::admission::Came;
@@ -94,7 +95,7 @@ struct FakeNix {
     /// What `builds` evaluates to.
     builds: Shared<Option<crate::nix::Builds>>,
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
-    targets: Shared<std::collections::BTreeMap<String, crate::nix::Target>>,
+    targets: Shared<std::collections::BTreeMap<String, provable_judgement::declared::Target>>,
     /// A path that reaches the fake binary cache once it has been asked this many more
     /// times: a build another machine finishes while a gate waits.
     arrives: SharedCell<Option<(usize, String)>>,
@@ -235,8 +236,8 @@ impl Nix for FakeNix {
             },
         })
     }
-    fn takes_with(&self, _: &Path, _: &str) -> Result<crate::nix::TakesWith, String> {
-        Ok(crate::nix::TakesWith {
+    fn takes_with(&self, _: &Path, _: &str) -> Result<provable_judgement::declared::TakesWith, String> {
+        Ok(provable_judgement::declared::TakesWith {
             also: self.also.borrow().clone(),
             crates: self.crates.get(),
         })
@@ -372,8 +373,8 @@ impl Nix for FakeNix {
         }
         Ok(json)
     }
-    fn homes(&self, _: &str) -> Result<crate::nix::Sessions, String> {
-        Ok(crate::nix::Sessions {
+    fn homes(&self, _: &str) -> Result<provable_judgement::declared::Sessions, String> {
+        Ok(provable_judgement::declared::Sessions {
             homes: self.homes.borrow().clone(),
             under_home: self.under_home.borrow().clone(),
             require_confined: self.require_confined.get(),
@@ -402,7 +403,10 @@ impl Nix for FakeNix {
         }
         Ok(self.specs.borrow().clone())
     }
-    fn targets(&self, reference: &str) -> Result<std::collections::BTreeMap<String, crate::nix::Target>, String> {
+    fn targets(
+        &self,
+        reference: &str,
+    ) -> Result<std::collections::BTreeMap<String, provable_judgement::declared::Target>, String> {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
         Ok(self.targets.borrow().clone())
     }

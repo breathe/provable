@@ -5,8 +5,9 @@
 //! check does (docs/design.md, Every action a step).
 
 use crate::check::{Options, check};
-use crate::nix::{Nix, Spec};
+use crate::nix::Nix;
 use crate::report::Report;
+use provable_judgement::declared::Spec;
 use provable_steps::{State, runs};
 use std::path::Path;
 

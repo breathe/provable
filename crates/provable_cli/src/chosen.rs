@@ -1,9 +1,9 @@
 //! Which checks a run looks at, and in what order: those asked for by name, and what they
 //! follow.
 
-use crate::keying::named;
-use crate::nix::Spec;
-use crate::order::{before, order_by, predicting, ranks};
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::named;
+use provable_judgement::order::{before, order_by, predicting, ranks};
 use provable_records::Name;
 use std::collections::BTreeMap;
 use std::path::Path;

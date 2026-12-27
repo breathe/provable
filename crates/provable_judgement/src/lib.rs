@@ -20,12 +20,15 @@
 
 mod admission;
 mod claims;
+pub mod declared;
 mod deploying;
 mod ending;
 mod explain;
+pub mod keying;
 mod manifest;
 mod metrics;
 mod moving;
+pub mod order;
 mod recheck;
 mod standing;
 mod stopping;

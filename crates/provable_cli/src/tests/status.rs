@@ -80,7 +80,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let measured = all.path().join("measured");
     fs::create_dir(&measured).unwrap();
     let hourly = |program: &str| Spec {
-        on: crate::nix::On {
+        on: provable_judgement::declared::On {
             every: Some(3600),
             ..Default::default()
         },

@@ -119,7 +119,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     // the gate says both, naming the authority.
     nix.targets.borrow_mut().insert(
         "main".into(),
-        crate::nix::Target {
+        provable_judgement::declared::Target {
             builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
             ..Default::default()
         },
@@ -223,7 +223,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     nix.accessed.borrow_mut().clear();
     nix.targets.borrow_mut().insert(
         "main".into(),
-        crate::nix::Target {
+        provable_judgement::declared::Target {
             builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
             ..Default::default()
         },
@@ -347,7 +347,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     }
     *nix.builds.borrow_mut() = Some(undeclared);
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: Default::default(),
         builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
         ..Default::default()
@@ -670,7 +670,7 @@ fn the_gate_refuses_a_key_no_trusted_key_endorsed() {
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
     nix.targets.borrow_mut().insert(
         "main".into(),
-        crate::nix::Target {
+        provable_judgement::declared::Target {
             checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
             authorities: true,
             ..Default::default()

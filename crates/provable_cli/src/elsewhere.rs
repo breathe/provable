@@ -280,7 +280,7 @@ pub(crate) struct Elsewhere<'a> {
     pub nix: &'a dyn Nix,
     pub options: &'a GateOptions,
     pub stop: Option<&'a AtomicBool>,
-    pub target: &'a crate::nix::Target,
+    pub target: &'a provable_judgement::declared::Target,
     pub commit: &'a str,
     pub local_system: &'a str,
     pub state: &'a Path,

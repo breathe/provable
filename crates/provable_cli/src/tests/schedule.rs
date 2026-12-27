@@ -322,7 +322,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
             ("c_quick".into(), State::Reused),
         ]
     );
-    let ranks = crate::order::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
+    let ranks = provable_judgement::order::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
     assert!(ranks["b_fails"].failed && !ranks["a_slow"].failed);
     assert!(ranks["a_slow"].seconds.unwrap() >= 1.2, "{ranks:?}");
 }
@@ -398,8 +398,8 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
 /// of those alike in that, one that failed last runs before one that did not.
 #[test]
 fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
-    use crate::order::{Rank, order_by};
     use proptest::prelude::*;
+    use provable_judgement::order::{Rank, order_by};
     let inputs = prop::collection::vec(
         (
             prop::collection::vec(any::<bool>(), 8),
@@ -612,7 +612,7 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
 /// checks after it took longer: what waits on it starts sooner, and the run ends sooner.
 #[test]
 fn a_check_with_more_work_behind_it_goes_first() {
-    use crate::order::{Rank, order_by};
+    use provable_judgement::order::{Rank, order_by};
     let src = Path::new("/nix/store/src");
     let tests = Spec {
         needs: vec!["compile".into()],
@@ -670,7 +670,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     let pass = acts(store.path(), "pass", &[]);
     let collect = acts(store.path(), "collect", &["say collected"]);
     let weekly = Spec {
-        on: crate::nix::On {
+        on: provable_judgement::declared::On {
             every: Some(7 * 86_400),
             ..Default::default()
         },
@@ -719,7 +719,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     let broken = acts(store.path(), "broken", &["exit 1"]);
     *nix.specs.borrow_mut() = vec![
         Spec {
-            on: crate::nix::On {
+            on: provable_judgement::declared::On {
                 every: Some(7 * 86_400),
                 ..Default::default()
             },
@@ -754,7 +754,7 @@ fn a_check_that_runs_only_when_named_is_never_due_and_runs_when_asked() {
     let pass = acts(store.path(), "pass", &[]);
     let measure = acts(store.path(), "measure", &["say measured"]);
     let on_demand = Spec {
-        on: crate::nix::On {
+        on: provable_judgement::declared::On {
             named: true,
             ..Default::default()
         },
@@ -813,7 +813,7 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
     fs::create_dir(&src).unwrap();
     let measure = acts(store.path(), "measure", &["fail 75 the display sleeps"]);
     let hourly = |name: &str, program: &str, not_now: Option<i32>| Spec {
-        on: crate::nix::On {
+        on: provable_judgement::declared::On {
             every: Some(3600),
             ..Default::default()
         },

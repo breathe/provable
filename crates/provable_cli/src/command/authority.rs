@@ -3,8 +3,9 @@
 use crate::{Done, ended, status_of, zero_if};
 use provable_cli::asked::AuthorityAsked;
 use provable_cli::deploy::machine_routes;
-use provable_cli::nix::{DeclaredCache, Nix, NixCli, Target};
+use provable_cli::nix::{DeclaredCache, Nix, NixCli};
 use provable_cli::{authorities, channel, print, println, signing};
+use provable_judgement::declared::Target;
 use provable_observation::audit::{Declared, Use, last_uses};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

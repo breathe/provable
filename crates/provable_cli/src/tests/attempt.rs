@@ -3,7 +3,7 @@
 use super::*;
 use crate::admit::AdmitOptions;
 use crate::attempt::{RunStands, Shown, Stands, StepShown, admit, show};
-use crate::nix::{Land, Offered, Target};
+use provable_judgement::declared::{Land, Offered, Target};
 use provable_steps::admission::{Admission, Attempt, Branch, Came, Channel, Ended, Has, attempts};
 use provable_steps::attempt::{Attempts, Effect};
 use provable_steps::runs::OfAttempt;

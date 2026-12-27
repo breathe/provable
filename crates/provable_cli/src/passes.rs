@@ -1,6 +1,8 @@
 //! Where a state folder keeps this machine's passes, `passes/`, and how one made in another
 //! checkout comes to be there ([`Records`]).
 
+use crate::nix::Nix;
+use provable_judgement::declared::Spec;
 use provable_judgement::{Pass, Recheck};
 use provable_records::{Created, DirectoryStore, Error, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
@@ -199,4 +201,23 @@ impl Store for Records {
         }
         Ok(names)
     }
+}
+
+/// For a confined check whose `pass` is found on a machine with a version of the system it
+/// has not passed on: the version the pass was made on, when it says, and the machine's. A
+/// host check asks more of the machine than a version says, and says so by being one.
+pub(crate) fn system_updated(
+    nix: &dyn Nix,
+    store: &Records,
+    spec: &Spec,
+    pass: &Pass,
+) -> Option<(Option<String>, String)> {
+    if spec.host {
+        return None;
+    }
+    let now = nix.system_version()?;
+    if pass.system_version.as_ref() == Some(&now) || store.passed_on(&pass.key.to_string(), &now) {
+        return None;
+    }
+    Some((pass.system_version.clone(), now))
 }

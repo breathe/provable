@@ -286,7 +286,7 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     let nix = FakeNix::new(
         store.path(),
         vec![Spec {
-            on: crate::nix::On {
+            on: provable_judgement::declared::On {
                 every: Some(3600),
                 ..Default::default()
             },

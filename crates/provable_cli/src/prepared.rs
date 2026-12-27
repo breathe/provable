@@ -5,13 +5,14 @@
 
 use crate::cache::{CacheConfig, Slot, sync_tree};
 use crate::confine::Confinement;
-use crate::keying::{Member, Refused};
-use crate::nix::{Nix, Spec};
+use crate::nix::Nix;
 use crate::phases::Phases;
 use crate::roots::{self, check_root};
 use crate::shell::{ShellEnv, ShellError};
 use crate::step::{SELECTED_FILE, SUMMARY_FILE};
 use provable_judgement::Consumed;
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::{Member, Refused};
 use provable_records::Name;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -377,7 +378,7 @@ impl Preparing<'_> {
                     summary: format!("the shell of {name} could not be read"),
                     details: json!({ "error": error, "shell": shell.path }),
                 };
-                refused.explain(gone(&self.cache.root, Path::new(&shell.drv)));
+                say_gone(&mut refused, gone(&self.cache.root, Path::new(&shell.drv)));
                 refused
             }
         })?;
@@ -527,7 +528,7 @@ impl Preparing<'_> {
     fn uncopied(&self, code: &'static str, why: String, from: &str, error: &io::Error) -> Refused {
         let details = json!({ "from": from, "scratch": self.scratch.display().to_string() });
         let mut refused = self.refused(code, why, details);
-        refused.explain(vanished(self.nix.store(), &self.cache.root, from, error));
+        say_gone(&mut refused, vanished(self.nix.store(), &self.cache.root, from, error));
         refused
     }
 
@@ -658,13 +659,11 @@ impl Preparing<'_> {
     }
 }
 
-impl Refused {
-    /// Say what let go of a store path that is no longer there, as [`gone`] tells it.
-    fn explain(&mut self, gone: Option<(String, Value)>) {
-        if let Some((said, gone)) = gone {
-            self.summary.push_str(&said);
-            self.details["gone"] = gone;
-        }
+/// Say in `refused` what let go of a store path that is no longer there, as [`gone`] tells it.
+fn say_gone(refused: &mut Refused, gone: Option<(String, Value)>) {
+    if let Some((said, gone)) = gone {
+        refused.summary.push_str(&said);
+        refused.details["gone"] = gone;
     }
 }
 

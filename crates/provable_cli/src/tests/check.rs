@@ -104,7 +104,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert_eq!(stored_pass["schema"], "provable.pass.v13");
     assert_eq!(
         stored_pass["key_inputs"]["runner"],
-        crate::keying::runner("test-system", false)
+        provable_judgement::keying::runner("test-system", false)
     );
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -1094,7 +1094,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
 
     // The gate runs nothing and reads the commit: the pin it holds did pass.
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["z_pin".to_owned(), "a_build".to_owned()])].into(),
         ..Default::default()
     };

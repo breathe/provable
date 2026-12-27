@@ -10,7 +10,8 @@
 //! for their time to live ([`TTL`]; [`OUTPUTS_TTL`] for a check's outputs, [`COMMAND_TTL`] for
 //! a `provable` that sessions name), so Nix may collect what they held.
 
-use crate::nix::{Nix, ShellRef};
+use crate::nix::Nix;
+use provable_judgement::declared::ShellRef;
 use provable_records::digest;
 use provable_steps::held::{Held, since_left};
 use serde::{Deserialize, Serialize};

@@ -10,7 +10,7 @@ use super::*;
 #[test]
 fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::ClaimsRequired;
+    use provable_judgement::ClaimsRequired;
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
@@ -24,7 +24,7 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     let require = |claims: Option<ClaimsRequired>| {
         nix.targets.borrow_mut().insert(
             "main".into(),
-            crate::nix::Target {
+            provable_judgement::declared::Target {
                 checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
                 claims,
                 ..Default::default()
@@ -120,7 +120,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
         builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
         ..Default::default()
@@ -288,7 +288,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         vec![spec("other", &fail, &src), spec("unit", &fail, &src)],
     );
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
         builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
         ..Default::default()
@@ -558,7 +558,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
 #[test]
 fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     use crate::admit::{AdmitOptions, Step};
-    use crate::nix::{Land, Offered, Target};
+    use provable_judgement::declared::{Land, Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -692,9 +692,9 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
 #[test]
 fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::Target;
     use crate::request::Request;
     use crate::signing::signed_by;
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -869,8 +869,8 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
 
     // Two configurations' targets judge main, one judges another branch, one judges none.
     let nix = FakeNix::new(&all_path.join("store"), vec![]);
-    let on = |branch: &str| crate::nix::Target {
-        on: Some(crate::nix::OnBranch { branch: branch.into() }),
+    let on = |branch: &str| provable_judgement::declared::Target {
+        on: Some(provable_judgement::declared::OnBranch { branch: branch.into() }),
         ..Default::default()
     };
     *nix.targets.borrow_mut() = [
@@ -1027,8 +1027,8 @@ fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
     let work = all_path.join("work");
     git(&all_path, &["clone", "-q", upstream.to_str().unwrap(), "work"]);
     let nix = FakeNix::new(&all_path.join("store"), vec![]);
-    let target = crate::nix::Target {
-        on: Some(crate::nix::OnBranch { branch: "main".into() }),
+    let target = provable_judgement::declared::Target {
+        on: Some(provable_judgement::declared::OnBranch { branch: "main".into() }),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("mac".into(), target);
@@ -1158,7 +1158,7 @@ fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
     assert!(called.contains("pre-push") && called.contains("monitor"), "{called}");
     fs::remove_file(&marks).unwrap();
 
-    let to = crate::nix::Land {
+    let to = provable_judgement::declared::Land {
         remote: "origin".into(),
         branch: "main".into(),
     };
@@ -1184,7 +1184,7 @@ fn a_push_made_in_a_turn() {
         return;
     };
     held.lock().unwrap();
-    let to = crate::nix::Land {
+    let to = provable_judgement::declared::Land {
         remote: "origin".into(),
         branch: "main".into(),
     };

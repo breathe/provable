@@ -2,14 +2,13 @@
 //! run, the gate or `provable run`. What a check consumes is read from its producers' passes
 //! where nothing has run.
 
-use crate::nix::{Nix, Spec};
+use crate::declared::Spec;
 use crate::order::each_source;
-use crate::passes::Records;
-use crate::steps::Origin;
-use provable_judgement::{Consumed, Item, KeyInputs, Pass, find_pass, read_manifest, record_manifest};
+use crate::{Consumed, Item, KeyInputs, find_pass, read_manifest, record_manifest};
 use provable_records::{Name, Store};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// The runner contract, part of every check's key. Raise it when something a check can
 /// observe changes: its environment, its working directory, how its program is found, where it may write,
@@ -52,25 +51,6 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         selected: spec.selected.clone(),
         runner: runner(system, spec.host),
     }
-}
-
-/// For a confined check whose `pass` is found on a machine with a version of the system it
-/// has not passed on: the version the pass was made on, when it says, and the machine's. A
-/// host check asks more of the machine than a version says, and says so by being one.
-pub(crate) fn system_updated(
-    nix: &dyn Nix,
-    store: &Records,
-    spec: &Spec,
-    pass: &Pass,
-) -> Option<(Option<String>, String)> {
-    if spec.host {
-        return None;
-    }
-    let now = nix.system_version()?;
-    if pass.system_version.as_ref() == Some(&now) || store.passed_on(&pass.key.to_string(), &now) {
-        return None;
-    }
-    Some((pass.system_version.clone(), now))
 }
 
 /// Why a check could not be prepared: a cause code, a summary and details.
@@ -315,4 +295,23 @@ pub fn members_from_passes(
         .ok_or(format!("{} is not a family", spec.name))?;
     let produced = produced_from_pass(store, nix_store, specs, system, &spec.name, producer)?;
     members(store, specs, spec, &produced).map_err(|refused| refused.summary)
+}
+
+/// Where a run has a check's outputs from, so a consumer's record leads there.
+#[derive(Debug, Clone)]
+pub enum Origin {
+    /// The step record that made or reused them.
+    Step(String),
+    /// The folder that was given in their place.
+    Given(PathBuf),
+}
+
+impl Origin {
+    /// Say it in `named`, what a step's record says of what it was given.
+    pub fn say(&self, named: &mut serde_json::Value) {
+        match self {
+            Origin::Step(step) => named["step"] = json!(step),
+            Origin::Given(folder) => named["given"] = json!(folder),
+        }
+    }
 }

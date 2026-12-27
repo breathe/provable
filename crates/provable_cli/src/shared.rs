@@ -961,7 +961,12 @@ pub fn answer(
 pub(crate) type Reached = Result<(Place, Result<Option<provable_trust::Acquired>, String>), String>;
 
 /// Where `target`'s passes are shared, as this machine has it, and how it writes there.
-pub(crate) fn place_of(nix: &dyn Nix, cache: &CacheOverride, at: &str, target: &crate::nix::Target) -> Reached {
+pub(crate) fn place_of(
+    nix: &dyn Nix,
+    cache: &CacheOverride,
+    at: &str,
+    target: &provable_judgement::declared::Target,
+) -> Reached {
     let builds = nix.builds(at, &nix.system()?).ok();
     place_in(cache, builds.and_then(|builds| builds.binary_cache), target)
 }
@@ -970,7 +975,7 @@ pub(crate) fn place_of(nix: &dyn Nix, cache: &CacheOverride, at: &str, target: &
 pub(crate) fn place_in(
     cache: &CacheOverride,
     declared: Option<crate::nix::DeclaredCache>,
-    target: &crate::nix::Target,
+    target: &provable_judgement::declared::Target,
 ) -> Reached {
     let applied = cache.apply(declared)?;
     let place = Place {

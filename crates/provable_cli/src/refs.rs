@@ -33,7 +33,7 @@ pub struct Publication<'a> {
     pub cosign: Option<&'a Key>,
     /// The branch the commit lands on, when one is named: the channel moves with it, or
     /// not at all (docs/design.md, The gate).
-    pub onto: Option<&'a crate::nix::Land>,
+    pub onto: Option<&'a provable_judgement::declared::Land>,
     /// The turn the pushes are made in, when whoever publishes has one.
     pub turn: Option<&'a Turn>,
 }

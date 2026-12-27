@@ -7,10 +7,9 @@ use crate::cache::{CacheConfig, evict};
 use crate::check::Within;
 use crate::command::{Seen, Watched};
 use crate::confine::Confinement;
-use crate::keying::{Member, Refused, key_inputs, system_updated};
-use crate::nix::{Nix, Spec};
+use crate::nix::Nix;
 use crate::outputs;
-use crate::passes::Records;
+use crate::passes::{Records, system_updated};
 use crate::phases::{Phases, StoreWatch};
 use crate::prepared::{Kept, Prepared, Preparing, realise};
 use crate::resources::{Services, give_back};
@@ -19,6 +18,8 @@ use crate::said::{self, cut};
 use crate::scratch;
 use crate::steps::Given;
 use provable_effect::service::{Borrowed, Holder};
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::{Member, Refused, key_inputs};
 use provable_judgement::{
     CameTo, Consumed, Ending, Key, KeyInputs, Manifest, MayKeep, NotTried, Outputs, Pass, Remade, Reuse, Source,
     Stopped, explain, find_pass, judge_ending, judge_trying, pass_name, record_manifest, record_pass, record_remade,

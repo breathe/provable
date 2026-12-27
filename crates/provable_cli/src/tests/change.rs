@@ -12,7 +12,7 @@ use super::*;
 fn a_change_says_where_it_stands_stage_by_stage() {
     use crate::change::{Asked, State, change, said};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -744,7 +744,7 @@ fn a_deployment_stands_by_the_commit_another_repository_brings_it() {
 fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     use crate::evidence::{Chain, Options as Asked, complete, gaps, gather, lean_term};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{Offered, Target};
+    use provable_judgement::declared::{Offered, Target};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

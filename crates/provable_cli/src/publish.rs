@@ -5,9 +5,10 @@
 
 use crate::channel::{Channel, Published, Source, source_reference, source_url};
 use crate::gate::{Caller, GateOptions, GateReport};
-use crate::nix::{Builds, Nix, Target};
+use crate::nix::{Builds, Nix};
 use crate::refs::Publication;
 use crate::signing::signers;
+use provable_judgement::declared::Target;
 use provable_judgement::{MayLand, judge_landing};
 use provable_records::{DirectoryStore, Name};
 

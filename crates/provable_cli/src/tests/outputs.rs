@@ -616,7 +616,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
 
     // The gate runs nothing: the consumer's key follows from the producer's pass.
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["a_link".to_owned()])].into(),
         ..Default::default()
     };
@@ -1089,7 +1089,7 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
 #[test]
 fn families_read_folders_of_one_producers_outputs_via_internal_links() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::DeclaredMember;
+    use provable_judgement::declared::DeclaredMember;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1230,7 +1230,7 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
 
     // The gate judges both families (and a single family alone) from stored passes and
     // manifests alone, requiring only the members in each folder.
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [(
             "test-system".into(),
             vec!["compile".into(), "tests".into(), "tests-slow".into()],
@@ -1238,7 +1238,7 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
         .into(),
         ..Default::default()
     };
-    let slow_only_target = crate::nix::Target {
+    let slow_only_target = provable_judgement::declared::Target {
         checks: [("test-system".into(), vec!["compile".into(), "tests-slow".into()])].into(),
         ..Default::default()
     };
@@ -1372,7 +1372,10 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
             each: [("ITEM".to_owned(), bad.to_owned())].into(),
             ..spec("tests", &test, &data)
         };
-        assert!(crate::order::order(&[producer(&src1), broken]).is_err(), "{bad}");
+        assert!(
+            provable_judgement::order::order(&[producer(&src1), broken]).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -1384,7 +1387,7 @@ fn families_read_folders_of_one_producers_outputs_via_internal_links() {
 #[test]
 fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
     use crate::gate::gate;
-    use crate::nix::DeclaredMember;
+    use provable_judgement::declared::DeclaredMember;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1503,7 +1506,7 @@ fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
 
     // The gate finds the same keys and fetches nothing; `provable run` gives the same.
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["tests".to_owned()])].into(),
         ..Default::default()
     };
@@ -1766,7 +1769,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     // The gate runs nothing: the members are the items the producer's pass lists, and the
     // family is required member by member.
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = crate::nix::Target {
+    let target = provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["a_tests".to_owned()])].into(),
         ..Default::default()
     };
@@ -1976,7 +1979,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
     let nix = FakeNix::new(store.path(), specs(&one, "data"));
     *nix.head.borrow_mut() = Some("c0ffee".into());
     let system = "test-system".to_owned();
-    let required = crate::nix::Target {
+    let required = provable_judgement::declared::Target {
         checks: [(
             system.clone(),
             vec!["z_compile".to_owned(), "a_link".to_owned(), "b_tests".to_owned()],
@@ -1984,10 +1987,14 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         .into(),
         ..Default::default()
     };
-    let offering = crate::nix::Target {
+    let offering = provable_judgement::declared::Target {
         channel: [(
             system,
-            [("objects".to_owned(), crate::nix::Offered::Check("z_compile".into()))].into(),
+            [(
+                "objects".to_owned(),
+                provable_judgement::declared::Offered::Check("z_compile".into()),
+            )]
+            .into(),
         )]
         .into(),
         ..required.clone()

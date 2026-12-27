@@ -7,10 +7,11 @@
 //! serves every later commit whose key is the same.
 
 use crate::gate::{GateOptions, target_at};
-use crate::nix::{Nix, Target};
+use crate::nix::Nix;
 use crate::request;
 use crate::shared::place_of;
 use crate::signing::signers;
+use provable_judgement::declared::Target;
 use std::collections::BTreeMap;
 
 /// What was asked for.

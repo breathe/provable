@@ -11,7 +11,8 @@ use super::*;
 #[test]
 fn a_gate_takes_the_passes_another_machine_shared_signed() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{CacheOverride, Target};
+    use crate::nix::CacheOverride;
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let shared = tempfile::tempdir().unwrap();
@@ -619,7 +620,7 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
 #[test]
 fn a_pass_made_in_one_checkout_is_found_from_another() {
     use crate::gate::{GateOptions, gate};
-    use crate::nix::Target;
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let first = tempfile::tempdir().unwrap();

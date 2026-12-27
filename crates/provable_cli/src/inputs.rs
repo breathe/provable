@@ -9,10 +9,12 @@
 //! made in this checkout, as every state folder finds those of the machine's.
 
 use crate::chosen::{known, with_followed};
-use crate::keying::named;
-use crate::nix::{Nix, Spec};
-use crate::order::producers;
-use crate::steps::{Made, Origin};
+use crate::nix::Nix;
+use crate::steps::Made;
+use provable_judgement::declared::Spec;
+use provable_judgement::keying::Origin;
+use provable_judgement::keying::named;
+use provable_judgement::order::producers;
 use provable_judgement::{Consumed, Manifest, record_manifest};
 use provable_records::Store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,10 +122,11 @@ fn stands_for(declared: &[Spec], only: &[String], given: &Given) -> Result<BTree
 
 /// The check whose outputs `spec` reads by `variable`, when it does.
 fn read_by<'a>(spec: &'a Spec, variable: &str) -> Option<&'a str> {
-    spec.consumes
-        .get(variable)
-        .map(String::as_str)
-        .or_else(|| spec.each.get(variable).map(|value| crate::order::each_source(value).0))
+    spec.consumes.get(variable).map(String::as_str).or_else(|| {
+        spec.each
+            .get(variable)
+            .map(|value| provable_judgement::order::each_source(value).0)
+    })
 }
 
 /// What is given, in the store, by the check whose outputs it stands in for. Nothing holds
