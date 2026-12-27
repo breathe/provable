@@ -383,7 +383,7 @@
       # passes. Linux is asked for its part of a commit ahead of that with `provable ask main`.
       provable.targets.candidate = {
         inherit (self.provable.targets.main) claims requireConfined;
-        checks = { inherit (self.provable.targets.main.checks) aarch64-darwin; };
+        systems = [ "aarch64-darwin" ];
       };
 
       provable.targets.main = {
@@ -391,31 +391,11 @@
         # whose claim the evidence contradicts does not land. A claim not yet tried, and a
         # commit that claims nothing, land as before.
         claims = "uncontradicted";
-        checks.aarch64-darwin = [
-          "fmt"
-          "clippy"
-          "compile"
-          "tests"
-          "tests-real-nix"
-          "tests-real-shells"
-          "proofs"
-          "formats"
-          "shell-lint"
-        ];
-        # And on Linux, where a machine of that system runs them when the gate asks and
+        # Linux too, where a machine of that system runs the checks when the gate asks and
         # shares its passes: a change is run on each kind of machine before any follows it.
-        checks.x86_64-linux = [
-          "fmt"
-          "clippy"
-          "compile"
-          "tests"
-          "tests-real-nix"
-          "tests-real-shells"
-          "proofs"
-          "formats"
-          "shell-lint"
-          "collector-latest"
-          "collector-default"
+        systems = [
+          "aarch64-darwin"
+          "x86_64-linux"
         ];
         builds.aarch64-darwin = [
           "provable"
