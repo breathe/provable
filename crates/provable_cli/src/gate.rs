@@ -169,7 +169,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 /// `gate`, with what `caller` adds.
 pub fn gate_for(nix: &dyn Nix, options: &GateOptions, caller: Caller) -> Result<GateReport, String> {
     let mut report = judge(nix, options, None, caller)?;
-    publish(nix, options, caller, &mut report);
+    publish(nix, options, caller, &mut report, &mut Default::default());
     Ok(report)
 }
 

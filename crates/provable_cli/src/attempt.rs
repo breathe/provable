@@ -12,7 +12,7 @@ use provable_records::{Error, Schema};
 use provable_steps::admission::{self, Admission, Attempt, Began, Branch, Came, Channel, Ended, Found, Has};
 use provable_steps::attempt::{Attempts, NotBegun, Open};
 use provable_steps::runs::{Run, Standing};
-use provable_steps::{State, timestamp};
+use provable_steps::{State, StepRecord, timestamp};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,8 +41,9 @@ pub fn admit(
                 eprintln!("provable admit: an earlier attempt could not be settled: {why}");
             }
             let attempt = begun.began.reference();
+            let place = begun.place().clone();
             open = Some((begun, turn.clone()));
-            Ok(Some(Begun { turn, attempt }))
+            Ok(Some(Begun { turn, attempt, place }))
         },
         &mut |step| {
             heard.step(&step);
@@ -354,7 +355,7 @@ pub fn settled(flake: &Path, state: &Path, target: &str, name: &str, by: &str) -
 }
 
 /// What `provable show attempt --json` prints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Shown {
     pub began: Began,
     pub state: Stands,
@@ -363,6 +364,10 @@ pub struct Shown {
     pub folder: PathBuf,
     /// The runs that prove and build for it, in the order they began, however it stands.
     pub runs: Vec<Part>,
+    /// Its own steps that have ended: asking other machines, the gate, publishing. For a
+    /// person only: this form of the document does not have them.
+    #[serde(skip)]
+    pub steps: Vec<StepRecord>,
     /// What its gate found not met, as the admission it names records it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unmet: Vec<Requirement>,
@@ -502,6 +507,16 @@ impl Shown {
             "{name} on {of}, of {}, began at {} and {stands}",
             work.commit, self.began.began
         );
+        for step in &self.steps {
+            let took = step
+                .seconds()
+                .map_or(String::new(), |seconds| format!(", {seconds:.1}s"));
+            let why = step
+                .cause
+                .as_ref()
+                .map_or(String::new(), |cause| format!(": {}", cause.summary));
+            said.push_str(&format!("\n  {}: {:?}{took}{why}", step.step, step.state));
+        }
         for part in &self.runs {
             said.push_str(&format!("\n  run {}", part.run));
         }
@@ -538,6 +553,11 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
     let running = stands == Stands::Running;
     let admission = end.as_ref().and_then(|end| end.found.admission.as_deref());
     let (mut unmet, mut unread) = (vec![], unread.said());
+    let steps = attempts.at(&began.name).steps().unwrap_or_else(|why| {
+        let why = format!("its own steps: {why}");
+        unread = Some(joined(unread.take(), why));
+        vec![]
+    });
     if let Some(name) = admission {
         match provable_records::files::read::<provable_judgement::Admission>(&folder.join(name)) {
             Ok(Some(admission)) => unmet.extend(admission.requirements.into_iter().filter(|r| !r.met)),
@@ -549,6 +569,7 @@ pub fn show(flake: &Path, state: &Path, target: &str, name: Option<&str>) -> Res
         began,
         state: stands,
         runs: runs.iter().map(|run| Part::of(run, running)).collect(),
+        steps,
         folder,
         unmet,
         unread,

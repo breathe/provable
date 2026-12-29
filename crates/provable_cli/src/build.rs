@@ -15,7 +15,7 @@ use crate::step::Ended;
 use provable_judgement::declared::{Builds, Entry};
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::runs::{OfAttempt, RunRecord};
-use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
+use provable_steps::{Kind, State, StepRecord, timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -366,22 +366,9 @@ impl Making<'_> {
     fn step(&self, position: u32, phases: &mut Phases) -> StepRecord {
         let entry = self.entry;
         let mut record = StepRecord {
-            run: self.run.into(),
-            position,
-            step: entry.name.clone(),
-            attempt: 1,
-            kind: Kind::Computation,
-            acts_as: ActsAs::Nobody,
-            state: State::Failed,
-            cause: None,
             // A build's key is its derivation: Nix names its outputs by it.
             key: Some(entry.drv.clone()),
-            reused_from: None,
-            output: Default::default(),
-            processes: vec![],
-            trust: vec![],
-            started: Some(timestamp(SystemTime::now())),
-            ended: None,
+            ..StepRecord::starting(self.run, position, &entry.name, Kind::Computation)
         };
         record.observe("drv", entry.drv.clone());
         record.observe("outputs", json!(entry.outputs));

@@ -10,6 +10,12 @@ the time the take began, and `provable admit --due` makes one for each commit it
   --json       Print one JSON document (provable.attempt_shown.v3): `began`, `state`
                (`running`, `ended` or `cut_short`), `runs`, and `end`, null while it goes on
 
+Without --json it lists each step of the admission that has ended, with its state and how
+long it took: `ask` (other machines), `checks`, `builds`, `gate` and `publish`. A fix that
+names its test also has `red`, which runs that test without the fix; where the target
+decides on claims, the gate takes a `look` before it. Their records are in the state folder,
+in attempts/admission/TARGET/NAME.steps.
+
 `runs` are those that prove and build for it, from the moment each begins: `run`, `state`
 (`beginning`, `running`, `ended`, `stopped`, `cut_short`, or `unread` when its records
 cannot be read), `why` for one that stopped or cannot be read, the `checks` it means to

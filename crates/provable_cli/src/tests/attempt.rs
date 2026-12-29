@@ -567,3 +567,90 @@ fn an_admissions_checks_are_watched_when_asked() {
     let why = why.as_str().unwrap();
     assert!(why.starts_with("/nowhere/watch: it could not be started"), "{why}");
 }
+
+/// Every step of an admission is on record once it ended, however it ended: what it did and
+/// how long that took, or which step before it did not succeed.
+#[test]
+fn each_step_of_an_admission_is_on_record() {
+    let place = Place::new();
+    let steps = |name: &str| {
+        let steps = place.show(Some(name)).unwrap().steps;
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.run == name && step.ended.is_some() == step.started.is_some())
+        );
+        steps
+    };
+    let states = |steps: &[provable_steps::StepRecord]| -> Vec<(String, State)> {
+        steps.iter().map(|step| (step.step.clone(), step.state)).collect()
+    };
+    let expected = |all: &[(&str, State)]| -> Vec<(String, State)> {
+        all.iter().map(|(step, state)| (step.to_string(), *state)).collect()
+    };
+    let blocked_by = |step: &provable_steps::StepRecord| step.cause.as_ref().unwrap().details["blocked_by"].clone();
+    use State::{Blocked, Failed, Succeeded};
+
+    let ended = place.admit("lands", 0).unwrap();
+    assert_eq!(ended.found.came, Came::Admitted, "{ended:#?}");
+    let done = steps("lands");
+    let all = [("builds", Succeeded), ("gate", Succeeded), ("publish", Succeeded)];
+    assert_eq!(states(&done), expected(&all), "{done:#?}");
+    assert!(done.iter().all(|step| step.seconds().is_some()));
+    assert_eq!(done[0].observed("run"), &ended.found.runs[0]);
+    assert_eq!(done[1].observed("admission"), &ended.found.admission.clone().unwrap());
+    let published = &done[2];
+    let named = published.observed("channel");
+    let now = git_in(&place.repo, &["rev-parse", named["reference"].as_str().unwrap()]);
+    assert_eq!(
+        (named["at"].as_str(), &named["before"]),
+        (Some(now.as_str()), &serde_json::Value::Null)
+    );
+    let parts = published.observed("phases").as_array().unwrap();
+    let parts: Vec<_> = parts.iter().map(|part| part["phase"].as_str().unwrap()).collect();
+    assert!(parts.contains(&"channel") && parts.contains(&"branch"), "{parts:?}");
+    let said = place.show(Some("lands")).unwrap().said();
+    assert!(said.contains("\n  publish: Succeeded, "), "{said}");
+
+    // The remote of its branch takes no push: what did move is said beside why it fell short.
+    let hook = place.remotes[1].join("hooks/update");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    place.admit("half", 1).unwrap();
+    let done = steps("half");
+    assert_eq!(done[2].state, Failed);
+    assert_eq!(done[2].cause.as_ref().unwrap().code, "not_published");
+    assert_eq!(done[2].observed("channel")["before"], now.as_str());
+
+    // A check of another system has no pass: the gate refuses, and nothing is published.
+    let checks = |system: &str| [(system.to_owned(), vec!["unit".to_owned()])].into();
+    let requires = |system: &str| place.nix.targets.borrow_mut().get_mut("main").unwrap().checks = checks(system);
+    let store = PathBuf::from(place.nix.store());
+    let source = store.join("source");
+    fs::create_dir(&source).unwrap();
+    *place.nix.specs.borrow_mut() = vec![spec("unit", &acts(&store, "fail", &["exit 3"]), &source)];
+    requires("other-system");
+    assert_eq!(place.admit("refused", 2).unwrap().found.came, Came::Refused);
+    let done = steps("refused");
+    let at = done.iter().position(|step| step.step == "gate").unwrap();
+    assert_eq!((done[at].state, done[at + 1].state), (Failed, Blocked), "{done:#?}");
+    assert_eq!(blocked_by(&done[at + 1]), "gate");
+
+    // A check that fails here ends it: what follows never started, and says so.
+    requires("test-system");
+    assert_eq!(place.admit("fails", 2).unwrap().found.came, Came::ChecksFailed);
+    let done = steps("fails");
+    let all = [
+        ("checks", Failed),
+        ("builds", Blocked),
+        ("gate", Blocked),
+        ("publish", Blocked),
+    ];
+    assert_eq!(states(&done), expected(&all), "{done:#?}");
+    assert!(
+        done[1..]
+            .iter()
+            .all(|step| step.started.is_none() && blocked_by(step) == "checks")
+    );
+}

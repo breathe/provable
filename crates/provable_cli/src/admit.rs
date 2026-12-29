@@ -16,17 +16,24 @@ use crate::cache::CacheConfig;
 use crate::check::{Options, check_required};
 use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::Nix;
+use crate::phases::Phases;
 use crate::report::Report;
+use crate::step::cause;
 use crate::subject::Of;
+use provable_effect::channel::Published;
 use provable_effect::refs::Turn;
 use provable_judgement::declared::{Offered, Target};
 use provable_judgement::schedule::Task;
 use provable_observation::observer::Asked;
-use provable_steps::admission::Came;
+use provable_steps::admission::{Admission, Came};
+use provable_steps::attempt::Place;
 use provable_steps::runs::{OfAttempt, Subject};
+use provable_steps::{Kind, State, StepRecord, timestamp};
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 #[derive(Clone)]
 pub struct AdmitOptions {
@@ -152,11 +159,12 @@ fn red_first_wanted(report: &GateReport, system: &str) -> bool {
 pub type Begin<'a> =
     dyn FnMut(&Target, Option<&provable_judgement::declared::Land>, &str) -> Result<Option<Begun>, String> + 'a;
 
-/// An attempt that has begun: the turn its pushes are made in, and what each of its runs
-/// calls it.
+/// An attempt that has begun: the turn its pushes are made in, what each of its runs calls it,
+/// and where the records of its own steps are kept.
 pub struct Begun {
     pub turn: Turn,
     pub attempt: OfAttempt,
+    pub place: Place<Admission>,
 }
 
 /// The commit asked for, taken once: the checks, the builds and the judgement are all of
@@ -188,6 +196,31 @@ enum Stage {
     Publish,
     /// The same, after what is published: it is said, and decides nothing.
     Red,
+}
+
+impl Stage {
+    /// What its step is called.
+    fn name(self) -> &'static str {
+        match self {
+            Stage::Ask => "ask",
+            Stage::Checks => "checks",
+            Stage::Builds => "builds",
+            Stage::Look => "look",
+            Stage::Gate => "gate",
+            Stage::Publish => "publish",
+            // One admission has one of the two.
+            Stage::RedFirst | Stage::Red => "red",
+        }
+    }
+
+    /// What it is to the world, whatever the steps of its own run are.
+    fn kind(self) -> Kind {
+        match self {
+            Stage::Ask | Stage::Builds | Stage::Publish => Kind::Effect,
+            Stage::Look | Stage::Gate => Kind::Observation,
+            Stage::Checks | Stage::RedFirst | Stage::Red => Kind::Computation,
+        }
+    }
 }
 
 /// The stages of an admission, in an order that can be followed one at a time, each with
@@ -227,6 +260,7 @@ struct Admitting<'a> {
     required: Required,
     caller: Caller<'a>,
     attempt: Option<&'a OfAttempt>,
+    place: Option<&'a Place<Admission>>,
     /// Whether this admission made the request that stands for the commit.
     asked: AtomicBool,
     /// Whether its gate has begun, which waits for the answer.
@@ -281,19 +315,38 @@ impl Admitting<'_> {
         build_for(self.nix, &options, self.attempt)
     }
 
-    fn judges(&self, publish: bool) -> Result<(), String> {
-        let report = crate::gate::judge(self.nix, &self.gate_options(publish), None, self.caller)?;
+    /// The gate judges, to publish what it admits unless it only looks. A look that admits
+    /// nothing has seen what it was to see.
+    fn judges(&self, stage: Stage, record: &mut StepRecord) -> Result<(), String> {
+        let options = self.gate_options(stage == Stage::Gate);
+        let report = crate::gate::judge(self.nix, &options, None, self.caller).inspect_err(|why| {
+            let code = match self.options.interrupted.load(Ordering::Relaxed) {
+                true => "interrupted",
+                false => "not_judged",
+            };
+            fell_short(record, code, why.as_str());
+        })?;
+        record.observe("admission", report.record.to_string());
+        let waited = report.waited.iter();
+        let waited: Vec<_> = waited
+            .map(|wait| json!({ "system": wait.system, "seconds": wait.seconds, "passes": wait.passes }))
+            .collect();
+        if !waited.is_empty() {
+            record.observe("waited_for_systems", waited);
+        }
+        if let Some(unmet) = report.unmet().filter(|_| stage == Stage::Gate) {
+            fell_short(record, "not_admitted", unmet);
+        }
         *self.judged.lock().expect("no stage panicked") = Some(Box::new(report));
         Ok(())
     }
 
-    /// Ask for what other systems lack. One that cannot be asked is said: the gate asks
-    /// again, and what it then lacks is its answer.
-    fn asks(&self) {
-        match crate::gate::ask_ahead(self.nix, &self.gate_options(true)) {
-            Ok(made) => self.asked.store(made, Ordering::Relaxed),
-            Err(why) => eprintln!("provable admit: no other machine is asked yet: {why}"),
-        }
+    /// Ask for what other systems lack, and whether that made a request. That one cannot be
+    /// asked ends nothing: the gate asks again, and what it then lacks is its answer.
+    fn asks(&self) -> Result<bool, String> {
+        let made = crate::gate::ask_ahead(self.nix, &self.gate_options(true))?;
+        self.asked.store(made, Ordering::Relaxed);
+        Ok(made)
     }
 
     /// Withdraw a request this admission made when nobody is to read its answer: it ended
@@ -307,42 +360,155 @@ impl Admitting<'_> {
         }
     }
 
-    /// Carry out `stage`.
-    fn act(&self, stage: Stage) -> Done {
+    /// Carry out `stage`, the one at `position` from 1, as a step on record: kept with the
+    /// attempt, when the caller keeps one.
+    fn step(&self, position: usize, stage: Stage) -> Done {
+        let mut record = self.starting(position, stage);
+        let done = self.act(stage, &mut record);
+        record.ended = Some(timestamp(SystemTime::now()));
+        self.keeps(&record);
+        done
+    }
+
+    fn starting(&self, position: usize, stage: Stage) -> StepRecord {
+        let attempt = self.attempt.map_or("", |attempt| &attempt.name);
+        StepRecord::starting(attempt, position as u32, stage.name(), stage.kind())
+    }
+
+    /// That `stage` never started, since `before` did not succeed.
+    fn blocked(&self, position: usize, stage: Stage, before: Stage) {
+        let mut record = self.starting(position, stage);
+        record.started = None;
+        blocked_by(&mut record, before);
+        self.keeps(&record);
+    }
+
+    /// The step's record says what was done and decides nothing, so one that cannot be kept
+    /// is said and ends nothing.
+    fn keeps(&self, record: &StepRecord) {
+        if let Some(Err(why)) = self.place.map(|place| place.keep(record)) {
+            eprintln!(
+                "provable admit: how the step {:?} ended is not recorded: {why}",
+                record.step
+            );
+        }
+    }
+
+    /// Carry out `stage`, and say in `record` what came of it.
+    fn act(&self, stage: Stage, record: &mut StepRecord) -> Done {
         match stage {
             Stage::Ask => {
-                self.asks();
+                match self.asks() {
+                    Ok(made) => record.observe("asked", made),
+                    Err(why) => {
+                        eprintln!("provable admit: no other machine is asked yet: {why}");
+                        fell_short(record, "not_asked", why);
+                    }
+                }
                 return Done::Then(Ok(()));
             }
-            Stage::Checks => return Done::Checked(self.checked()),
-            Stage::Builds => return Done::Built(self.built()),
-            Stage::Look => return Done::Then(self.judges(false)),
-            Stage::Gate => {
-                self.awaited.store(true, Ordering::Relaxed);
-                return Done::Then(self.judges(true));
+            Stage::Checks => {
+                let checked = self.checked();
+                match &checked {
+                    Ok(report) => {
+                        record.observe("run", report.run.as_str());
+                        if let Some(short) = report.short_of() {
+                            let code = match report.interrupted {
+                                true => "interrupted",
+                                false => "checks_failed",
+                            };
+                            fell_short(record, code, short);
+                        }
+                    }
+                    Err(why) => fell_short(record, "not_run", why.as_str()),
+                }
+                return Done::Checked(checked);
+            }
+            Stage::Builds => {
+                let built = self.built();
+                match &built {
+                    Ok(BuildReport { report, lock, .. }) => {
+                        record.observe("run", report.run.as_str());
+                        if let Some(short) = report.short_of() {
+                            fell_short(record, "builds_failed", short);
+                        } else if let LockOutcome::Conflict(why) = lock {
+                            fell_short(record, "lock_differs", why.to_string());
+                        }
+                    }
+                    Err(why) => fell_short(record, "not_run", why.as_str()),
+                }
+                return Done::Built(built);
+            }
+            Stage::Look | Stage::Gate => {
+                self.awaited.fetch_or(stage == Stage::Gate, Ordering::Relaxed);
+                return Done::Then(self.judges(stage, record));
             }
             Stage::RedFirst | Stage::Publish | Stage::Red => {}
         }
         let mut judged = self.judged.lock().expect("no stage panicked");
         let report = judged.as_mut().expect("it follows the gate");
         match stage {
-            Stage::Publish => crate::publish::publish(self.nix, &self.gate_options(true), self.caller, report),
-            Stage::RedFirst => {
+            Stage::Publish => self.publishes(report, record),
+            Stage::RedFirst if red_first_wanted(report, &self.required.system) => {
                 // One that cannot run is said, and the gate decides without it.
-                if red_first_wanted(report, &self.required.system)
-                    && let Err(why) = red(self.nix, self.options, self.commit)
-                {
+                if let Err(why) = red(self.nix, self.options, self.commit) {
                     eprintln!("provable admit: red did not run: {why}");
+                    fell_short(record, "not_run", why);
                 }
             }
-            _ => {
-                if red_wanted(report) {
-                    report.claims = Some(red_then_judged(self.nix, self.options, self.commit));
+            Stage::Red if red_wanted(report) => {
+                let judged = red_then_judged(self.nix, self.options, self.commit);
+                if let Err(why) = &judged {
+                    fell_short(record, "not_run", why.as_str());
                 }
+                report.claims = Some(judged);
+            }
+            _ => {
+                record.state = State::NotStarted;
+                let why = "what the gate found left it nothing to find out";
+                record.cause = cause("not_needed", why, json!(null), vec![]);
             }
         }
         Done::Then(Ok(()))
     }
+
+    /// Publish what the gate admitted, and say what moved and how long each part took.
+    fn publishes(&self, report: &mut GateReport, record: &mut StepRecord) {
+        if !report.admission.admitted {
+            return blocked_by(record, Stage::Gate);
+        }
+        let mut phases = Phases::default();
+        crate::publish::publish(self.nix, &self.gate_options(true), self.caller, report, &mut phases);
+        record.observe("phases", json!(phases));
+        match &report.channel {
+            Some(Ok(Published::Moved {
+                reference, at, before, ..
+            })) => {
+                record.observe("channel", json!({ "reference": reference, "at": at, "before": before }));
+            }
+            Some(Ok(Published::Unchanged { reference, at, .. })) => {
+                record.observe("channel", json!({ "reference": reference, "at": at, "before": at }));
+            }
+            _ => {}
+        }
+        if let Some(Ok(landed)) = &report.landed {
+            record.observe("landed", landed.as_str());
+        }
+        if let Some(why) = report.unpublished() {
+            fell_short(record, "not_published", why);
+        }
+    }
+}
+
+fn fell_short(record: &mut StepRecord, code: &str, why: impl Into<String>) {
+    record.state = State::Failed;
+    record.cause = cause(code, why, json!(null), vec![]);
+}
+
+fn blocked_by(record: &mut StepRecord, before: Stage) {
+    record.state = State::Blocked;
+    let why = format!("{} did not succeed", before.name());
+    record.cause = cause("blocked", why, json!({ "blocked_by": before.name() }), vec![]);
 }
 
 /// Admit, for a caller that says when it begins, and may push the admitted commit to `onto`
@@ -397,6 +563,7 @@ pub fn admit(
             overtaken: Some(&is_overtaken),
         },
         attempt: begun.as_ref().map(|begun| &begun.attempt),
+        place: begun.as_ref().map(|begun| &begun.place),
         asked: AtomicBool::new(false),
         awaited: AtomicBool::new(false),
         judged: Mutex::new(None),
@@ -420,14 +587,20 @@ pub fn admit(
         })
         .collect();
     let mut ended: Option<Result<Came, String>> = None;
+    // Which stages ran, and the first that did not succeed.
+    let (mut ran, mut ended_by) = (vec![], None);
     crate::schedule::run(
         &tasks,
         options.jobs,
-        &|index| admitting.act(stages[index].0),
-        &mut |_, done| {
+        &|index| admitting.step(index + 1, stages[index].0),
+        &mut |index, done| {
             // The first that does not succeed ends it: nothing more starts, and what ends after
             // it is said and does not change what it came to.
             let came = done.came(said);
+            ran.push(index);
+            if came.is_some() {
+                ended_by.get_or_insert(stages[index].0);
+            }
             ended = match (ended.take(), came) {
                 // An error is told before what a stage beside it came to.
                 (Some(Ok(_)) | None, Some(Err(why))) => Some(Err(why)),
@@ -439,6 +612,11 @@ pub fn admit(
             ended.is_none()
         },
     );
+    if let Some(before) = ended_by {
+        for index in (0..stages.len()).filter(|index| !ran.contains(index)) {
+            admitting.blocked(index + 1, stages[index].0, before);
+        }
+    }
     let overtaken = overtaken.lock().expect("no stage panicked").take();
     admitting.withdraws(overtaken.is_some());
     if let Some(off) = overtaken {

@@ -365,6 +365,7 @@ fn a_steps_record_describes_every_output_it_holds() {
     let described = &described[..described.find("pub output:").unwrap()];
     let code: String = [
         include_str!("../phases.rs"),
+        include_str!("../admit.rs"),
         include_str!("../steps.rs"),
         include_str!("../build.rs"),
         include_str!("../step.rs"),

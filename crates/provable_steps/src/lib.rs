@@ -115,7 +115,7 @@ pub struct Process {
 /// One attempt of one declared step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepRecord {
-    /// The run this step belongs to.
+    /// The run this step belongs to, or the attempt, for a step of an admission.
     pub run: String,
     /// The step's place in its sequence, from 1.
     pub position: u32,
@@ -260,6 +260,17 @@ pub struct StepRecord {
     /// - `quiet_seconds`, `usage`, `machine_activity` and `stderr`, as a check's, of the first
     ///   call of its command.
     ///
+    /// A step of an admission, which is kept with its attempt, says:
+    /// - `run`: the run that did its work, for `checks` and `builds`.
+    /// - `asked`: whether `ask` made a request of other machines, or found one or no need.
+    /// - `admission`: the record of what the gate decided, for `look` and `gate`; and each
+    ///   system it waited for (`waited_for_systems`: `system`, `seconds`, and whether for its
+    ///   `passes` or its builds).
+    /// - `phases`: of `publish`, the `channel`, what it `holds` in the binary cache, the
+    ///   `request` withdrawn, the `hints` sent and the `branch`.
+    /// - `channel`: the `reference` that names the commit, `at` which commit of its own, and
+    ///   the one `before`; `landed`: the branch that has it.
+    ///
     /// And a collection of the store: `collection` (`provable_cli::collect::Collection`),
     /// or the runs that kept it from starting (`held_by`); and `store`.
     #[serde(default)]
@@ -291,6 +302,34 @@ impl std::fmt::Display for Invalid {
 impl std::error::Error for Invalid {}
 
 impl StepRecord {
+    /// The record of a step that starts now, the first attempt at it: a success, until it is
+    /// said not to be one.
+    pub fn starting(run: &str, position: u32, step: &str, kind: Kind) -> StepRecord {
+        StepRecord {
+            run: run.to_owned(),
+            position,
+            step: step.to_owned(),
+            attempt: 1,
+            kind,
+            acts_as: ActsAs::Nobody,
+            state: State::Succeeded,
+            cause: None,
+            key: None,
+            reused_from: None,
+            output: BTreeMap::new(),
+            processes: vec![],
+            trust: vec![],
+            started: Some(timestamp(std::time::SystemTime::now())),
+            ended: None,
+        }
+    }
+
+    /// How long the step took, in seconds; none when it did not start, or has no end.
+    pub fn seconds(&self) -> Option<f64> {
+        let at = |time: &Option<String>| millis(time.as_deref()?);
+        Some((at(&self.ended)? - at(&self.started)?) as f64 / 1000.0)
+    }
+
     /// Say what was observed of the step under `name`, which `output` describes.
     pub fn observe(&mut self, name: &str, value: impl Into<serde_json::Value>) {
         self.output.insert(name.into(), value.into());

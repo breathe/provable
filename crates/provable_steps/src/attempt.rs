@@ -13,6 +13,7 @@
 //! is its own ([`Attempts::begin_locked`]), or the turn on what it changes, which only one
 //! attempt has at a time ([`Attempts::begin`]).
 
+use crate::StepRecord;
 use provable_records::{Created, DirectoryStore, Error, Name, Schema, Store as _};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,7 @@ impl<F> Schema for Ended<F> {
 const BEGAN: &str = "began.json";
 const ENDED: &str = "ended.json";
 const LOCK: &str = "lock";
+const STEPS: &str = "steps";
 
 /// One attempt, as its records have it.
 #[derive(Debug)]
@@ -184,6 +186,32 @@ impl<W: Work> Place<W> {
         let running = held(&self.lock());
         let ended = self.ended()?;
         Ok(Some(Attempt { began, ended, running }))
+    }
+
+    /// Keep the record of a step of the attempt, once that step has ended. A step is a part of
+    /// what the attempt itself does; what a run does for it is in that run's records.
+    pub fn keep(&self, step: &StepRecord) -> Result<(), String> {
+        step.check().map_err(|error| error.to_string())?;
+        let name = format!("{STEPS}/{:02}_{}.json", step.position, step.step);
+        self.record(&name)
+            .and_then(|name| provable_records::create(&self.store(), &name, step))
+            .map(drop)
+            .map_err(|error| format!("{}{name}: {error}", self.prefix))
+    }
+
+    /// The attempt's own steps that have ended, in their order. None for one made before
+    /// attempts kept them.
+    pub fn steps(&self) -> Result<Vec<StepRecord>, Error> {
+        let folder = self.folder.join(format!("{}{STEPS}", self.prefix));
+        let mut steps = vec![];
+        for file in provable_records::files::listed(&folder)? {
+            // One being written has a name of another form.
+            if file.ends_with(".json") {
+                steps.extend(provable_records::files::read::<StepRecord>(&folder.join(file))?);
+            }
+        }
+        steps.sort_by_key(|step| step.position);
+        Ok(steps)
     }
 
     /// The attempt that `began` here, for whoever says how it ended.
@@ -291,6 +319,11 @@ pub struct Open<W> {
 }
 
 impl<W: Work> Open<W> {
+    /// Where its records are.
+    pub fn place(&self) -> &Place<W> {
+        &self.place
+    }
+
     /// Record how it ended.
     pub fn end(self, ended: &Ended<W::Found>) -> Result<(), Error> {
         provable_records::create(&self.place.store(), &self.place.record(ENDED)?, ended).map(drop)

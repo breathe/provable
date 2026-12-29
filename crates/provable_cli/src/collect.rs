@@ -249,24 +249,8 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
 /// held the store (`held_by`), and what the store registered and removed while it ran
 /// (`store`), as a check's step says it. A look that found nothing due leaves no run.
 pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Looked, String> {
-    use provable_steps::{ActsAs, Cause, Kind, State, StepRecord};
-    let mut record = StepRecord {
-        run: String::new(),
-        position: 1,
-        step: "gc".into(),
-        attempt: 1,
-        kind: Kind::Effect,
-        acts_as: ActsAs::Nobody,
-        state: State::Succeeded,
-        cause: None,
-        key: None,
-        reused_from: None,
-        output: Default::default(),
-        processes: vec![],
-        trust: vec![],
-        started: Some(provable_steps::timestamp(SystemTime::now())),
-        ended: None,
-    };
+    use provable_steps::{Cause, Kind, State, StepRecord};
+    let mut record = StepRecord::starting("", 1, "gc", Kind::Effect);
     let mut watch = crate::phases::StoreWatch::start(nix);
     let looked = look(nix, cache, asked)?;
     let cause = |code: &str, summary: String| Cause {

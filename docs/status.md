@@ -9,9 +9,9 @@ work planned. An entry is removed once it is built.
 1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
    does not say so, is not seen.
 2. **Everything a machine does is a step of one schedule.** Build entries, takes and
-   deployments are not, and publishing leaves no step record. A run does not record the
-   steps its checks resolved to. `provable show due` leaves out a target's builds, and
-   `provable deploy NAME` is still two commands (`deploy want`, `deploy run`).
+   deployments are not. A run does not record the steps its checks resolved to.
+   `provable show due` leaves out a target's builds, and `provable deploy NAME` is still two
+   commands (`deploy want`, `deploy run`).
 3. **A check that became slower is reported, with the commit it began at.** A change in a
    metric is reported only for a commit that claims it. A measurement names its check but
    not the build or deployment it measured. A contradiction found after a commit was

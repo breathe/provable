@@ -28,7 +28,7 @@ use provable_judgement::{
 };
 use provable_records::{Name, Store};
 use provable_steps::output::RanOn;
-use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use provable_steps::{Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -145,28 +145,13 @@ impl Step<'_> {
     /// Take the step from what it is `given` to its record.
     pub(crate) fn run(&self, given: Given, phases: &mut Phases) -> StepRecord {
         let spec = self.spec;
-        let mut record = StepRecord {
-            run: self.run.into(),
-            position: self.position,
-            step: spec.name.clone(),
-            attempt: 1,
-            // What it declares of the world: the machine itself, a network, or a time after
-            // which its answer is due again.
-            kind: match spec.host || spec.network || spec.on.every.is_some() {
-                true => Kind::Observation,
-                false => Kind::Computation,
-            },
-            acts_as: ActsAs::Nobody,
-            state: State::Failed,
-            cause: None,
-            key: None,
-            reused_from: None,
-            output: Default::default(),
-            processes: vec![],
-            trust: vec![],
-            started: Some(timestamp(SystemTime::now())),
-            ended: None,
+        // What it declares of the world: the machine itself, a network, or a time after which
+        // its answer is due again.
+        let kind = match spec.host || spec.network || spec.on.every.is_some() {
+            true => Kind::Observation,
+            false => Kind::Computation,
         };
+        let mut record = StepRecord::starting(self.run, self.position, &spec.name, kind);
         let ended = self.taken(given, &mut record, phases).unwrap_or_else(|ended| ended);
         record.state = ended.state;
         record.cause = ended.cause;

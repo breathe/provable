@@ -5,6 +5,7 @@
 
 use crate::gate::{Caller, GateOptions, GateReport};
 use crate::nix::Nix;
+use crate::phases::Phases;
 use provable_effect::channel::Published;
 use provable_effect::refs::Publication;
 use provable_effect::signing::signers;
@@ -27,8 +28,9 @@ pub struct ToPublish {
 }
 
 /// Publish what `report` admits, when it is there to be published, and say in the report what
-/// came of it. Called twice it does nothing the second time.
-pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mut GateReport) {
+/// came of it, and in `phases` how long each part took. Called twice it does nothing the
+/// second time.
+pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mut GateReport, phases: &mut Phases) {
     let Some(to) = report.to_publish.take() else { return };
     let commit = report.admission.commit.clone();
     let may = || judge_landing(&commit, &report.admission.requirements);
@@ -47,7 +49,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     });
     let channel = may()
         .filter(|_| to.target.has_channel())
-        .map(|may| moved(nix, options, &caller, &to, &report.record, may));
+        .map(|may| phases.time("channel", || moved(nix, options, &caller, &to, &report.record, may)));
 
     // What the channel holds in the binary cache is said there each time it is published,
     // so the cache's collection keeps it (docs/design.md, What the binary cache keeps). A
@@ -61,7 +63,8 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
         Some(Ok(Published::Moved { .. } | Published::Unchanged { .. }))
     ) && !nothing_there()
     {
-        let said = crate::holds::HoldsSaid::of(&options.target, &commit, held(nix, options, &to));
+        let held = phases.time("holds", || held(nix, options, &to));
+        let said = crate::holds::HoldsSaid::of(&options.target, &commit, held);
         // The channel is published by now: a record that cannot be written is said and
         // undoes nothing.
         let name = format!("holds/{}/{commit}/{}.json", options.target, report.admission.run);
@@ -76,14 +79,17 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     }
     // Nobody waits any more for what this admission answers. A request left standing asks
     // for what is already answered, so not withdrawing one is said and undoes nothing.
-    if let Some(remote) = to.target.channel_remote.as_deref()
-        && let Err(why) = provable_effect::request::withdraw(&options.flake, &options.target, &commit, remote)
-    {
-        eprintln!("provable admit: {why}");
+    if let Some(remote) = to.target.channel_remote.as_deref() {
+        let withdrawn = || provable_effect::request::withdraw(&options.flake, &options.target, &commit, remote);
+        if let Err(why) = phases.time("request", withdrawn) {
+            eprintln!("provable admit: {why}");
+        }
     }
     // A channel that moved has machines to tell.
     if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
-        report.hinted.extend(crate::hint::send(&options.hints));
+        report
+            .hinted
+            .extend(phases.time("hints", || crate::hint::send(&options.hints)));
     }
 
     // The commit lands where whoever asked says, or its target. Where the channel moved, the
@@ -95,7 +101,8 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
             land.branch, land.remote
         ))),
         (Some(land), Some(may), None | Some(Ok(_))) => {
-            Some(provable_effect::channel::land(&options.flake, may, land, caller.turn))
+            let land = || provable_effect::channel::land(&options.flake, may, land, caller.turn);
+            Some(phases.time("branch", land))
         }
         _ => None,
     };

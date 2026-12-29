@@ -10,7 +10,7 @@ use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::attempt::Effect;
 use provable_steps::held::{Held, lock_file, taken};
 use provable_steps::runs::{self, Came, Going, Run, RunRecord, Standing};
-use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use provable_steps::{Cause, Kind, Process, State, StepRecord, timestamp};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -223,16 +223,11 @@ impl Attempt {
             "seconds": self.began.elapsed().as_secs_f64(),
         }));
         let said = called.output.lines().rfind(|line| !line.trim().is_empty());
+        let kind = match self.step {
+            "verify" => Kind::Observation,
+            _ => Kind::Effect,
+        };
         let mut record = StepRecord {
-            run: self.run().to_owned(),
-            position: 1,
-            step: self.step.to_owned(),
-            attempt: 1,
-            kind: match self.step {
-                "verify" => Kind::Observation,
-                _ => Kind::Effect,
-            },
-            acts_as: ActsAs::Nobody,
             state,
             cause: code.map(|code| Cause {
                 code: code.to_owned(),
@@ -243,13 +238,11 @@ impl Attempt {
                 details: serde_json::json!({ "exit": called.exit }),
                 see: vec![],
             }),
-            key: None,
-            reused_from: None,
             output: self.seen.take(),
             processes: self.processes.take(),
-            trust: vec![],
             started: Some(timestamp(self.started)),
             ended: Some(timestamp(SystemTime::now())),
+            ..StepRecord::starting(self.run(), 1, self.step, kind)
         };
         record.observe("deployment", self.deployment.as_str());
         record.observe("outcome", outcome);
