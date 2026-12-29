@@ -236,7 +236,7 @@ fn words(came: Came) -> &'static str {
         Came::Refused => "the gate did not admit the commit",
         Came::ChecksFailed => "a check did not pass, so nothing was built or judged",
         Came::BuildsFailed => "the build did not succeed, so nothing was judged",
-        Came::OffLine => "the commit could not land, so nothing was run",
+        Came::OffLine => "the commit could not land, so it was not judged",
         Came::Interrupted => "told to stop before the commit was judged",
         Came::Error => "it could not go on",
         Came::CutShort => "cut short before it said how it ended",

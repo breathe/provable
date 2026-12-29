@@ -17,9 +17,10 @@ What the target requires on another system is not made here. The machines that p
 this repository are asked at the start for the checks that have no pass there yet, and work
 while this one does. The gate then asks for what is still missing, and waits as --wait or
 the target says. If a check or a build fails here first, what this run asked for is
-withdrawn. A machine that refuses the commit ends the wait. Run again, this asks that
-machine anew, since what failed may have been the machine; the refusal stays on record, and
-the admission lists it.
+withdrawn. The wait ends, too, once the branch or the channel has moved so that the commit
+could no longer be published. A machine that refuses the commit also ends it. Run again,
+this asks that machine anew, since what failed may have been the machine; the refusal stays
+on record, and the admission lists it.
 
 Each run is an attempt, on record in the state folder before anything is proved and once it
 has ended; `provable show attempt` reads it. One that was killed is given its end by the

@@ -8,10 +8,9 @@ work planned. An entry is removed once it is built.
 
 1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
    does not say so, is not seen.
-2. **A gate overtaken by a later commit says so and stops.** It keeps waiting for its own
-   commit and is not told what to merge. A machine busy with another commit of the
-   repository acknowledges a request only once it is done with that one, and reports a wait
-   without saying for how long.
+2. **A gate that waits for a busy machine knows for how long.** A machine busy with another
+   commit of the repository acknowledges a request only once it is done with that one, and
+   reports a wait without saying for how long.
 3. **Everything a machine does is a step of one schedule.** Build entries, takes and
    deployments are not, and publishing leaves no step record. A run does not record the
    steps its checks resolved to. `provable show due` leaves out a target's builds, and

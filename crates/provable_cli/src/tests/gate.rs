@@ -1369,3 +1369,123 @@ fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
         assert!(said.contains(why), "{target}: {said}");
     }
 }
+
+/// While a gate waits for another machine, the branch and the channel may move on. A commit
+/// that is then off their line, or that the channel is past, could be published whatever the
+/// answer is: the wait ends at once and says what to merge, if anything is. One that the
+/// channel was past when it was asked for is judged: whoever asked knew.
+#[test]
+fn a_wait_ends_when_its_commit_can_no_longer_be_published() {
+    use crate::admit::{AdmitOptions, Step, admit};
+    use provable_judgement::declared::{Land, Target};
+    let [store, state, cache, repo, elsewhere] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let remote = elsewhere.path().join("remote.git");
+    let init = ["init", "-q", "--bare", "-b", "main", "remote.git"];
+    run_in(elsewhere.path(), "git", &init);
+    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+    let one = commits(repo.path(), &["one"]).remove(0);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    let next = commits_more(repo.path(), "next");
+    let later = commits_more(repo.path(), "later");
+    git(&["reset", "-q", "--hard", &one]);
+    let aside = commits_more(repo.path(), "aside");
+
+    let nix = FakeNix::new(store.path(), vec![]);
+    let build = |name: &str| provable_judgement::declared::Entry {
+        outputs: [("out".to_owned(), store.path().join(name).display().to_string())].into(),
+        ..entry(name, false)
+    };
+    let (here, there) = (build("here"), build("there"));
+    nix.cached.borrow_mut().insert(here.outputs["out"].clone());
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let target = Target {
+        // The machine is test-system: the other build never comes.
+        builds: [
+            ("test-system".to_owned(), vec!["here".to_owned()]),
+            ("other-system".to_owned(), vec!["there".to_owned()]),
+        ]
+        .into(),
+        channel_remote: Some("origin".into()),
+        channel_source: Some(Default::default()),
+        land: Some(Land {
+            remote: "origin".into(),
+            branch: "main".into(),
+        }),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let to_main = |commit: &str| {
+        git(&["push", "-q", "--force", "origin", &format!("{commit}:refs/heads/main")]);
+    };
+    // Another gate moves the channel to a commit.
+    let channel_to = |commit: &str| {
+        let folder = elsewhere.path().join("record");
+        fs::create_dir_all(&folder).unwrap();
+        let record = take::gives(commit, "/nix/store/a").encode().unwrap();
+        fs::write(folder.join("channel.json"), record).unwrap();
+        let blob = git(&["hash-object", "-w", folder.join("channel.json").to_str().unwrap()]);
+        let index = folder.join("index");
+        let tree = |args: &[&str]| {
+            let index = format!("GIT_INDEX_FILE={}", index.display());
+            let words = [&["-C", repo.path().to_str().unwrap()], args].concat();
+            run_in(repo.path(), "env", &[&[index.as_str(), "git"], &words[..]].concat())
+        };
+        tree(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},channel.json"),
+        ]);
+        let tree = tree(&["write-tree"]);
+        let moved = git(&["commit-tree", tree.trim(), "-m", &format!("main at {commit}")]);
+        let to = format!("{moved}:refs/provable/channel/main");
+        git(&["push", "-q", "--force", "origin", &to]);
+    };
+    // How it ended, what it said on the way, and how long it took, when `meanwhile` happens
+    // once this machine's own part is done.
+    let run = |commit: &str, wait: u64, meanwhile: &dyn Fn()| {
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![here.clone(), there.clone()]));
+        let options = AdmitOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            cache: CacheConfig {
+                root: cache.path().into(),
+                ..no_cache()
+            },
+            binary_cache: signing(&key),
+            wait: Some(std::time::Duration::from_millis(wait)),
+            hints: vec![],
+            interrupted: Default::default(),
+            jobs: 1,
+            observer: None,
+            of: crate::subject::Of::Rev(commit.into()),
+        };
+        let mut merge = None;
+        let mut said = |step: Step| match step {
+            Step::OffLine { off, ends } => merge = Some((ends, off.merge.clone())),
+            Step::Built(_) => {
+                // The scripted Nix builds every entry, the other system's too.
+                nix.cached.borrow_mut().remove(&there.outputs["out"]);
+                meanwhile();
+            }
+            _ => {}
+        };
+        let came = admit(&nix, &options, None, &mut |_, _, _| Ok(None), &mut said).unwrap();
+        (came, merge)
+    };
+    to_main(&one);
+    let long = 120_000;
+    let began = std::time::Instant::now();
+    // The branch goes to another line than the commit's.
+    let ended = run(&next, long, &|| to_main(&aside));
+    assert_eq!(ended, (Came::OffLine, Some((true, vec![aside.clone()]))));
+    // The channel goes to a later commit, which has this one.
+    to_main(&one);
+    let ended = run(&next, long, &|| channel_to(&later));
+    assert_eq!(ended, (Came::OffLine, Some((true, vec![]))));
+    assert!(began.elapsed().as_secs() < 100, "it waited all the same");
+    // Asked for with the channel there already, it is judged.
+    assert_eq!(run(&next, 1, &|| ()), (Came::Refused, None));
+}

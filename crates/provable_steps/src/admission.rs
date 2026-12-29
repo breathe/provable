@@ -69,7 +69,7 @@ pub enum Came {
     Refused,
     ChecksFailed,
     BuildsFailed,
-    /// Off the line of what it was to move, so nothing ran.
+    /// Off the line of what it was to move, at the start or while its gate waited, so not judged.
     OffLine,
     /// Told to stop, and it did.
     Interrupted,

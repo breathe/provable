@@ -227,9 +227,10 @@ struct Admitting<'a> {
     required: Required,
     caller: Caller<'a>,
     attempt: Option<&'a OfAttempt>,
-    /// Whether this admission made the request that stands for the commit, and no gate of its
-    /// own has begun to wait for the answer: ended now, it leaves nobody to read one.
-    unawaited: AtomicBool,
+    /// Whether this admission made the request that stands for the commit.
+    asked: AtomicBool,
+    /// Whether its gate has begun, which waits for the answer.
+    awaited: AtomicBool,
     /// What the gate last said, for the stages after it.
     judged: Mutex<Option<Box<GateReport>>>,
 }
@@ -290,14 +291,15 @@ impl Admitting<'_> {
     /// again, and what it then lacks is its answer.
     fn asks(&self) {
         match crate::gate::ask_ahead(self.nix, &self.gate_options(true)) {
-            Ok(made) => self.unawaited.store(made, Ordering::Relaxed),
+            Ok(made) => self.asked.store(made, Ordering::Relaxed),
             Err(why) => eprintln!("provable admit: no other machine is asked yet: {why}"),
         }
     }
 
-    /// Withdraw a request this admission made when it ended before its gate.
-    fn withdraws(&self) {
-        if self.unawaited.load(Ordering::Relaxed) {
+    /// Withdraw a request this admission made when nobody is to read its answer: it ended
+    /// before its gate, or its gate was `overtaken` as it waited.
+    fn withdraws(&self, overtaken: bool) {
+        if self.asked.load(Ordering::Relaxed) && (overtaken || !self.awaited.load(Ordering::Relaxed)) {
             match crate::ask::withdraw(self.nix, &self.gate_options(true), &[]) {
                 Ok(_) => eprintln!("provable admit: what was asked of other machines is withdrawn"),
                 Err(why) => eprintln!("provable admit: what was asked of other machines still stands: {why}"),
@@ -316,7 +318,7 @@ impl Admitting<'_> {
             Stage::Builds => return Done::Built(self.built()),
             Stage::Look => return Done::Then(self.judges(false)),
             Stage::Gate => {
-                self.unawaited.store(false, Ordering::Relaxed);
+                self.awaited.store(true, Ordering::Relaxed);
                 return Done::Then(self.judges(true));
             }
             Stage::RedFirst | Stage::Publish | Stage::Red => {}
@@ -362,13 +364,26 @@ pub fn admit(
     // is the answer; where it lands nowhere, the judgement is still worth having.
     let onto = onto.or(target.land.as_ref());
     let begun = begin(target, onto, commit)?;
-    if let Some(off) = provable_effect::channel::off_line(&options.flake, &options.target, target, onto, commit) {
+    let off_line = || provable_effect::channel::off_line(&options.flake, &options.target, target, onto, commit);
+    if let Some(off) = off_line() {
         let ends = onto.is_some();
         said(Step::OffLine { off: &off, ends });
         if ends {
             return Ok(Came::OffLine);
         }
     }
+    // And while the gate waits for another machine, since the channel and the branch may move
+    // meanwhile. One that asks for a commit its channel was past at the start wants it judged.
+    let gone_past = || provable_effect::channel::gone_past(&options.flake, &options.target, commit);
+    let earlier = gone_past().is_some();
+    let overtaken = Mutex::new(None);
+    let is_overtaken = || {
+        let off = off_line().filter(|_| onto.is_some());
+        let off = off.or_else(|| gone_past().filter(|_| !earlier));
+        let ends = off.is_some();
+        *overtaken.lock().expect("no stage panicked") = off;
+        ends
+    };
 
     let admitting = Admitting {
         nix,
@@ -379,9 +394,11 @@ pub fn admit(
             onto,
             turn: begun.as_ref().map(|begun| &begun.turn),
             stop: Some(&options.interrupted),
+            overtaken: Some(&is_overtaken),
         },
         attempt: begun.as_ref().map(|begun| &begun.attempt),
-        unawaited: AtomicBool::new(false),
+        asked: AtomicBool::new(false),
+        awaited: AtomicBool::new(false),
         judged: Mutex::new(None),
     };
     let message = provable_supervise::git::message(&options.flake, commit).unwrap_or_default();
@@ -422,7 +439,12 @@ pub fn admit(
             ended.is_none()
         },
     );
-    admitting.withdraws();
+    let overtaken = overtaken.lock().expect("no stage panicked").take();
+    admitting.withdraws(overtaken.is_some());
+    if let Some(off) = overtaken {
+        said(Step::OffLine { off: &off, ends: true });
+        return Ok(Came::OffLine);
+    }
     match ended {
         // The gate says so when it was stopped as it waited.
         Some(Err(why)) if options.interrupted.load(Ordering::Relaxed) => {
