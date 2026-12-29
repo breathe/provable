@@ -165,7 +165,7 @@ fn tests(state: &Path, record: &StepRecord) -> Result<Option<Measurement>, Strin
 
 /// What the command of a step that succeeded used of the machine. What was not seen, or not
 /// to the end, is no value: it is never none used.
-fn used(record: &StepRecord) -> Option<Measurement> {
+pub(crate) fn used(record: &StepRecord) -> Option<Measurement> {
     if record.state != State::Succeeded {
         return None;
     }

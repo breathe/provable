@@ -7,7 +7,7 @@ that was reused in every one of those runs is left out.
                 under what conditions, and why it ran
   --state DIR   The state folder whose runs are read. Default: .provable
   --runs N      How many of the newest runs are read. Default: 50
-  --json        Print one JSON document (provable.costs.v1, and of one check
+  --json        Print one JSON document (provable.costs.v2, and of one check
                 provable.check_costs.v1, which has every measurement of each run). It has
                 every test; the lines for a person have the 20 slowest, and say nothing of
                 the tests and the machine use of a check whose command takes less than a
@@ -17,6 +17,14 @@ Tests run beside one another, so a check's tests can take longer in all than its
 does. Tests are ranked by their mean. What a check used of the machine is a mean over the
 runs that recorded it, except memory, which is the most any of them held. Energy is an
 estimate on Linux.
+
+A line `slower:` names a check that became slower, and the commit that began at: each of its
+runs since, five or more over at least 12 hours, used more processor time than was usual
+before, by a tenth and by a second. It is judged from the newest 30 runs of the check made
+alike, among the newest 400 here, whatever --runs says. It says whether the check had other
+tests from then on, or was given nothing new, in which case no commit did it. The run that
+first shows it says the same line. A check that keeps a folder between its runs is not
+judged, since any of its runs may have found part of the work done.
 
 Of one check, what a run used is said only when the run succeeded, and a run that says it
 may have found part of its work done in a folder the check keeps compares with no other.

@@ -7,6 +7,7 @@ use provable_cli::check::Options;
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::report::Report;
 use provable_cli::{eprintln, println};
+use provable_observation::slowed::newly_slowed;
 use std::process::ExitCode;
 
 /// Seconds as a person reads them: `3d 4h`, `5h 12m`, `40m`, `20s`.
@@ -121,6 +122,16 @@ pub fn print(report: &Report, command: &str, what: &str) {
             ever.seconds,
             ever.ended_otherwise
         );
+    }
+    // Said by the one run that shows it, and by `provable show costs` for as long as it holds.
+    let ran = report.outcomes.iter().filter(|o| o.record.command_seconds().is_some());
+    let ran = ran.map(|outcome| outcome.name.clone()).collect();
+    let state = report.run_dir.parent().and_then(std::path::Path::parent);
+    for slowed in state
+        .map(|state| newly_slowed(state, &report.run, &ran))
+        .unwrap_or_default()
+    {
+        println!("slower: {}", slowed.said());
     }
     // The commit's claims, judged again from what this run measured.
     match &report.claims {

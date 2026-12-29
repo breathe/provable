@@ -8,10 +8,9 @@ work planned. An entry is removed once it is built.
 
 1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
    does not say so, is not seen.
-2. **A check that became slower is reported, with the commit it began at.** A change in a
-   metric is reported only for a commit that claims it. A measurement names its check but
-   not the build or deployment it measured. A contradiction found after a commit was
-   admitted is not recorded against it.
+2. **What is measured is kept with what it is of.** A measurement names its check but not
+   the build or deployment it measured. A contradiction found after a commit was admitted is
+   not recorded against it. A test that became slower is not reported, only its check.
 3. **On Linux a control group holds what a command starts.** A process that leaves its
    process group is not followed, and can go on after provable is killed and its locks are
    free.

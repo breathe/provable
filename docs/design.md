@@ -788,6 +788,11 @@ result. A claim is a prediction, tested by steps that run anyway.
   out.
 - **A claim that is not read is reported.** Writing a claim where trailers are not read
   must not look like a commit that claims nothing.
+- **A check that became slower is reported though no commit claimed it**, once, with the
+  commit it began at. A busy machine also slows runs, for hours at a time, so what is
+  compared is the processor time of runs made alike: every run since must use clearly more
+  than was usual before it, for longer than the machine is ever busy. It refuses nothing,
+  because the check may simply do more.
 - **A refactor may move a test.** A test that is gone from one place counts as moved when
   exactly one test on each commit has its name, apart from the module and crate it is in,
   and both ended the same way. The verdict lists every move, because the records do not hold

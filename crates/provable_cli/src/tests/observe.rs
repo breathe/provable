@@ -1837,7 +1837,7 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     );
     // The document a program reads names the same.
     let json = serde_json::to_value(&found).unwrap();
-    assert_eq!(json["schema"], "provable.costs.v1");
+    assert_eq!(json["schema"], "provable.costs.v2");
     assert_eq!(json["tests"][0]["test"], "slow");
 
     // Of one check, each run that ran it, the newest first, from its measurements, which

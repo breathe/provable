@@ -32,6 +32,7 @@ mod moving;
 pub mod order;
 mod recheck;
 pub mod schedule;
+pub mod slower;
 mod standing;
 mod stopping;
 mod taking;

@@ -603,6 +603,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("order.rs", include_str!("order.rs")),
         ("recheck.rs", include_str!("recheck.rs")),
         ("schedule.rs", include_str!("schedule.rs")),
+        ("slower.rs", include_str!("slower.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("stopping.rs", include_str!("stopping.rs")),
         ("taking.rs", include_str!("taking.rs")),

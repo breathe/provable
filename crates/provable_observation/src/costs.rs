@@ -30,7 +30,7 @@ const SAID_TESTS: usize = 20;
 /// The mean seconds of a check's command from which the lines say where its tests' time is.
 const SAID_FROM: f64 = 1.0;
 
-const SCHEMA: &str = "provable.costs.v1";
+const SCHEMA: &str = "provable.costs.v2";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Costs {
@@ -41,6 +41,9 @@ pub struct Costs {
     pub checks: Vec<CheckCost>,
     /// Each test a check's command said the end of, the slowest first, by its mean.
     pub tests: Vec<TestCost>,
+    /// Those of the checks that became slower. They are judged from more runs than are read
+    /// for the rest ([`crate::slowed`]).
+    pub slower: Vec<crate::slowed::Slowed>,
     /// The records of those runs that could not be read, and are in no figure here.
     #[serde(skip_serializing_if = "Unread::is_none")]
     pub unread: Unread,
@@ -180,9 +183,11 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
         .map(|(check, sums)| sums.cost(tests.iter().find(|test| test.check == check), check))
         .collect();
     checks.sort_by(|a, b| b.seconds.total_cmp(&a.seconds).then(a.check.cmp(&b.check)));
+    let ran = checks.iter().map(|check| check.check.clone()).collect();
     Costs {
         schema: SCHEMA,
         runs: newest.len(),
+        slower: crate::slowed::slowed(state, &ran),
         checks,
         tests,
         unread,
@@ -268,6 +273,7 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
         lines.push("  no check ran its command in them".into());
         return lines;
     }
+    lines.extend(costs.slower.iter().map(|slowed| format!("slower: {}", slowed.said())));
     lines.push("checks, by what their commands took in all:".into());
     for check in &costs.checks {
         lines.push(format!(

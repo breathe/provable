@@ -44,6 +44,7 @@ pub mod sample;
 pub mod seen;
 pub mod signal;
 pub mod signed;
+pub mod slowed;
 pub mod store;
 pub mod taken;
 pub mod verified;
