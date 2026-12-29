@@ -33,7 +33,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
 /// A repository this machine proves for.
 #[derive(Debug, Clone)]
@@ -234,7 +235,7 @@ pub fn answer(proves: &Proves, mut say: impl FnMut(&str)) -> Result<Came, String
     // What a gate waits for goes before what was asked for later use, here and among the
     // machine's jobs.
     open.sort_by_key(|request| request.names_checks());
-    let Some((request, after)) = open.split_first() else {
+    let Some((request, _)) = open.split_first() else {
         return Ok(Came::Nothing);
     };
     let turns = turn::Asked {
@@ -252,35 +253,97 @@ pub fn answer(proves: &Proves, mut say: impl FnMut(&str)) -> Result<Came, String
         Err(wait) => {
             say(&format!("it waits: {}", turn::said(&turns, &wait)));
             return Ok(Came::Waits {
-                told: tell(proves, &open, &turn::told(&turns, &wait), &standing, &mut say),
+                told: tell(proves, None, &turns, &mut say)?,
             });
         }
     };
-    tell(proves, after, turn::ANOTHER, &standing, &mut say);
-    let came = prove(proves, request, &standing, &mut say);
+    let came = telling(proves, request, &turns, &mut say, |say| {
+        prove(proves, request, &standing, say)
+    });
     held.end();
     came
 }
 
-/// Tell each of `open` that was not told yet that it waits, and `on` what. How many were.
-fn tell(proves: &Proves, open: &[&Request], on: &str, standing: &[Request], say: &mut impl FnMut(&str)) -> usize {
+/// Do `work`, which is at `request`, and tell every other request that it waits, those made
+/// meanwhile too: this machine starts no second look beside one that works, so a gate that
+/// asks during it would hear nothing until it is done, and take a busy machine for one away.
+fn telling<T, S: FnMut(&str)>(
+    proves: &Proves,
+    request: &Request,
+    turns: &turn::Asked,
+    say: &mut S,
+    work: impl FnOnce(&mut S) -> T,
+) -> T {
+    let began = Instant::now();
+    let look = || {
+        let turns = turn::Asked {
+            now: turns.now + began.elapsed().as_secs(),
+            ..turns.clone()
+        };
+        let mut said = vec![];
+        if let Err(why) = tell(proves, Some(request), &turns, &mut |what: &str| {
+            said.push(what.to_owned())
+        }) {
+            said.push(why);
+        }
+        said
+    };
+    look().iter().for_each(|what| say(what));
+    let (done, ended) = mpsc::channel::<()>();
+    let every = Duration::from_secs(turns.interval.clamp(1, 60));
+    std::thread::scope(|scope| {
+        let teller = scope.spawn(move || {
+            let mut said = vec![];
+            while ended.recv_timeout(every) == Err(mpsc::RecvTimeoutError::Timeout) {
+                said.extend(look());
+            }
+            said
+        });
+        let came = work(say);
+        drop(done);
+        // What it could not tell is said once, however often it tried.
+        let said: BTreeSet<String> = teller.join().unwrap_or_default().into_iter().collect();
+        said.iter().for_each(|what| say(what));
+        came
+    })
+}
+
+/// Tell each request that stands, but the one this machine is `at`, that it waits and on
+/// what, once. How many were told now.
+fn tell(
+    proves: &Proves,
+    at: Option<&Request>,
+    turns: &turn::Asked,
+    say: &mut impl FnMut(&str),
+) -> Result<usize, String> {
+    let standing = proves.standing()?;
+    let answered = proves.listed("answered");
+    let mut open: Vec<&Request> = standing
+        .iter()
+        .filter(|request| !answered.contains(&request.at) && Some(*request) != at)
+        .collect();
+    open.sort_by_key(|request| request.names_checks());
     let told = proves.listed("told");
     let mut count = 0;
-    for request in open.iter().filter(|request| !told.contains(&request.at)) {
+    for (ahead, request) in open.iter().enumerate() {
+        if told.contains(&request.at) {
+            continue;
+        }
         // One nobody may ask is refused in its turn, and one that cannot be read is told at
         // the next look.
         let Ok(Ok(commit)) = proves.read(request, "refs/provable/waits") else {
             continue;
         };
+        let on = turn::told(turns, ahead);
         let status = proves.checkout("waits", &commit).map(|checkout| {
             ended(
                 proves
                     .judges(&proves.provable, &checkout, &commit, request)
-                    .args(["--waits", on, &proves.target]),
+                    .args(["--waits", &on, &proves.target]),
             )
         });
         // Told or not, it is not tried at every look, and never holds up the work.
-        let listed = proves.list("told", &request.at, standing);
+        let listed = proves.list("told", &request.at, &standing);
         match (status, listed) {
             (Ok(0), Ok(())) => count += 1,
             (Err(why), _) | (_, Err(why)) => {
@@ -293,7 +356,7 @@ fn tell(proves: &Proves, open: &[&Request], on: &str, standing: &[Request], say:
             )),
         }
     }
-    count
+    Ok(count)
 }
 
 /// Build, check and judge what `request` asks for, and say so to the gate that made it.

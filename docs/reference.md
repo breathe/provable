@@ -422,7 +422,7 @@ A channel's ref is a flake that others take as an input
 | `~/.local/state/provable-service/<name>.json` | A service a check may borrow; written by the machine's configuration | `provable.service` | [service.rs](../crates/provable_effect/src/service.rs) |
 | `~/.local/state/provable-service/<label>.lock` | Who has the service's turn, or had it last | | [service.rs](../crates/provable_effect/src/service.rs) |
 | `~/.local/state/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs), [service.rs](../crates/provable_steps/src/service.rs) |
-| `~/.local/state/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
+| `~/.local/state/provable-turns/` | The machine's jobs that want a turn or have one, and the longest turn each had in the last two weeks; replaced | `provable.turn`, `provable.turn_took` | [turn.rs](../crates/provable_cli/src/turn.rs) |
 | `~/.local/state/provable-prove/<name>.*` | What a machine that proves for a gate elsewhere keeps for a repository: the requests it answered and those it told to wait, and the records of what it ran | | [answer.rs](../crates/provable_cli/src/answer.rs) |
 | `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_observation/src/marks.rs) |
 | `/etc/provable/root.json` | What the machine declares of root | | [root.rs](../crates/provable_cli/src/root.rs) |
