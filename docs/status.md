@@ -6,19 +6,21 @@ work planned. An entry is removed once it is built.
 
 ## Next, in order
 
-1. **What is measured is kept with what it is of.** A measurement names its check but not
-   the build or deployment it measured. A contradiction found after a commit was admitted is
-   not recorded against it. A test that became slower is not reported, only its check.
+Nothing is waiting to be built now. What comes next is something a project that uses
+provable needs, a row below whose time has come, or the answer to one of the questions.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
 judge, observe and change state; `provable-judgement` is the furthest along. Code moves when
-it is being changed for one of the reasons above, not for its own sake.
+it is being changed for another reason, not for its own sake.
 
 ## When it is needed
 
 | What | When |
 |---|---|
 | `converge` naming a project that sets up a Rust of its own and does not say why | A project does |
+| Recording against an admitted commit that a later recheck of one of its passes failed. The recheck ends reuse of the pass already. By 2026-12-29, 2 of 7,665 rechecks had failed | One matters to somebody who took the commit |
+| Reporting a test that became slower, beside its check | A slower check does not make plain which test it is |
+| A measurement that names the build or deployment it is of, as one names its check | Somebody compares what builds or deployments cost |
 | What changed inside a shell, or in a build that failed, since it last worked. A check that fails already names what changed since its last pass, and says only that the shell did | A failure takes minutes to explain for want of it |
 | Restarting a service on Linux. systemd waits for each stage itself, and one project's own script does the rest | A second project needs such a script |
 | Reusing on Linux the binaries of another checkout when they embed a path at compile time | Two checkouts there build the same often enough to matter |
