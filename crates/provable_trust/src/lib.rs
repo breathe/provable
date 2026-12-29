@@ -12,6 +12,7 @@
 //! given. Chains from roots, hardware keys and sealed secrets in place of files, minted
 //! short-lived credentials, the broker and the audit are not built.
 
+use opened::Opened;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,6 +24,7 @@ pub mod algorithms;
 pub mod base64;
 pub mod curl;
 pub mod hardware;
+mod opened;
 pub mod vault;
 
 #[cfg(test)]
@@ -95,18 +97,6 @@ pub struct Acquired {
     pub source: PathBuf,
     /// What was unsealed for it, removed when the last copy of this value goes.
     opened: Option<std::sync::Arc<Opened>>,
-}
-
-/// A secret unsealed into a private folder; the folder goes when this does.
-#[derive(Debug, PartialEq, Eq)]
-struct Opened {
-    folder: PathBuf,
-}
-
-impl Drop for Opened {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
 }
 
 impl Acquired {
@@ -306,11 +296,11 @@ impl Routes {
             Form::File => (route.source.clone(), None),
             Form::Sealed => {
                 let opened = self.unseal(authority, &route.source)?;
-                (opened.folder.join("secret"), Some(std::sync::Arc::new(opened)))
+                (opened.file(), Some(std::sync::Arc::new(opened)))
             }
             Form::Vault => {
                 let opened = self.kept_by_vault(authority, route)?;
-                (opened.folder.join("secret"), Some(std::sync::Arc::new(opened)))
+                (opened.file(), Some(std::sync::Arc::new(opened)))
             }
             // A hardware key is never read: it signs where it is.
             Form::Hardware => {
@@ -345,7 +335,7 @@ impl Routes {
             ));
         };
         let secret = helper.open(sealed).map_err(refused)?;
-        Self::private(&secret).map_err(refused)
+        Opened::new(&std::env::temp_dir(), &secret).map_err(refused)
     }
 
     /// The secret a vault keeps for `authority`, had by its parent's hardware key, into a
@@ -374,34 +364,7 @@ impl Routes {
             error,
         })?;
         let secret = vault::secret(helper, &parent.source, &kept).map_err(&refused)?;
-        Self::private(&secret).map_err(refused)
-    }
-
-    /// `secret` in a file named `secret` of a new folder that only this user can enter.
-    fn private(secret: &[u8]) -> Result<Opened, String> {
-        use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let refused = |error: String| error;
-        let folder = std::env::temp_dir().join(format!(
-            "provable-authority-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&folder)
-            .map_err(|e| refused(format!("{}: {e}", folder.display())))?;
-        // From here the folder is removed whatever happens.
-        let opened = Opened { folder };
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(opened.folder.join("secret"))
-            .and_then(|mut file| file.write_all(secret));
-        written.map_err(|e| refused(format!("{}: {e}", opened.folder.display())))?;
-        Ok(opened)
+        Opened::new(&std::env::temp_dir(), &secret).map_err(refused)
     }
 
     /// Whether this machine has `authority`, without using it: its route, its chain, and

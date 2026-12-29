@@ -9,14 +9,6 @@ work planned. An entry is removed once it is built.
 1. **What is measured is kept with what it is of.** A measurement names its check but not
    the build or deployment it measured. A contradiction found after a commit was admitted is
    not recorded against it. A test that became slower is not reported, only its check.
-2. **An update of provable reruns only what it changed.** Every test of a Rust project
-   that uses one of provable's crates by commit runs again at each update, because its
-   binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
-   compile time are specific to their checkout.
-3. **Restarting a service** works on macOS only, and its verify does not check that the
-   build that is running is the one expected.
-4. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
-   a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
 judge, observe and change state; `provable-judgement` is the furthest along. Code moves when
@@ -28,6 +20,9 @@ it is being changed for one of the reasons above, not for its own sake.
 |---|---|
 | `converge` naming a project that sets up a Rust of its own and does not say why | A project does |
 | What changed inside a shell, or in a build that failed, since it last worked. A check that fails already names what changed since its last pass, and says only that the shell did | A failure takes minutes to explain for want of it |
+| Restarting a service on Linux. systemd waits for each stage itself, and one project's own script does the rest | A second project needs such a script |
+| Reusing on Linux the binaries of another checkout when they embed a path at compile time | Two checkouts there build the same often enough to matter |
+| Ending a minted token with the run it was made for | A token lasts long enough to matter |
 | Preparing and giving back a simulator (a check that needs one does it in its own script) | A second check needs one |
 | A run that records the steps its checks resolved to, and what each follows and holds | A step's own account of what it waited for and ran beside does not explain a slow run |
 | Build entries that are made side by side. In December 2026 that would have shortened two runs, by 5 minutes and by 2 | Runs often make several entries that each take minutes |
@@ -61,7 +56,8 @@ The design states these more fully than the code does. Read them before relying 
   that is given one is watched: the home-manager module has no option for a machine's own
   work. Network use is not counted there. On Linux a file opened only to be named
   (`O_PATH`) is not reported. What Nix's daemon builds is outside a run's process tree, so
-  it is not in what a step used.
+  it is not in what a step used. In a virtual machine, the processor time it gives a step
+  holds what the host took meanwhile.
 - **Observations and measurements.** A check that reads the world leaves a pass, as a
   computation does, and cannot say how long the reading counts. A switch does not make a
   service's earlier health check stale.
@@ -78,6 +74,11 @@ The design states these more fully than the code does. Read them before relying 
   checks but not builds.
 - **Approvals and keys** are made on one machine and carried by a person, by commit. `nix` is
   started with the caller's own Git and SSH credentials.
+- **An opened secret is a file while it is used**, which only its user can read: tools take
+  a path. Of one whose process was killed, the file stays until the next secret is opened
+  there.
+- **A restarted service** is seen to run. That it runs the wanted build is for its
+  deployment's verify command to say.
 - **Interrupted work.** Restarting an agent outside the declared services leaves no
   transaction. A scratch folder counts toward no budget, and no free space is kept.
 
