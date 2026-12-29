@@ -298,3 +298,34 @@ fn a_reader_that_stops_reading_is_no_failure() {
     assert_eq!(ends(&["guide", "docs"]), Some(0));
     assert_eq!(ends(&["show", "nothing-of-this-name"]), Some(2));
 }
+
+/// Asked of no folder, `status` is of every repository that has run on the machine, from
+/// whatever folder it is asked: another machine's is asked for from none of them.
+#[test]
+fn status_is_of_the_whole_machine_unless_a_folder_is_named() {
+    let all = tempfile::tempdir().unwrap();
+    let all = all.path().canonicalize().unwrap();
+    let (cache, elsewhere) = (all.join("cache"), all.join("elsewhere"));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let folders = ["one", "two"].map(|name| all.join(name).display().to_string());
+    for folder in &folders {
+        let state = PathBuf::from(folder).join(".provable");
+        std::fs::create_dir_all(&state).unwrap();
+        provable_cli::status::publish(&cache, &state).unwrap();
+    }
+    let of = |named: &[&str]| -> Vec<String> {
+        let output = Command::new(provable())
+            .args(["status", "--json", "--cache", cache.to_str().unwrap()])
+            .args(named)
+            .current_dir(&elsewhere)
+            .output()
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let repositories = status["repositories"].as_array().unwrap().iter();
+        repositories
+            .map(|one| one["folder"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(of(&[]), folders);
+    assert_eq!(of(&[&folders[1]]), folders[1..]);
+}

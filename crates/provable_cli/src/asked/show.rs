@@ -81,7 +81,7 @@ pub(super) fn status(mut given: Given) -> Result<ShowAsked, String> {
     Ok(ShowAsked::Status {
         json: given.flag("--json"),
         cache: given.path("--cache")?,
-        folders: folders(given.words()?),
+        folders: given.words()?.into_iter().map(PathBuf::from).collect(),
     })
 }
 

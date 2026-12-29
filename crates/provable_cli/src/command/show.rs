@@ -60,12 +60,19 @@ fn show_signal(state: &Path, runs: usize, json: bool) -> Done {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Where the repositories in `folders` stand, or, when none is named, every one that has run
+/// on this machine.
 fn show_status(folders: &[PathBuf], cache: Option<PathBuf>, json: bool) -> ExitCode {
     use provable_cli::status::Level;
     let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
     let now = provable_observe::now_ms();
     let deploy = deploy::default_root();
-    let status = provable_cli::status::status_with(folders, cache.as_deref(), deploy.as_deref(), now);
+    let registered = cache.as_deref().map(provable_cli::status::registered);
+    let folders = match folders.is_empty() {
+        true => registered.unwrap_or_default(),
+        false => folders.to_vec(),
+    };
+    let status = provable_cli::status::status_with(&folders, cache.as_deref(), deploy.as_deref(), now);
     say(json, &status, || provable_cli::status::said(&status));
     match status.level {
         Level::Ok => ExitCode::SUCCESS,
