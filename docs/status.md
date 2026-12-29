@@ -6,24 +6,19 @@ work planned. An entry is removed once it is built.
 
 ## Next, in order
 
-1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
-   does not say so, is not seen.
-2. **What is measured is kept with what it is of.** A measurement names its check but not
+1. **What is measured is kept with what it is of.** A measurement names its check but not
    the build or deployment it measured. A contradiction found after a commit was admitted is
    not recorded against it. A test that became slower is not reported, only its check.
-3. **On Linux a control group holds what a command starts.** A process that leaves its
-   process group is not followed, and can go on after provable is killed and its locks are
-   free.
-4. **A failure is explained by what changed.** It is not compared with the last success, and
+2. **A failure is explained by what changed.** It is not compared with the last success, and
    a changed shell is reported without what changed in it. A deployment that is in place but
    not verified is not reported as such.
-5. **An update of provable reruns only what it changed.** Every test of a Rust project
+3. **An update of provable reruns only what it changed.** Every test of a Rust project
    that uses one of provable's crates by commit runs again at each update, because its
    binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
    compile time are specific to their checkout.
-6. **Restarting a service** works on macOS only, and its verify does not check that the
+4. **Restarting a service** works on macOS only, and its verify does not check that the
    build that is running is the one expected.
-7. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
+5. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
    a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
@@ -34,6 +29,7 @@ it is being changed for one of the reasons above, not for its own sake.
 
 | What | When |
 |---|---|
+| `converge` naming a project that sets up a Rust of its own and does not say why | A project does |
 | Preparing and giving back a simulator (a check that needs one does it in its own script) | A second check needs one |
 | A run that records the steps its checks resolved to, and what each follows and holds | A step's own account of what it waited for and ran beside does not explain a slow run |
 | Build entries that are made side by side. In December 2026 that would have shortened two runs, by 5 minutes and by 2 | Runs often make several entries that each take minutes |
@@ -103,7 +99,6 @@ explaining why the answer is no.
 | Should a step claim a kind of resource (a graphics processor, a memory amount) instead of a named lock? | Steps that name different locks and are observed slowing or breaking one another. |
 | Where should a check be recorded if it can only pass once its commit is deployed? | Write the one known case as a deployment's verify, and see what that does not cover. |
 | Can external state left by a killed effect (a held lock, an orphan) be settled like a transaction? | Kill an apply halfway through, and see how much the next run can determine on its own. |
-| Can provable report automatically that a check now costs more, and since which commit? Across many metrics, three runs vs. three differ by chance one time in ten. | Re-run a suspected shift interleaved on both commits' inputs, and measure how many of the shifts the records suggest turn out to be real. |
 | Should a step keep what a program reports of its own work (what each stretch of time was for, what it waited on inside itself, its counters), and via which interface: the event channel, a standard protocol on a local socket, or collector probes? | Have one slow check whose program already emits spans send them through the event channel: check whether they show where the time went when its CPU time and files do not, what each costs, and how many are lost. |
 | Is a single line pointing to the documentation rules enough for agents to follow them, or is a check worthwhile (broken links, a gap naming no section of the design)? | Track several weeks of doc changes across repositories that carry only that line, noting how often rules break and which ones. |
 | How should a build be watched, which Nix's daemon starts outside the run's process tree? On Linux a build made in a store of its own (`nix build --store FOLDER`) descends from provable's command: tried with one build on 2026-12-26, the collector gave the files it opened and the processor time and energy it used. Such a store begins empty. Following the daemon's builds by control group (`use-cgroups`) is untried. | Build one real entry both ways: compare the output paths and how long each took, the fetching of what it needs included. |
