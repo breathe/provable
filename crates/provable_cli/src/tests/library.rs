@@ -768,6 +768,72 @@ fn real_nix_a_project_has_provables_rust_until_it_says_why_not() {
     }
 }
 
+/// Real Nix: the check `lib.xcode` declares writes the version of the Xcode that is chosen to
+/// the file the project names, and fails where the chosen tools are not an Xcode's.
+#[test]
+fn real_nix_the_xcode_check_writes_which_xcode_is_chosen() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let project = all_path.join("project");
+    fs::create_dir(&project).unwrap();
+    // The file is not there yet: the check can still be evaluated, and writes the first one.
+    let expression = format!(
+        "let pkgs = import {nixpkgs} {{ }}; plib = import {}/lib.nix {{ inherit (pkgs) lib; }}; \
+         check = plib.xcode {{ inherit pkgs; root = {}; file = \"app/xcode version\"; }}; \
+         in builtins.seq \"${{check.inputs}}\" (builtins.head check.command)",
+        helpers.display(),
+        project.display()
+    );
+    let built = nix_in(
+        &helpers,
+        &[
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let program = String::from_utf8(built.stdout).unwrap();
+    let run = |developer: &Path, generated: &Path| {
+        std::process::Command::new(program.trim())
+            .env("DEVELOPER_DIR", developer)
+            .env("GENERATED", generated)
+            .output()
+            .unwrap()
+    };
+
+    let developer = all_path.join("An Xcode.app/Contents/Developer");
+    fs::create_dir_all(&developer).unwrap();
+    let generated = all_path.join("generated");
+    fs::create_dir(&generated).unwrap();
+    let refused = run(&developer, &generated);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && said.contains("is not in an Xcode"),
+        "{said}"
+    );
+
+    let about = "<plist version=\"1.0\">\n<dict>\n\t<key>BuildVersion</key>\n\t<string>2</string>\n\
+                 \t<key>CFBundleShortVersionString</key>\n\t<string>27.3</string>\n\
+                 \t<key>ProductBuildVersion</key>\n\t<string>27C47</string>\n</dict>\n</plist>\n";
+    fs::write(developer.join("../version.plist"), about).unwrap();
+    let wrote = run(&developer, &generated);
+    assert!(wrote.status.success(), "{}", String::from_utf8_lossy(&wrote.stderr));
+    assert_eq!(
+        fs::read_to_string(generated.join("app/xcode version")).unwrap(),
+        "Xcode 27.3 (27C47)\n"
+    );
+}
+
 /// Real Nix: a project made from provable's cargo template is checked, committed and admitted
 /// by the gate from its first commit. Its `provable` input is a local stand-in for a published
 /// provable: the real Nix helpers and a placeholder package, which the checks never build.

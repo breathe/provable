@@ -549,6 +549,7 @@ Each helper and its arguments are described in [nix/lib.nix](../nix/lib.nix).
 | `pytest` | A pytest suite's check |
 | `routes` | A machine's routes file, from the authorities the flake declares |
 | `rust` | The Rust toolchain every project uses, at provable's version unless `provable.differs.rust` says another |
+| `xcode` | A check that this Mac's Xcode is the one a committed file names, which `provable update` writes |
 
 A flake declares an authority as `provable.authorities.<name>`, with its `holder` (the
 machine), `algorithm` and `presence` (whether the key asks for its holder at each

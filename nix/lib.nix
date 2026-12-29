@@ -239,6 +239,47 @@ rec {
       extensions = components;
     };
 
+  # A check that this Mac's Xcode is the one a committed file names, for the checks that
+  # build with it. Nix cannot hold Xcode, so no key sees it change: those checks read the
+  # file as one of their inputs, and name this one in `needs`. After an Xcode upgrade it
+  # fails until `provable update` writes the file, and committing that runs them again. The
+  # SDKs are part of Xcode, so its build number says which they are too. The file is one
+  # line, `Xcode 27.3 (27C47)`. `DEVELOPER_DIR` chooses the Xcode when set, as it does for
+  # Apple's own tools.
+  xcode =
+    {
+      pkgs,
+      # The project's folder, and the file's path in it.
+      root,
+      file,
+    }:
+    check {
+      host = true;
+      always = true;
+      generates = "GENERATED";
+      timeout = 60;
+      # A file that is not there yet is written by `provable update` too.
+      inputs = lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.maybeMissing (root + "/${file}");
+      };
+      command = [
+        (pkgs.writeShellScript "provable-xcode" ''
+          set -euo pipefail
+          developer=''${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}
+          about=$developer/../version.plist
+          value() { ${pkgs.gnused}/bin/sed -n "/<key>$1<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p}" "$about"; }
+          if [ ! -f "$about" ] || [ -z "$(value ProductBuildVersion)" ]; then
+            echo "$developer is not in an Xcode: choose one with xcode-select --switch" >&2
+            exit 1
+          fi
+          to="$GENERATED/"${lib.escapeShellArg file}
+          ${pkgs.coreutils}/bin/mkdir -p "$(${pkgs.coreutils}/bin/dirname "$to")"
+          echo "Xcode $(value CFBundleShortVersionString) ($(value ProductBuildVersion))" > "$to"
+        '')
+      ];
+    };
+
   # The programs that send events for what cannot send its own (docs/design.md, Sampling a
   # run): `provable-nextest-events`, which runs a test command and sends each result it
   # reports, and `provable-event`, which sends one event made from a script's words. A

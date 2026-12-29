@@ -6,8 +6,8 @@ work planned. An entry is removed once it is built.
 
 ## Next, in order
 
-1. **Projects share what they have in common.** Each still pins Xcode and sets its lints in
-   its own way. A project that sets up a Rust of its own, and does not say so, is not seen.
+1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
+   does not say so, is not seen.
 2. **A take runs only when it can bring something.** One that gives the repository nothing
    new still runs all of it. One refused because a newer provable wrote a pass is held even
    if this machine will soon run that provable. A take refused on another machine is not
