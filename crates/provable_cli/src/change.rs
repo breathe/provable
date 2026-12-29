@@ -817,7 +817,8 @@ impl<'a> Look<'a> {
 
     /// What this machine's deployments want, and what each machine asked says its own do.
     fn wanted(&self) -> Vec<Wants> {
-        let deployments = self.asked.deploy.map(crate::status::deployments).unwrap_or_default();
+        let here = |root| crate::status::deployments(root, provable_observe::now_ms());
+        let deployments = self.asked.deploy.map(here).unwrap_or_default();
         let mut wants: Vec<Wants> = deployments
             .into_iter()
             .map(|deployment| Wants {
@@ -828,7 +829,7 @@ impl<'a> Look<'a> {
                 in_place: deployment.in_place,
                 at: deployment.wanted,
                 outcome: deployment.waiting.outcome,
-                why: deployment.waiting.why,
+                why: deployment.overdue.or(deployment.waiting.why),
             })
             .collect();
         for (machine, status) in self.answered() {
@@ -842,7 +843,7 @@ impl<'a> Look<'a> {
                     in_place: deployment["in_place"] == true,
                     at: text(&deployment["wanted"]),
                     outcome: text(&deployment["waiting"]["outcome"]),
-                    why: text(&deployment["waiting"]["why"]),
+                    why: text(&deployment["overdue"]).or(text(&deployment["waiting"]["why"])),
                 }));
             }
         }

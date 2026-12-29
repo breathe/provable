@@ -60,6 +60,25 @@ pub(super) fn left_open(dir: &Path) -> Result<Vec<(Run, String)>, String> {
     Ok(open)
 }
 
+/// Why the deployment kept in `dir` wants a look though nothing of it failed: its newest run
+/// has no end, and its command, which would have been stopped after its timeout, began longer
+/// ago than that. provable was killed, and either the command goes on with the deployment's
+/// turn, so that no other run of it can begin, or nothing has settled what it left.
+pub(crate) fn overdue(dir: &Path, wanted: &Deployment, now: i64) -> Option<String> {
+    let (run, began) = left_open(dir).ok()?.into_iter().next()?;
+    let may_take = wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs);
+    let since = now - provable_steps::millis(&began)?;
+    // A minute more, for what a run does around its command.
+    (since > (may_take + Duration::from_secs(60)).as_millis() as i64).then(|| {
+        format!(
+            "its run {} began at {began} and has not ended, though its command may take {} s; until that is settled nothing newer is put in place: {}",
+            run.id,
+            may_take.as_secs(),
+            run.folder.join("logs/deploy.log").display()
+        )
+    })
+}
+
 /// What calling a deployment's command gave.
 pub(super) struct Called {
     pub(super) started: SystemTime,

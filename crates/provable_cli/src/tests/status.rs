@@ -632,3 +632,56 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
         "{target:?}"
     );
 }
+
+/// A deployment's run that has not ended when its command's time is over wants a look,
+/// whoever has the deployment's turn: nothing newer is put in place until it is settled, and
+/// nothing else says so. One still within its time does not.
+#[test]
+fn a_deployments_run_that_never_ends_wants_a_look() {
+    use crate::deploy::{RunOptions, run};
+    use crate::status::{Kind, Level, status_with};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("provable-deploy");
+    deploys(&root, "app", None, "main", "one", "exit 0");
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+        observer: None,
+    };
+    run(&root, "app", &by_hand).unwrap();
+    let seen = |after: i64| status_with(&[], None, Some(&root), provable_observe::now_ms() + after * 1000);
+    // It ended, however long ago.
+    assert_eq!(seen(100_000).level, Level::Ok);
+
+    // Its provable was killed, and the command it left has the turn.
+    let [only] = &fs::read_dir(root.join("app/runs"))
+        .unwrap()
+        .map(|run| run.unwrap().path())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("it ran once")
+    };
+    for end in ["steps/01_deploy.json", "ended.json"] {
+        fs::remove_file(only.join(end)).unwrap();
+    }
+    let turn = fs::File::open(root.join("app/lock")).unwrap();
+    turn.lock().unwrap();
+    for held in [true, false] {
+        if !held {
+            turn.unlock().unwrap();
+        }
+        assert_eq!(seen(3000).level, Level::Ok, "an hour is what its command may take");
+        let late = seen(4000);
+        assert_eq!(late.level, Level::Attention);
+        let [reason] = &late.reasons[..] else {
+            panic!("one deployment: {:?}", late.reasons)
+        };
+        assert_eq!(reason.kind, Kind::Deployment);
+        let id = only.file_name().unwrap().to_str().unwrap();
+        assert!(
+            reason.text.starts_with("machine: the deployment app: its run ") && reason.text.contains(id),
+            "{}",
+            reason.text
+        );
+    }
+}

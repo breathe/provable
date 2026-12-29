@@ -42,6 +42,7 @@ mod store;
 mod verify;
 
 pub use attempt::bound_log;
+pub(crate) use attempt::overdue;
 #[cfg(test)]
 pub(crate) use attempt::tail;
 pub use run::{Ran, RunOptions, await_retry, run, run_fetching};

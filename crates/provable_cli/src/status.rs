@@ -78,6 +78,8 @@ pub enum Kind {
     Collection,
     /// `machine.waiting`: an exclusive check waits, and every step that starts waits behind it.
     ExclusiveWaiting,
+    /// The `overdue` of one of `machine.deploying`: a run of it that should have ended has not.
+    Deployment,
     /// A repository's `unread`: its folder could not be read.
     Repository,
     /// One of a repository's `checks`.
@@ -304,6 +306,9 @@ pub struct Deploying {
     wanted_at: Option<i64>,
     /// Its latest attempt at what it wants, which says why when that is not in place.
     pub waiting: Waiting,
+    /// Its run that has not ended though its time is over, which holds up all that follow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overdue: Option<String>,
 }
 
 /// How long a deployment may want an earlier admitted commit before it wants a look: a
@@ -451,7 +456,7 @@ pub fn status_of(
     }
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
     if let Some(root) = deploy {
-        let deploying = deployments(root);
+        let deploying = deployments(root, now);
         machine.noise = verify_noise(root, &deploying);
         for repository in &mut repositories {
             judge_targets(repository, &deploying, now);
@@ -544,6 +549,13 @@ impl Machine {
                     pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
                 ),
             )
+        }));
+        reasons.extend(self.deploying.iter().filter_map(|deployment| {
+            let why = deployment.overdue.as_ref()?;
+            Some(wants(
+                Kind::Deployment,
+                format!("the deployment {}: {why}", deployment.name),
+            ))
         }));
         reasons
     }
@@ -866,7 +878,7 @@ fn targets(state: &Path) -> Vec<Target> {
 
 /// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
 /// reads it: one a newer provable wrote, or that wants nothing, is left out.
-pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
+pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
     use crate::deploy::{Attempts, Deployed, read_json, read_wanted};
     let Ok(entries) = fs::read_dir(root) else {
         return vec![];
@@ -897,6 +909,7 @@ pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
                 .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|at| at.as_millis() as i64);
             Some(Deploying {
+                overdue: crate::deploy::overdue(&dir, &wanted, now),
                 wanted: wanted_at.map(timestamp_of),
                 wanted_at,
                 repository: wanted
