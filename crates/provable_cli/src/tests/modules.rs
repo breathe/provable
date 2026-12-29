@@ -235,6 +235,7 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
   unit = u: {{
     condition = u.unitConfig.ConditionUser or null;
     after = [ (u.unitConfig.OnSuccess or null) (u.unitConfig.OnFailure or null) ];
+    restarted = u.restartIfChanged or null;
     start = u.serviceConfig.ExecStart or null;
     path = u.pathConfig or null;
     timer = u.timerConfig or null;
@@ -380,7 +381,8 @@ in {{
         assert!(brought.contains(tool), "the gate's program brings no {tool}: {brought}");
     }
 
-    // Each unit is the one user's, and starts its program through the current system.
+    // Each unit is the one user's, and starts its program through the current system. None is
+    // started again by a switch: the one that runs the switch would wait for itself.
     let services = &declared["services"];
     for (name, start) in [
         ("provable-look", format!("{bin}/provable-look")),
@@ -398,6 +400,7 @@ in {{
     ] {
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
+        assert_eq!(services[name]["restarted"], false, "{name}");
     }
     assert_eq!(services.as_object().unwrap().len(), 6, "{services:#}");
     // Each job runs once the user's manager has started and on its own interval, by a

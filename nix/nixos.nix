@@ -182,9 +182,15 @@ let
       '') deployments
     )
   );
-  # A unit of the machine's one user, with `nix` and what a deploy command may call.
+  # A unit of the machine's one user, with `nix` and what a deploy command may call. A switch
+  # leaves one that is running alone though it changed, and its next start is of the new unit.
+  # The unit that deploys the system is what runs the switch: started again by it, the unit
+  # would wait for the turn that the switch's own deployment has, and the switch for the
+  # unit, for ever. One that gates or proves would hold the switch up until its checks had
+  # ended.
   unit = {
     unitConfig.ConditionUser = cfg.user;
+    restartIfChanged = false;
     path = [
       config.nix.package
       pkgs.gitMinimal
@@ -281,8 +287,7 @@ in
           }
         ];
 
-        # The units start the programs through the current system, so a switch a deployment
-        # runs does not change the unit it is running under. The looks and the deployments are
+        # The units start the programs through the current system. The looks and the deployments are
         # started by their timers and path units only, never as part of the user's
         # `default.target`: a switch waits for that target to be reached again, and a unit
         # that the target waited for would wait for its own switch.
