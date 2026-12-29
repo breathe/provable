@@ -996,16 +996,19 @@ pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String,
 }
 
 /// Say how a take ended where the repository's channel is published: on its taken ref for
-/// the input, signed as its channel is (`provable_effect::taken::publish`), as the checkout at `flake`
-/// declares `target` now. Nothing is said by a repository whose target names no
-/// `channelRemote`, which publishes nowhere: none.
+/// the input, signed as its channel is (`provable_effect::taken::publish`), as the commit the
+/// take started from declares `target`. The checkout at `flake` holds that commit, and is not
+/// asked what it is at itself: a take never moves it, so it may be far behind the branch.
+/// Nothing is said by a repository whose target names no `channelRemote`, which publishes
+/// nowhere: none.
 pub fn say_taken(
     nix: &dyn Nix,
     (flake, target): (&Path, &str),
     routes: &provable_trust::Routes,
     took: &provable_observation::taken::Took,
 ) -> Result<Option<provable_effect::taken::TookSaid>, String> {
-    let targets = nix.targets(&nix.resolve(flake)?.reference)?;
+    let found = nix.subject(flake, &crate::subject::Of::Rev(took.branch_at.clone()))?;
+    let targets = nix.targets(&crate::subject::judged(flake, found)?.reference)?;
     let Some(target) = targets.get(target).filter(|target| target.channel_remote.is_some()) else {
         return Ok(None);
     };

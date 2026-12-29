@@ -10,8 +10,7 @@ work planned. An entry is removed once it is built.
    does not say so, is not seen.
 2. **A take runs only when it can bring something.** One that gives the repository nothing
    new still runs all of it. One refused because a newer provable wrote a pass is held even
-   if this machine will soon run that provable. A take refused on another machine is not
-   reported back to the input.
+   if this machine will soon run that provable.
 3. **A gate overtaken by a later commit says so and stops.** It keeps waiting for its own
    commit and is not told what to merge. A machine busy with another commit of the
    repository acknowledges a request only once it is done with that one, and reports a wait

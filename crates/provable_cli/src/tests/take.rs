@@ -327,6 +327,34 @@ pub(super) fn on_record(
     provable_steps::take::recorded_as(state, input, &name)
 }
 
+/// How a take ended is said as the branch it was made on declares it, where the checkout the
+/// machine keeps is behind that branch: a take never moves the checkout, so what it is at
+/// may be of long ago, with another remote or another key, or none that can be read.
+#[test]
+fn a_take_is_said_as_the_branch_declares_and_not_as_an_old_checkout_does() {
+    let repo = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(repo.path(), vec![]);
+    *nix.head.borrow_mut() = Some("0ld".into());
+    nix.targets.borrow_mut().insert("main".into(), Default::default());
+    let taken = taking(&"c".repeat(40));
+    let branch_at = taken.branch_at.clone();
+    let state = repo.path().join(".provable");
+    on_record(
+        &state,
+        ("tool", 1),
+        taken,
+        Some((Found::of(provable_steps::take::Came::ADMITTED), "admitted")),
+    );
+    let record = takes(&state, "tool").pop().unwrap();
+    let said = crate::gate::say_taken(&nix, (repo.path(), "main"), &Default::default(), &(&record).into());
+    // The target names no remote to say it on.
+    assert_eq!(said, Ok(None));
+    assert_eq!(
+        *nix.evaluated_at.borrow(),
+        [format!("git+file:///flake?rev={branch_at}")]
+    );
+}
+
 /// A take that learnt nothing is tried again, and wants a person once that happens twice
 /// running (docs/design.md, A repository takes what an input's gate admitted). The sequence
 /// is the race it came from: a person's commit lands while the take waits for another
