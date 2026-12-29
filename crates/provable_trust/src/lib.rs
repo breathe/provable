@@ -24,7 +24,7 @@ pub mod algorithms;
 pub mod base64;
 pub mod curl;
 pub mod hardware;
-mod opened;
+pub mod opened;
 pub mod vault;
 
 #[cfg(test)]
@@ -334,8 +334,10 @@ impl Routes {
                 "it is sealed, and the routes name no helper for this machine's hardware".into(),
             ));
         };
+        // Before anything is opened: with nowhere to put it, it stays sealed.
+        let place = opened::place().map_err(&refused)?;
         let secret = helper.open(sealed).map_err(refused)?;
-        Opened::new(&std::env::temp_dir(), &secret).map_err(refused)
+        Opened::new(&place, &secret).map_err(refused)
     }
 
     /// The secret a vault keeps for `authority`, had by its parent's hardware key, into a
@@ -363,8 +365,9 @@ impl Routes {
             file: route.source.clone(),
             error,
         })?;
+        let place = opened::place().map_err(&refused)?;
         let secret = vault::secret(helper, &parent.source, &kept).map_err(&refused)?;
-        Opened::new(&std::env::temp_dir(), &secret).map_err(refused)
+        Opened::new(&place, &secret).map_err(refused)
     }
 
     /// Whether this machine has `authority`, without using it: its route, its chain, and

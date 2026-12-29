@@ -30,6 +30,11 @@
 # secret encrypted under it: AES-256 in counter mode, and an HMAC over what was encrypted
 # that is checked before anything is opened.
 #
+# The tools read and write files, so what is opened is in a file for that long: in memory,
+# in the folder a session has for its user (XDG_RUNTIME_DIR) or else in /dev/shm. With
+# neither there in memory nothing is done. The system may still move memory to its swap
+# space.
+#
 # The user needs the TPM's device (group `tss`). Run by the package's wrapper, which
 # provides tpm2-tools, openssl, jq and coreutils.
 set -euo pipefail
@@ -40,9 +45,22 @@ fail() {
   exit 1
 }
 
-work=$(mktemp -d)
+# The first of the places named that is a folder the kernel keeps in memory.
+in_memory() {
+  local place
+  for place in "$@"; do
+    [[ "$place" == /* && -d "$place" ]] || continue
+    case "$(stat -f -c %T "$place" 2> /dev/null)" in
+      tmpfs | ramfs) printf '%s' "$place" && return ;;
+    esac
+  done
+  fail "a key or a secret is opened only in memory, and neither XDG_RUNTIME_DIR nor /dev/shm is a folder there (tmpfs)"
+}
+place=$(in_memory "${XDG_RUNTIME_DIR:-}" /dev/shm)
+work=$(mktemp -d "$place/provable-tpm-key.XXXXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-chmod 700 "$work"
+# Where the shell itself writes what it gives a command as its input.
+export TMPDIR="$work"
 
 # The primary key every other is made under: derived, not stored.
 primary() {

@@ -200,7 +200,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         "{trust:?}"
     );
     // The fake pushed with a key it could read where it was unsealed; nothing is left there.
-    let left: Vec<_> = fs::read_dir(std::env::temp_dir())
+    let left: Vec<_> = fs::read_dir(provable_trust::opened::place().unwrap())
         .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| {

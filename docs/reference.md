@@ -124,6 +124,7 @@ say. When one is unset or empty, its file is read (`provable/machine.json`, File
 | `PROVABLE_AUTHORITIES` | How this machine has each authority, without `--authority` or `--routes`: the whole path of the machine's routes file (The routes file), or `NAME=FILE`, several separated by commas. |
 | `PROVABLE_HINTS` | The machines that `admit` and `take` tell to look, without `--hint`: `HOST:PORT`, several separated by commas. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
+| `XDG_RUNTIME_DIR` | On Linux, where a secret is opened, when it is in memory (tmpfs). `/dev/shm` otherwise; with neither in memory the secret is not opened. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. What a machine keeps for its user is under `$HOME/.local/state`, and no other variable moves it. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
 | `NIX_STATE_DIR` | Nix's state folder, as Nix reads it: where a check's step reads the store's database (`db/db.sqlite`) for what each phase added (`output.store`). `/nix/var/nix` when unset. |
@@ -476,7 +477,7 @@ where each is, and is refused when others than its owner can write it.
 | `helper` | The program that speaks to the machine's hardware key store (`make-key`, `public`, `sign`, `seal`, `open`: for the Mac `provable-key` (also installed as `enclave-key`, its earlier name), from `hardware/enclave_key.swift`, the package `enclave-key`, and for a machine with a TPM 2.0 `tpm-key`, from `hardware/tpm_key.sh`, both packages of provable's flake); needed for the `sealed` and `hardware` forms. |
 | `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
-| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. `vault`: a secret a vault keeps, had from the route's parent for the one use (below). |
+| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, in memory on Linux, removed when the run ends. `vault`: a secret a vault keeps, had from the route's parent for the one use (below). |
 | `source` | What the form keeps on this machine, by absolute path. |
 
 The `vault` form: what a vault keeps, had from the route's `parent`, which must be a

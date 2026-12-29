@@ -1214,9 +1214,10 @@ hardware that will not leave it; a secret sealed to that hardware and opened onl
 single process that needs it; or the location of a secret in a vault, fetched with a token
 the hardware signs. Where a service accepts a signature, the vault holds the key and signs
 directly, so no machine that uses the key ever has it. Sealing protects the disk and its
-backups. It does not protect against a process of the same user while the secret is open; only a
-separate user does. Lost hardware means creating new keys, listed beside the old ones until
-everything has moved over.
+backups, so what is opened is never written to a disk that may not be encrypted: it is opened
+in memory, or not at all. Sealing does not protect against a process of the same user while
+the secret is open; only a separate user does. Lost hardware means creating new keys, listed
+beside the old ones until everything has moved over.
 
 ### A machine signs as itself
 

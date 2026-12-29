@@ -5,6 +5,10 @@
 //! and the folder goes when the value here does. A process that is killed removes nothing.
 //! So whoever has a folder holds a lock in it, which ends with the process however that
 //! ends, and the next secret opened on the machine first removes the folders nobody holds.
+//!
+//! On Linux the folder is in memory, or the secret is not opened: what is on a disk can be
+//! had from it after it was removed, and a disk need not be encrypted. The system may still
+//! move memory to its swap space.
 
 use rustix::fs::{Mode, OFlags};
 use rustix::process::geteuid;
@@ -78,6 +82,37 @@ impl Opened {
     pub fn file(&self) -> PathBuf {
         self.folder.join(SECRET)
     }
+}
+
+/// Where secrets are opened on this machine: on Linux the folder in memory that a session
+/// has for its user, or with no session the one every program has. The error is that neither
+/// is in memory.
+#[cfg(target_os = "linux")]
+pub fn place() -> Result<PathBuf, String> {
+    let session = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    in_memory(session.into_iter().chain([PathBuf::from("/dev/shm")]))
+}
+
+/// Where secrets are opened on this machine: the user's own folder for temporary files.
+#[cfg(not(target_os = "linux"))]
+pub fn place() -> Result<PathBuf, String> {
+    Ok(std::env::temp_dir())
+}
+
+/// The first of `places` that is a folder of a file system the kernel keeps in memory.
+#[cfg(target_os = "linux")]
+fn in_memory(places: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {
+    // `TMPFS_MAGIC` and `RAMFS_MAGIC` of `<linux/magic.h>`.
+    const KEPT_IN_MEMORY: [u64; 2] = [0x0102_1994, 0x8584_58f6];
+    let kept = |place: &PathBuf| {
+        let system = rustix::fs::statfs(place)
+            .ok()
+            .and_then(|on| u64::try_from(on.f_type).ok());
+        place.is_absolute() && place.is_dir() && system.is_some_and(|system| KEPT_IN_MEMORY.contains(&system))
+    };
+    places.into_iter().find(kept).ok_or_else(|| {
+        "a secret is opened only in memory, and neither XDG_RUNTIME_DIR nor /dev/shm is a folder there (tmpfs)".into()
+    })
 }
 
 /// A new file that only this user can read.
@@ -251,5 +286,30 @@ mod tests {
         said.recv_timeout(Duration::from_secs(20))
             .expect("it looked and went on");
         assert!(folder.join(LOCK).exists());
+    }
+
+    /// A secret is opened in memory or not at all: the first place that is there is taken, and
+    /// a folder on a disk, one that is not there or a relative one is none, whatever the
+    /// session says of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_secret_is_opened_in_memory_or_not_at_all() {
+        let shared = PathBuf::from("/dev/shm");
+        // This program's own folder is in a store or a checkout, and those are on a disk.
+        let program = std::env::current_exe().unwrap();
+        let disk = program.parent().unwrap().to_path_buf();
+        let nowhere = PathBuf::from("/nowhere/at/all");
+        let relative = PathBuf::from("../../../../../../../../dev/shm");
+        let not = [disk, nowhere, relative, PathBuf::from("/dev/null"), PathBuf::new()];
+        for place in &not {
+            assert!(in_memory([place.clone()]).is_err(), "{}", place.display());
+        }
+        assert!(in_memory(not.clone()).unwrap_err().contains("only in memory"));
+        assert_eq!(in_memory(not.into_iter().chain([shared.clone()])), Ok(shared.clone()));
+
+        // As a run opens one.
+        let opened = Opened::new(&place().unwrap(), b"a secret").unwrap();
+        let on = rustix::fs::statfs(opened.file().as_path()).unwrap();
+        assert_eq!(on.f_type, rustix::fs::statfs(&shared).unwrap().f_type);
     }
 }

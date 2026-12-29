@@ -8,8 +8,8 @@
 #                            tools: env -i HOME="$HOME" PATH=/usr/bin:/bin sh key_test
 #   key_test PROGRAM         another: for a TPM, the package's `tpm-key`, on its machine
 #   key_test --stand-in      tpm_key.sh over a TPM stood in for with openssl: every step of
-#                            the script but the chip, on any machine with bash, openssl, jq,
-#                            perl and GNU coreutils on the PATH
+#                            the script but the chip, on any Linux machine with bash, openssl,
+#                            jq, perl and GNU coreutils on the PATH
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT

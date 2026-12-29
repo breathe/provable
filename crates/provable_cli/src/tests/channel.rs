@@ -1213,7 +1213,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     assert!(!signed_by(repo.path(), at, std::slice::from_ref(&old_public)).unwrap());
     assert!(said(&second, "Step 2 of 3"), "{:#?}", second.trust);
     // The key was unsealed for that publication only.
-    let left: Vec<_> = fs::read_dir(std::env::temp_dir())
+    let left: Vec<_> = fs::read_dir(provable_trust::opened::place().unwrap())
         .unwrap()
         .flatten()
         .filter(|entry| {

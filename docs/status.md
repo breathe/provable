@@ -79,7 +79,11 @@ The design states these more fully than the code does. Read them before relying 
   started with the caller's own Git and SSH credentials.
 - **An opened secret is a file while it is used**, which only its user can read: tools take
   a path. Of one whose process was killed, the file stays until the next secret is opened
-  there.
+  there, and the TPM program's own files until the machine restarts. On Linux these are in
+  memory, which the system may move to its swap space: only encrypted swap, or none, keeps
+  them off a disk. On macOS they are on the disk, which FileVault encrypts where it is on;
+  provable does not check that it is. The TPM program gives OpenSSL the keys of a sealed box
+  as arguments, which other users of the machine can see while it runs.
 - **A restarted service** is seen to run. That it runs the wanted build is for its
   deployment's verify command to say.
 - **Interrupted work.** Restarting an agent outside the declared services leaves no
