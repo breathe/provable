@@ -29,6 +29,7 @@ it is being changed for another reason, not for its own sake.
 | A run that records the steps its checks resolved to, and what each follows and holds | A step's own account of what it waited for and ran beside does not explain a slow run |
 | Build entries that are made side by side. In December 2026 that would have shortened two runs, by 5 minutes and by 2 | Runs often make several entries that each take minutes |
 | Deployments that take a turn among the machine's jobs. They start at once, whatever runs | One slows or breaks a check that runs beside it |
+| Verifying again as soon as a deployment's verify command changes. A configuration that changes its own is verified once by the old command, and the answer stands until the next interval | A wrong answer leads somebody to act on it |
 | Trying a take again once this machine runs the newer provable that wrote a pass it could not read | One is held for that |
 | Checks on a device that name the device in their pass | A device check exists that is not tied to one phone |
 | Keeping compiled shaders between checks on Linux. On 2026-12-26 compiling them cost one test 1 second of 31, and another nothing | A check spends a noticeable share of its time on it |
