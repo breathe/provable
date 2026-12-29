@@ -78,7 +78,8 @@ pub enum Kind {
     Collection,
     /// `machine.waiting`: an exclusive check waits, and every step that starts waits behind it.
     ExclusiveWaiting,
-    /// The `overdue` of one of `machine.deploying`: a run of it that should have ended has not.
+    /// The `overdue` or `unverified` of one of `machine.deploying`: a run of it that should
+    /// have ended has not, or it is in place and its verify command failed.
     Deployment,
     /// A repository's `unread`: its folder could not be read.
     Repository,
@@ -299,6 +300,10 @@ pub struct Deploying {
     pub commit: String,
     /// The wanted path is deployed, nothing is pending and nothing is held.
     pub in_place: bool,
+    /// Why it is not verified though it is in place: what its verify command last came to
+    /// for that path, when that is a failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
     /// When it was last wanted (`deployment.json` written).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wanted: Option<String>,
@@ -551,10 +556,14 @@ impl Machine {
             )
         }));
         reasons.extend(self.deploying.iter().filter_map(|deployment| {
-            let why = deployment.overdue.as_ref()?;
+            let (overdue, unverified) = (deployment.overdue.as_ref(), deployment.unverified.as_ref());
+            let why = match overdue {
+                Some(overdue) => format!(": {overdue}"),
+                None => format!(" is in place and not verified: {}", unverified?),
+            };
             Some(wants(
                 Kind::Deployment,
-                format!("the deployment {}: {why}", deployment.name),
+                format!("the deployment {}{why}", deployment.name),
             ))
         }));
         reasons
@@ -879,7 +888,7 @@ fn targets(state: &Path) -> Vec<Target> {
 /// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
 /// reads it: one a newer provable wrote, or that wants nothing, is left out.
 pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
-    use crate::deploy::{Attempts, Deployed, read_json, read_wanted};
+    use crate::deploy::{Attempts, Deployed, Proof, Verification, read_json, read_wanted};
     let Ok(entries) = fs::read_dir(root) else {
         return vec![];
     };
@@ -903,6 +912,17 @@ pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
                 (None, None) => (None, None),
             };
             let in_place = !pending && held.is_none() && deployed.is_some_and(|d| d.path == wanted.path);
+            let verification: Option<Verification> = read_json(&dir.join("verification.json")).ok()?;
+            let unverified = verification
+                .filter(|said| in_place && said.path == wanted.path && said.outcome == Proof::Failed)
+                .map(|said| {
+                    format!(
+                        "its verify command failed ({}) at {}; see verifications/{}",
+                        said.exit.map_or("by a signal".into(), |code| format!("exit {code}")),
+                        said.last_attempt,
+                        said.record
+                    )
+                });
             let wanted_at = fs::metadata(dir.join("deployment.json"))
                 .ok()
                 .and_then(|m| m.modified().ok())
@@ -919,6 +939,7 @@ pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
                 target: wanted.target,
                 commit: wanted.commit,
                 in_place,
+                unverified,
                 waiting: Waiting {
                     deployment: wanted.name.clone(),
                     outcome: attempts.as_ref().and_then(|a| {

@@ -127,6 +127,9 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             Ok(serde_json::json!({ "machine": { "deploying": [
                 { "name": "tool", "target": "main", "commit": ids[0], "in_place": true,
                   "wanted": "2026-01-01T00:00:00.000Z", "waiting": { "deployment": "tool", "attempts": 1 } },
+                { "name": "watch", "target": "main", "commit": ids[0], "in_place": true,
+                  "unverified": "its verify command failed (exit 1)",
+                  "waiting": { "deployment": "watch", "attempts": 1 } },
                 { "name": "phone", "target": "phones", "commit": ids[0], "in_place": false,
                   "waiting": { "deployment": "phone", "outcome": "failed", "attempts": 2, "why": "no space left" } },
                 { "name": "another", "target": "main", "commit": "0000000000000000000000000000000000000000",
@@ -139,6 +142,11 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let parts = stage(&seen, "deployed").parts;
     let part = |who: &str| parts.iter().find(|part| part.who == who).unwrap().clone();
     assert_eq!(part("other: tool").state, State::Done);
+    let watch = part("other: watch");
+    assert_eq!(
+        (watch.state, watch.said.as_str()),
+        (State::Held, "runs it, not verified: its verify command failed (exit 1)")
+    );
     let phone = part("other: phone (target phones)");
     assert_eq!(
         (phone.state, phone.said.as_str()),

@@ -9,16 +9,13 @@ work planned. An entry is removed once it is built.
 1. **What is measured is kept with what it is of.** A measurement names its check but not
    the build or deployment it measured. A contradiction found after a commit was admitted is
    not recorded against it. A test that became slower is not reported, only its check.
-2. **A failure is explained by what changed.** It is not compared with the last success, and
-   a changed shell is reported without what changed in it. A deployment that is in place but
-   not verified is not reported as such.
-3. **An update of provable reruns only what it changed.** Every test of a Rust project
+2. **An update of provable reruns only what it changed.** Every test of a Rust project
    that uses one of provable's crates by commit runs again at each update, because its
    binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
    compile time are specific to their checkout.
-4. **Restarting a service** works on macOS only, and its verify does not check that the
+3. **Restarting a service** works on macOS only, and its verify does not check that the
    build that is running is the one expected.
-5. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
+4. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
    a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
@@ -30,6 +27,7 @@ it is being changed for one of the reasons above, not for its own sake.
 | What | When |
 |---|---|
 | `converge` naming a project that sets up a Rust of its own and does not say why | A project does |
+| What changed inside a shell, or in a build that failed, since it last worked. A check that fails already names what changed since its last pass, and says only that the shell did | A failure takes minutes to explain for want of it |
 | Preparing and giving back a simulator (a check that needs one does it in its own script) | A second check needs one |
 | A run that records the steps its checks resolved to, and what each follows and holds | A step's own account of what it waited for and ran beside does not explain a slow run |
 | Build entries that are made side by side. In December 2026 that would have shortened two runs, by 5 minutes and by 2 | Runs often make several entries that each take minutes |

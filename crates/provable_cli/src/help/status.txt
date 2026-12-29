@@ -14,7 +14,7 @@ requests for root that wait.
 Each has a level, and the whole has the highest:
   failing     a check's newest outcome is a failure
   attention   nothing failed, but something wants a person: a take that was refused, a
-              scheduled check that is overdue, a deployment that is held
+              scheduled check that is overdue, a deployment that is held or not verified
   ok          neither
 
 The same document, as it is with no DIR, is kept in status.json in the

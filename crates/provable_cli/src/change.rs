@@ -84,6 +84,8 @@ struct Wants {
     target: String,
     commit: String,
     in_place: bool,
+    /// Why it is not verified though it is in place, when its verify command failed.
+    unverified: Option<String>,
     at: Option<String>,
     outcome: Option<String>,
     why: Option<String>,
@@ -296,6 +298,10 @@ fn deployed(beside: Beside, theirs: &str, wants: &Wants) -> Option<(State, Strin
         Beside::Alike => format!(" an earlier commit that gives the same, {}", short(theirs)),
     };
     let why = wants.why.as_deref().unwrap_or("it said nothing");
+    if let (true, Some(unverified)) = (wants.in_place, &wants.unverified) {
+        let which = if which.is_empty() { " it" } else { &which };
+        return Some((State::Held, format!("runs{which}, not verified: {unverified}")));
+    }
     Some(match (wants.in_place, wants.outcome.as_deref()) {
         (true, _) if which.is_empty() => (State::Done, "runs it".to_owned()),
         (true, _) => (State::Done, format!("runs{which}")),
@@ -879,6 +885,7 @@ impl<'a> Look<'a> {
                 target: deployment.target,
                 commit: deployment.commit,
                 in_place: deployment.in_place,
+                unverified: deployment.unverified,
                 at: deployment.wanted,
                 outcome: deployment.waiting.outcome,
                 why: deployment.overdue.or(deployment.waiting.why),
@@ -893,6 +900,7 @@ impl<'a> Look<'a> {
                     target: text(&deployment["target"]).unwrap_or_else(|| self.asked.target.to_owned()),
                     commit,
                     in_place: deployment["in_place"] == true,
+                    unverified: text(&deployment["unverified"]),
                     at: text(&deployment["wanted"]),
                     outcome: text(&deployment["waiting"]["outcome"]),
                     why: text(&deployment["overdue"]).or(text(&deployment["waiting"]["why"])),

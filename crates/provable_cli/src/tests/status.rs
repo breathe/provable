@@ -685,3 +685,43 @@ fn a_deployments_run_that_never_ends_wants_a_look() {
         );
     }
 }
+
+/// A deployment whose verify command failed for the path in place wants a look, until the
+/// command passes for it or another path is wanted.
+#[test]
+fn a_deployment_in_place_whose_verify_failed_wants_a_look() {
+    use crate::deploy::{Deployment, read_wanted, verify, want};
+    use crate::status::{Kind, Level, status_with};
+    let all = tempfile::tempdir().unwrap();
+    let root = all.path().join("provable-deploy");
+    let commit = "1".repeat(40);
+    deploys(&root, "app", None, "main", &commit, "exit 0");
+    let answer = all.path().join("answer");
+    let proves = all.path().join("proves");
+    fs::write(&proves, format!("#!/bin/sh\nexit $(cat {})\n", answer.display())).unwrap();
+    fs::set_permissions(&proves, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let wanted = Deployment {
+        verify: Some(proves.display().to_string()),
+        ..read_wanted(&root.join("app")).unwrap().unwrap()
+    };
+    want(&root, &wanted).unwrap();
+    let look = |exit: &str| {
+        fs::write(&answer, exit).unwrap();
+        verify(&root, "app", true, None).unwrap();
+        status_with(&[], None, Some(&root), provable_observe::now_ms())
+    };
+    let seen = look("1");
+    assert!(seen.machine.deploying[0].in_place);
+    assert_eq!(seen.level, Level::Attention);
+    let reasons: Vec<_> = seen.reasons.iter().map(|r| (r.kind, r.text.as_str())).collect();
+    let [(Kind::Deployment, said)] = reasons[..] else {
+        panic!("{reasons:?}")
+    };
+    let expected = "the deployment app is in place and not verified: its verify command failed (exit 1)";
+    assert!(said.contains(expected), "{said}");
+    // One that could not tell now says nothing against it, and one that passed settles it.
+    for exit in ["75", "0"] {
+        let seen = look(exit);
+        assert_eq!((seen.level, &seen.machine.deploying[0].unverified), (Level::Ok, &None));
+    }
+}
