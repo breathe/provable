@@ -11,8 +11,9 @@ an interval (`provable.gate`); typed in a checkout, it does what the repository 
   --target TARGET    The repository's target that a take must meet. Default: main
   --wait SECONDS     How long an admission waits for another system. Default: as each
                      command's own
-  --observe          Have the checks of each part watched, as `provable prove` does
-  --observer PROGRAM Have PROGRAM watch them
+  --no-observe       Who watches the checks of each part, as for `provable prove`
+  --observe
+  --observer PROGRAM
   --input INPUT      A flake input to take. Repeatable. Without it nothing is taken
   --channel TARGET   After an --input: the input's target whose channel is read.
                      Default: main

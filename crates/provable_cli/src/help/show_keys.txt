@@ -8,7 +8,7 @@ the check never reads runs it again for nothing. It runs nothing.
 
 Signs of a key too narrow: passes that ended otherwise when run again (every recheck kept,
 of any run), and files a step opened outside its own folders and the Nix store. The second
-is seen only in runs with --observe or --observer, so none seen may mean none watched.
+is seen only in runs that were watched, so none seen may mean none watched.
 
 Signs of a key too wide: steps that ran though only files their last run never read had
 changed, and how often those then ended the same.

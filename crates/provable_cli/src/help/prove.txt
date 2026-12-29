@@ -44,9 +44,12 @@ passes.
                           when that is less
   --cache-slot-limit SIZE A kept folder larger than this is emptied before its next use.
                           Default: 8G
-  --observe               Have this machine's collector (`provable.collector`) record what
-                          the checks' processes read and used. Linux only
-  --observer PROGRAM      Have PROGRAM do so instead. What it is told and must write is in
+  --no-observe            Do not have the run watched. Without it, this machine's collector
+                          (`provable.collector`), where one runs that you may ask, records
+                          what the checks' processes read and used
+  --observe               Ask the collector though none is seen here: each step then says
+                          why it was not observed. Linux only
+  --observer PROGRAM      Have PROGRAM watch instead. What it is told and must write is in
                           crates/provable_observation/src/observer.rs
 
 A run that cannot be observed says why and goes on unobserved.

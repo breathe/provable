@@ -703,14 +703,16 @@ too.
   no other.
 - **Any run of steps can be watched**, whatever started it: a person's prove, the checks of
   an admission or a take, a deployment's command and verify, or what a machine starts on
-  its own. Whoever starts the run says so, and a machine's configuration says it for the
-  machine's own work. Watching is never part of a key.
+  its own. Watching is never part of a key.
+- **A run is watched unless it is told not to be**, wherever the machine has a collector that
+  whoever starts the run may ask. A person says so for one run, and a machine's
+  configuration for the machine's own work. The choice holds for everything the run starts:
+  the commands of a gate's turn, and the recheck behind it. Watching each run, and not only
+  those someone thought to watch, is what covers every check over time, and what has the
+  evidence already there when a step fails.
 - **Watching does not change how a run is scheduled.** Steps still run beside one another: a
   process belongs to the step whose command it descends from, not to whichever step was
   running when it started.
-- **A machine's own work is watched** wherever the machine has a collector that work may ask,
-  unless its configuration says otherwise, and so is a recheck running behind a run: over
-  time that covers every check. A run a person starts is watched when they ask.
 - **It costs little.** Each event is read once, as it comes, and only counts of it are kept,
   so what a run holds grows with how many different files its steps reach and not with how
   often.

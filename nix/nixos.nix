@@ -220,7 +220,7 @@ in
         in
         collector.enable && builtins.elem cfg.user collector.users;
       defaultText = lib.literalMD "whether the machine has a collector that `provable.user` may ask";
-      description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch what this machine runs of itself: the checks of each repository it gates or proves for, and the commands of its deployments. Each step then records what its processes read and used, or why that was not seen. It takes a little processor time, and changes no result.";
+      description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch what this machine runs of itself: the checks of each repository it gates or proves for, and the commands of its deployments. Each step then records what its processes read and used, or why that was not seen. It takes a little processor time, and changes no result. A run a person starts is watched whatever this says, unless it is told `--no-observe`.";
     };
     deployments = own.option;
     deploy = import ./deploy_channel_options.nix { inherit lib; };
@@ -335,7 +335,9 @@ in
                 };
                 serviceConfig = {
                   Type = "oneshot";
-                  ExecStart = "${current}/provable-deploy-${name} run --agent${lib.optionalString cfg.observe " --observe"}";
+                  ExecStart = "${current}/provable-deploy-${name} run --agent ${
+                    if cfg.observe then "--observe" else "--no-observe"
+                  }";
                 };
               }
             )

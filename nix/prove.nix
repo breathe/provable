@@ -19,8 +19,8 @@
   provable,
   routes ? null,
   binaryCache ? null,
-  # Whether the machine's collector watches the checks it runs.
-  observe ? false,
+  # Whether the machine's collector watches the checks it runs. `null`: where there is one.
+  observe ? null,
   # How many jobs the machine runs at a time, and the seconds until this one is started again.
   capacity ? 2,
   interval ? 30,
@@ -61,7 +61,7 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
         "--interval"
         (toString interval)
       ]
-      ++ lib.optional observe "--observe"
+      ++ lib.optional (observe != null) (if observe then "--observe" else "--no-observe")
       ++ lib.concatMap (key: [
         "--signed-by"
         key

@@ -1,5 +1,5 @@
 # A machine with the collector under its own unit, and a user who may ask it. With
-# `provable`, a real `provable prove --observe` runs a small flake's one check (fixture/)
+# `provable`, a real `provable prove` runs a small flake's one check (fixture/)
 # there, and the test reads what provable recorded of the step and what the collector wrote.
 #
 # What it shows, on the kernel it is given:

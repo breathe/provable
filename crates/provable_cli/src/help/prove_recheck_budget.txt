@@ -1,6 +1,6 @@
 Tries stored passes again for a length of time, when nothing waits for them: a pass is
 reused on the claim that its check would pass again, and this tries the claim. It is what
---then-recheck starts behind a run, with --observe on a machine that has a collector.
+--then-recheck starts behind a run, watched as that run was.
 
 Checks whose pass failed a recheck before go first, then those never tried again, then
 those tried least. A check with no pass is not run. One that took longer than the time
@@ -14,6 +14,7 @@ left is passed over, but one such check is started when time is left at the end.
   --cache DIR        As for `provable prove`
   --staged           Of the index: as for `provable prove`
   --rev REV          The commit whose passes are tried. Default: the working tree
+  --no-observe       As for `provable prove`
   --observe          As for `provable prove`
   --observer PROGRAM As for `provable prove`
   --brief            As for `provable prove`

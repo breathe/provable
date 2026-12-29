@@ -104,7 +104,7 @@ pub fn deploy(request: DeployRequest) -> Done {
         DeployRequest::Want(wanted) => want(root, &wanted),
         DeployRequest::WantOffered(wanted, from, store) => want_offered(root, wanted, &from, store),
         DeployRequest::Run(name, options) => run(root, &name, &options),
-        DeployRequest::Undo(name, by) => undo(root, &name, &or_user(by)),
+        DeployRequest::Undo(name, by, observer) => undo(root, &name, &or_user(by), observer),
         DeployRequest::Verify(name, agent, observer) => Ok(zero_if(
             verify_and_say(root, &name, agent, observer.as_ref(), true)? || agent,
         )),
@@ -205,7 +205,7 @@ fn want_offered(root: &Path, mut wanted: deploy::Deployment, from: &offered::Fro
 }
 
 /// Want the last path that verified instead, and put that in place as any other.
-fn undo(root: &Path, name: &str, by: &str) -> Done {
+fn undo(root: &Path, name: &str, by: &str, observer: Option<Asked>) -> Done {
     let undone = deploy::undo(root, name, by)?;
     println!(
         "{} provable deploy {name}: undone: back to {} ({}), the last that verified, until something other than {} is wanted",
@@ -217,7 +217,7 @@ fn undo(root: &Path, name: &str, by: &str) -> Done {
     let by_hand = DeployRunOptions {
         agent: false,
         force: false,
-        observer: None,
+        observer,
     };
     run(root, name, &by_hand)
 }

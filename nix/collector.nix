@@ -1,6 +1,6 @@
 # A NixOS module: the machine's collector, which says what a run's processes did
-# (docs/design.md, An observer of what a step's processes do). `provable prove --observe`
-# asks it.
+# (docs/design.md, An observer of what a step's processes do). Every run of provable by one
+# of `users` asks it, unless told `--no-observe`.
 #
 #   imports = [ provable.nixosModules.collector ];
 #   provable.collector = {

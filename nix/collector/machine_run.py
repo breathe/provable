@@ -22,7 +22,7 @@ def stolen():
 with subtest("a real run of provable is observed"):
     machine.succeed("su - asker -c 'cp -rL /etc/observed_fixture fixture && chmod -R u+w fixture'")
     stolen_before = stolen()
-    print(machine.succeed("su - asker -c 'cd fixture && provable prove --observe 2>&1'"))
+    print(machine.succeed("su - asker -c 'cd fixture && provable prove 2>&1'"))
     stolen_meanwhile = stolen() - stolen_before
     step = json.loads(machine.succeed("cat /home/asker/fixture/.provable/runs/*/steps/*_step.json"))
     print(json.dumps(step, indent=1))
@@ -145,6 +145,10 @@ with subtest("a recheck behind a run is watched, though nobody asked for that"):
 with subtest("nothing is followed once the run is over"):
     machine.succeed("systemctl is-active provable-collector")
     assert attached() == without, (attached(), without)
+
+with subtest("a run that is not to be observed is not"):
+    said = machine.succeed("su - asker -c 'cd fixture && provable prove --recheck --no-observe 2>&1'")
+    assert "ran again" in said and "observed" not in said, said
 
 with subtest("a run on a machine whose collector is stopped goes on, and says so"):
     machine.succeed("systemctl stop provable-collector")

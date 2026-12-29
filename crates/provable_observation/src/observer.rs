@@ -1,8 +1,8 @@
 //! An observer of what a run's processes do: something with the privilege to watch the
 //! kernel, which a run asks to watch it and reads from.
 //!
-//! The provable that runs a check has no such privilege. `provable prove --observe` asks
-//! the machine's collector, a service with that one privilege and nothing else to do
+//! The provable that runs a check has no such privilege. It asks the machine's collector,
+//! where there is one, a service with that one privilege and nothing else to do
 //! (`provable_collector`), over its socket (`provable_observe::ask`). `provable prove
 //! --observer PROGRAM` starts a program of the machine's own instead, for a system provable
 //! has no collector for. Both write the same lines to the run's file, and this is all that
@@ -289,26 +289,34 @@ impl Drop for Lease {
 /// Who a run asks to watch it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// The machine's collector, which listens on this socket (`--observe`).
+    /// The machine's collector, which listens on this socket.
     Collector(PathBuf),
     /// A program of the machine's own (`--observer PROGRAM`).
     Program(PathBuf),
 }
 
 impl Asked {
-    /// This machine's collector, when it has one: what asks for a watch without being told
-    /// to asks only then. Whether it answers is found by asking it.
+    /// This machine's collector, when it has one that this user can reach: a run that was
+    /// told nothing is watched only then. Whether it answers is found by asking it.
     pub fn collector_here() -> Option<Asked> {
         let socket = Path::new(provable_observe::SOCKET);
         socket.exists().then(|| Asked::Collector(socket.into()))
     }
 
-    /// The words that ask the same of another provable, for a command that starts one to do
-    /// its work.
-    pub fn words(&self) -> Vec<String> {
-        match self {
-            Asked::Collector(_) => vec!["--observe".into()],
-            Asked::Program(program) => vec!["--observer".into(), program.display().to_string()],
+    /// The words that have another provable watched as this one is, for a command that starts
+    /// one to do its work. One that is not watched on a machine with a collector was told not
+    /// to be, and says so; on any other there is nothing to say.
+    pub fn words(watched: Option<&Asked>) -> Vec<String> {
+        Asked::said(watched, Asked::collector_here().is_some())
+    }
+
+    /// `words`, on a machine that has a collector or has none.
+    fn said(watched: Option<&Asked>, collector: bool) -> Vec<String> {
+        match watched {
+            Some(Asked::Collector(_)) => vec!["--observe".into()],
+            Some(Asked::Program(program)) => vec!["--observer".into(), program.display().to_string()],
+            None if collector => vec!["--no-observe".into()],
+            None => vec![],
         }
     }
 }
@@ -930,6 +938,20 @@ mod tests {
     use super::*;
     use provable_steps::output::Unplaced;
     use std::collections::BTreeMap;
+
+    /// What a run says to a provable it starts: that one is watched as it is, and one that is
+    /// not watched because it was told not to be says that too, or the other would be.
+    #[test]
+    fn a_run_not_to_be_watched_says_so_to_what_it_starts() {
+        let collector = Asked::Collector("/nowhere/s".into());
+        let program = Asked::Program("/nowhere/watch".into());
+        for here in [false, true] {
+            assert_eq!(Asked::said(Some(&collector), here), ["--observe"]);
+            assert_eq!(Asked::said(Some(&program), here), ["--observer", "/nowhere/watch"]);
+        }
+        assert_eq!(Asked::said(None, true), ["--no-observe"]);
+        assert!(Asked::said(None, false).is_empty());
+    }
 
     fn lines(text: &str) -> Vec<Result<Line, ()>> {
         text.lines()

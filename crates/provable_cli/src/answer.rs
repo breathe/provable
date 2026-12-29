@@ -363,7 +363,7 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
     let checks = match unbuilt {
         None => {
             let mut words = vec!["--target", proves.target.as_str()];
-            let observer = proves.observer.as_ref().map_or(vec![], Asked::words);
+            let observer = Asked::words(proves.observer.as_ref());
             words.extend(named.iter().map(String::as_str));
             words.extend(observer.iter().map(String::as_str));
             run(&judge, &words)

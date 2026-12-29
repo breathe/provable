@@ -407,8 +407,8 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
     let mut read = 0;
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
     let options = words(USAGE, "--", option);
-    // Of two options that say one thing, each is typed in a turn of its own.
-    for second in [false, true] {
+    // Of two or three options that say one thing, each is typed in a turn of its own.
+    for turn in 0..3 {
         // The forms of `root` that share a line are typed one by one.
         let root = [
             "root show ID [--socket PATH]",
@@ -422,16 +422,16 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
                 .any(|odd| line.contains(odd))
         });
         for whole in lines.chain(root) {
-            let line = whole.split(" [the ").next().unwrap();
+            let line = whole.split(" [the ").next().unwrap().trim();
             let mut said: Vec<&str> = vec![];
-            let mut parts = line.trim().trim_start_matches("provable ").split(" | ");
-            let mut before = parts.next().unwrap().to_owned();
-            for after in parts {
-                let (first, last) = before.rsplit_once('[').unwrap();
-                let (other, rest) = after.split_once(']').unwrap();
-                before = format!("{first} {} {rest}", if second { other } else { last });
+            let mut line = line.trim_start_matches("provable ").to_owned();
+            while let Some((before, after)) = line.split_once(" | ") {
+                let (first, one) = before.rsplit_once('[').unwrap();
+                let (others, rest) = after.split_once(']').unwrap();
+                let each: Vec<&str> = std::iter::once(one).chain(others.split(" | ")).collect();
+                line = format!("{first} {} {rest}", each.get(turn).or(each.last()).unwrap());
             }
-            let line = before.replace(['[', ']'], " ").replace("...", " ");
+            let line = line.replace(['[', ']'], " ").replace("...", " ");
             for word in line.split_whitespace() {
                 said.push(match word {
                     "SECONDS" | "N" | "COUNT" | "SIZE" => "1",
@@ -457,7 +457,7 @@ fn a_command_takes_the_options_of_its_usage_and_no_other() {
             let refused = typed(&["--nothing"]).unwrap_err();
             assert!(refused.contains("unexpected \"--nothing\""), "{said:?}: {refused}");
             // A line that says to see another for the rest does not name all it takes.
-            if !second && !whole.contains(" [the ") {
+            if turn == 0 && !whole.contains(" [the ") {
                 for other in options.difference(&words(whole, "--", option)) {
                     let flag = USAGE.contains(&format!("{other}]")) || USAGE.contains(&format!("{other} |"));
                     let more = [other.as_str(), "1"];

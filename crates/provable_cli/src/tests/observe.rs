@@ -584,7 +584,7 @@ fn socket_in(folder: &Path) -> PathBuf {
     socket
 }
 
-/// `prove --observe` asks the machine's collector over its socket, with no program between:
+/// A run asks the machine's collector over its socket, with no program between:
 /// the collector is told which process to follow and the run's own folders, what it answers
 /// is the run's `observed.jsonl`, and its asker's side closing is the lease's end, after
 /// which it writes its last line. With no collector there the run goes on, and each step
@@ -2367,8 +2367,42 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert!(stood.machine.noise.is_empty() && stood.notices.is_empty());
 }
 
-/// Whoever starts a turn of a gate can have what it runs watched: the choice reaches each
-/// command of the turn, and with none each says nothing of it.
+/// A run that is told nothing is watched where the machine has a collector, and one told not
+/// to be is not. One that asks for the collector asks it though none is there, a program
+/// named is the one asked, and two answers to who watches are refused.
+#[test]
+fn a_run_is_watched_by_the_collector_here_unless_told_otherwise() {
+    use crate::asked::who_watches;
+    let collector = || Some(Asked::Collector(provable_observe::SOCKET.into()));
+    let program = || Some(Asked::Program("/nowhere/watch".into()));
+    for here in [None, collector()] {
+        let watches = |asked, declined, program| who_watches(asked, declined, program, here.clone());
+        assert_eq!(watches(false, false, None), Ok(here.clone()));
+        assert_eq!(watches(false, true, None), Ok(None));
+        assert_eq!(watches(true, false, None), Ok(collector()));
+        assert_eq!(watches(false, false, program()), Ok(program()));
+        for (asked, declined, program) in [
+            (true, true, None),
+            (true, false, program()),
+            (false, true, program()),
+            (true, true, program()),
+        ] {
+            assert!(watches(asked, declined, program).is_err());
+        }
+    }
+    // As it is typed, on this machine, whatever it has.
+    let typed = |line: &str| match crate::asked::read(line.split(' ').map(str::to_owned).collect()) {
+        Ok((crate::asked::Request::Check(options, ..), _)) => Ok(options.observer),
+        Ok(_) => panic!("not a run"),
+        Err(why) => Err(why),
+    };
+    assert_eq!(typed("prove --flake /nowhere"), Ok(Asked::collector_here()));
+    assert_eq!(typed("prove --flake /nowhere --no-observe"), Ok(None));
+    assert!(typed("prove --flake /nowhere --no-observe --observer /nowhere/watch").is_err());
+}
+
+/// Who watches a turn of a gate watches each command of it: one that is not to be watched
+/// has none that is, and one told nothing has each watched where the machine has a collector.
 #[test]
 fn each_command_of_a_gates_turn_is_watched_when_the_turn_is() {
     use crate::asked::{Request, read};
@@ -2383,7 +2417,11 @@ fn each_command_of_a_gates_turn_is_watched_when_the_turn_is() {
             _ => panic!("not a turn"),
         }
     };
-    for (observing, expected) in [(String::new(), None), (format!(" --observer {program}"), asked.clone())] {
+    for (observing, expected) in [
+        (String::new(), Asked::collector_here()),
+        (" --no-observe".to_owned(), None),
+        (format!(" --observer {program}"), asked.clone()),
+    ] {
         let watched: Vec<(&str, Option<Asked>)> = turn(&observing)
             .commands()
             .into_iter()

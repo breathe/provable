@@ -121,7 +121,10 @@ in {{
     );
 
     // Its units are a deployment's: started while it is pending, and to verify.
-    assert_eq!(declared["start"], format!("{bin}/provable-deploy-system run --agent"));
+    assert_eq!(
+        declared["start"],
+        format!("{bin}/provable-deploy-system run --agent --no-observe")
+    );
     assert_eq!(
         declared["path"]["PathExists"],
         "%h/.local/state/provable-deploy/system/pending"

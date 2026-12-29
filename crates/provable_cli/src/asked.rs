@@ -51,9 +51,9 @@ pub const USAGE: &str = "usage, what a person types:
        provable shell [-- COMMAND ...]       the project's own environment
        provable guide docs                   how a repository's documents are kept
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | --given VARIABLE=FOLDER ...] [CHECK ...]
-       provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief] [--jobs N]
-       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM] [--brief]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM | --no-observe] [--jobs N] [--target TARGET | --given VARIABLE=FOLDER ...] [CHECK ...]
+       provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM | --no-observe] [--brief] [--jobs N]
+       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--observe | --observer PROGRAM | --no-observe] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ... | --last] [--deferred] [SHELL]
@@ -61,8 +61,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell [--flake DIR] [--cache DIR] [--last] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--request COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable take [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
-       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--observe | --observer PROGRAM] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM | --no-observe] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--observe | --observer PROGRAM | --no-observe] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
        provable ask [--withdraw] [--flake DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--hint HOST:PORT ...] TARGET [CHECK ...]
        provable show due [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] TARGET
        provable show taken [--json] INPUT [DIR ...]
@@ -78,7 +78,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM | --no-observe] [--rev REV] [--attempt NAME] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable show run [--flake DIR] [--state DIR] [--json] RUN
        provable show attempt [--flake DIR] [--state DIR] [--json] TARGET [NAME]
@@ -88,13 +88,13 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--verified-authority NAME] [--routes FILE] [--verified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy want NAME --channel URL --project PROJECT --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
-       provable deploy run NAME [--force] [--agent] [--observe | --observer PROGRAM]
+       provable deploy run NAME [--force] [--agent] [--observe | --observer PROGRAM | --no-observe]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy confirm NAME --id ID [--by WHO]
        provable deploy revoke NAME [--by WHO]
-       provable deploy undo NAME [--by WHO]
-       provable deploy verify NAME [--agent] [--observe | --observer PROGRAM]
+       provable deploy undo NAME [--by WHO] [--observe | --observer PROGRAM | --no-observe]
+       provable deploy verify NAME [--agent] [--observe | --observer PROGRAM | --no-observe]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--verified] [--timeout SECONDS]
        provable authority seal [--helper PROGRAM] --out FILE
@@ -108,7 +108,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable machine command stop --run DIR --check NAME [--job LABEL]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
-       provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--observe | --observer PROGRAM] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
+       provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--observe | --observer PROGRAM | --no-observe] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
        provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
@@ -237,7 +237,7 @@ impl GateTurn {
         let begun = |of: &[&str]| {
             let mut command = words(of);
             command.extend(words(&["--brief", "--flake", &flake]));
-            command.extend(self.observer.iter().flat_map(Asked::words));
+            command.extend(Asked::words(self.observer.as_ref()));
             command
         };
         let admission = |of: &[&str]| {
@@ -443,16 +443,34 @@ fn of(given: &mut Given) -> Result<Of, String> {
     }
 }
 
-/// Who watches what the command runs, when it is to be watched.
+/// Who watches what the command runs, when anyone does.
 fn observer(given: &mut Given) -> Result<Option<Asked>, String> {
     let program = given.path("--observer")?.map(Asked::Program);
-    match (given.flag("--observe"), program) {
-        (true, Some(_)) => Err(given.wrong("--observe and --observer each say who watches the run; give one")),
-        (true, None) if !cfg!(target_os = "linux") => Err(given.wrong(
+    let (asked, declined) = (given.flag("--observe"), given.flag("--no-observe"));
+    if asked && !cfg!(target_os = "linux") {
+        return Err(given.wrong(
             "--observe asks the machine's collector, and provable has one for Linux only: --observer PROGRAM names a program that observes here",
-        )),
-        (true, None) => Ok(Some(Asked::Collector(provable_observe::SOCKET.into()))),
-        (false, program) => Ok(program),
+        ));
+    }
+    who_watches(asked, declined, program, Asked::collector_here()).map_err(|why| given.wrong(why))
+}
+
+/// Who watches a run, from what its command line says and the collector the machine has: that
+/// collector, unless another program is named or the run is not to be watched. A collector
+/// that is asked for by name and is not there is still asked, so that each step says why it
+/// was not observed.
+pub(crate) fn who_watches(
+    asked: bool,
+    declined: bool,
+    program: Option<Asked>,
+    here: Option<Asked>,
+) -> Result<Option<Asked>, &'static str> {
+    match (asked, declined, program) {
+        (false, false, None) => Ok(here),
+        (true, false, None) => Ok(Some(Asked::Collector(provable_observe::SOCKET.into()))),
+        (false, false, program) => Ok(program),
+        (false, true, None) => Ok(None),
+        _ => Err("--observe, --observer and --no-observe each say who watches the run; give one"),
     }
 }
 

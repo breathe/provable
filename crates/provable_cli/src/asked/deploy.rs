@@ -31,8 +31,8 @@ pub enum DeployRequest {
         by: Option<String>,
     },
     Revoke(String, Option<String>),
-    /// Back to the last path that verified, and who asks.
-    Undo(String, Option<String>),
+    /// Back to the last path that verified, who asks, and who watches what that runs.
+    Undo(String, Option<String>, Option<Asked>),
 }
 
 pub(super) fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, String> {
@@ -75,7 +75,8 @@ pub(super) fn deploy(word: &str, mut given: Given) -> Result<DeployRequest, Stri
         }
         "undo" => {
             let by = given.text("--by")?;
-            Ok(DeployRequest::Undo(name(given)?, by))
+            let observer = super::observer(&mut given)?;
+            Ok(DeployRequest::Undo(name(given)?, by, observer))
         }
         "wait" => {
             let options = WaitOptions {

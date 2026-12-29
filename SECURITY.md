@@ -59,8 +59,9 @@ Two additional mechanisms audit what a check accessed, without blocking runs on 
 
 - **Markers:** a marker planted in a file a check should never read is scanned for in each
   step's logs, events, and outputs; any match is recorded in the step and pass records.
-- **Process observation:** running with `prove --observe` (or `--observer PROGRAM`) logs
-  files opened outside the check's own folders and the Nix store. Provable validates the
+- **Process observation:** on a machine with provable's collector, or with `--observer
+  PROGRAM`, a run records the files opened outside each check's own folders and the Nix
+  store, unless it is told `--no-observe`. Provable validates the
   observer before trusting its output and records observation completeness on each step. On
   macOS, observation relies on an external tool where roughly one in five opens cannot be
   attributed and events may drop under load.

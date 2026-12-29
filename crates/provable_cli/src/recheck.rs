@@ -86,15 +86,8 @@ pub fn start(options: &Options, budget: Duration) -> Result<u32, String> {
         .arg("--cache")
         .arg(&options.cache.root)
         .args(["--budget", &budget.as_secs().to_string()])
-        // Watched as its run was, and otherwise on a machine that has a collector: watching
-        // costs time, and nobody waits for this.
-        .args(
-            options
-                .observer
-                .clone()
-                .or_else(Asked::collector_here)
-                .map_or(vec![], |observer| observer.words()),
-        )
+        // Watched as its run was.
+        .args(Asked::words(options.observer.as_ref()))
         // The very commit its run was of, a snapshot's included: what the checkout became
         // since is not what is rechecked.
         .args(match &options.of {
