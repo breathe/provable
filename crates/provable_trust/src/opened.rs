@@ -6,9 +6,11 @@
 //! So whoever has a folder holds a lock in it, which ends with the process however that
 //! ends, and the next secret opened on the machine first removes the folders nobody holds.
 
+use rustix::fs::{Mode, OFlags};
+use rustix::process::geteuid;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -17,6 +19,8 @@ use std::time::Duration;
 const PREFIX: &str = "provable-authority-";
 /// The file in a folder that whoever uses it has locked.
 const LOCK: &str = "lock";
+/// The file in a folder that holds the secret.
+const SECRET: &str = "secret";
 /// How old a folder is before it can be one that was left: a new one is made before it is
 /// locked.
 const SETTLED: Duration = Duration::from_secs(60);
@@ -57,7 +61,7 @@ impl Opened {
         DirBuilder::new().mode(0o700).create(&folder).map_err(failed)?;
         let made = private(&folder.join(LOCK)).and_then(|held| {
             held.lock()?;
-            private(&folder.join("secret"))?.write_all(secret)?;
+            private(&folder.join(SECRET))?.write_all(secret)?;
             Ok(held)
         });
         match made {
@@ -72,7 +76,7 @@ impl Opened {
 
     /// The file that holds the secret.
     pub fn file(&self) -> PathBuf {
-        self.folder.join("secret")
+        self.folder.join(SECRET)
     }
 }
 
@@ -83,30 +87,67 @@ fn private(file: &Path) -> std::io::Result<File> {
 
 /// Remove the folders in `within` that a process which has ended left: those nobody has
 /// locked that are older than `settled`, and those with no lock older than `unlocked`. One
-/// that cannot be removed, another user's for one, is no reason not to open a secret.
+/// that cannot be removed is no reason not to open a secret.
 fn remove_left(within: &Path, settled: Duration, unlocked: Duration) {
     for entry in fs::read_dir(within).into_iter().flatten().flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
+        let folder = entry.path();
+        if !is_name(&entry.file_name().to_string_lossy()) || !is_ours(&folder) {
             continue;
         }
-        let folder = entry.path();
-        // Of the folder itself: a link of that name is not one of these.
-        let Ok(about) = fs::symlink_metadata(&folder) else {
-            continue;
-        };
-        let age = about
-            .modified()
+        let age = fs::symlink_metadata(&folder)
+            .and_then(|about| about.modified())
             .ok()
             .and_then(|at| at.elapsed().ok())
             .unwrap_or_default();
-        let left = match File::open(folder.join(LOCK)) {
-            Ok(lock) => age >= settled && lock.try_lock().is_ok(),
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound && age >= unlocked,
+        // Held until the folder is gone.
+        let lock = folder.join(LOCK);
+        let _held = match fs::symlink_metadata(&lock) {
+            Ok(_) if age >= settled => match unfollowed(&lock) {
+                Ok(held) if held.try_lock().is_ok() => Some(held),
+                _ => continue,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && age >= unlocked => None,
+            _ => continue,
         };
-        if about.is_dir() && left {
-            let _ = fs::remove_dir_all(&folder);
+        // By name, and then the folder only if it is empty: nothing else in it is ever removed.
+        for name in [SECRET, LOCK] {
+            let _ = fs::remove_file(folder.join(name));
         }
+        let _ = fs::remove_dir(&folder);
     }
+}
+
+/// Whether `name` is one that [`Opened::new`] gives a folder: two numbers after the prefix.
+fn is_name(name: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    name.strip_prefix(PREFIX)
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, count)| number(process) && number(count))
+}
+
+/// Whether `folder` is a folder of this user's, and no link to one, that holds nothing but
+/// the regular files [`Opened::new`] makes.
+fn is_ours(folder: &Path) -> bool {
+    let its_own = |about: &fs::Metadata| about.uid() == geteuid().as_raw();
+    if !fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir() && its_own(&about)) {
+        return false;
+    }
+    let Ok(mut entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    entries.all(|entry| {
+        entry.is_ok_and(|entry| {
+            let name = entry.file_name();
+            (name == SECRET || name == LOCK) && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
+    })
+}
+
+/// `file` opened as it is: a link is refused, and nothing is waited for if it has been made
+/// a pipe since it was looked at.
+fn unfollowed(file: &Path) -> std::io::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    Ok(File::from(rustix::fs::open(file, flags, Mode::empty())?))
 }
 
 #[cfg(test)]
@@ -152,5 +193,63 @@ mod tests {
         let gone = next.file();
         drop(next);
         assert!(!gone.parent().unwrap().exists());
+    }
+
+    /// Whatever is named nearly as one of these, or holds anything one of these does not, is
+    /// somebody's: it is left whole, however old it is.
+    #[test]
+    fn a_folder_that_is_not_exactly_an_opened_secrets_is_left_whole() {
+        let within = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = within.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("secret"), "kept").unwrap();
+            folder
+        };
+        let names = ["backup", "1", "1-", "-1", "1-0-old", "1-0.bak", "a-0", "1-b"];
+        let mut kept: Vec<PathBuf> = names.iter().map(|name| folder(&format!("{PREFIX}{name}"))).collect();
+        let more = folder("provable-authority-1-1");
+        fs::write(more.join("notes"), "kept").unwrap();
+        let deeper = folder("provable-authority-1-2");
+        fs::create_dir(deeper.join(LOCK)).unwrap();
+        let linked = folder("provable-authority-1-3");
+        std::os::unix::fs::symlink(more.join("notes"), linked.join(LOCK)).unwrap();
+        kept.extend([more.clone(), deeper, linked]);
+        let link = within.path().join("provable-authority-1-5");
+        std::os::unix::fs::symlink(&kept[0], &link).unwrap();
+        let file = within.path().join("provable-authority-1-6");
+        fs::write(&file, "kept").unwrap();
+
+        remove_left(within.path(), Duration::ZERO, Duration::ZERO);
+        for folder in &kept {
+            assert_eq!(
+                fs::read(folder.join("secret")).unwrap(),
+                b"kept",
+                "{}",
+                folder.display()
+            );
+        }
+        assert_eq!(fs::read(more.join("notes")).unwrap(), b"kept");
+        assert!(fs::symlink_metadata(link).is_ok() && file.exists());
+    }
+
+    /// A pipe that nobody writes to is where a lock would be: opening it to read would wait
+    /// for ever, and no secret would be opened on the machine again.
+    #[test]
+    fn a_pipe_in_place_of_a_lock_is_waited_for_by_nobody() {
+        let within = tempfile::tempdir().unwrap();
+        let folder = within.path().join("provable-authority-1-0");
+        fs::create_dir(&folder).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(folder.join(LOCK)).status();
+        assert!(made.unwrap().success());
+        let (say, said) = std::sync::mpsc::channel();
+        let place = within.path().to_owned();
+        std::thread::spawn(move || {
+            remove_left(&place, Duration::ZERO, Duration::ZERO);
+            say.send(()).unwrap();
+        });
+        said.recv_timeout(Duration::from_secs(20))
+            .expect("it looked and went on");
+        assert!(folder.join(LOCK).exists());
     }
 }

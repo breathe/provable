@@ -606,6 +606,7 @@ name = "provable-trust"
 version = "0.0.0"
 dependencies = [
  "ml-dsa",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
