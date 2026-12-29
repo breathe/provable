@@ -1055,6 +1055,49 @@ not a line
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
     }
 
+    /// A run starts a command itself, or a holder that starts it. The step is the command and
+    /// what descends from it either way, with another step beside it, and what a holder does
+    /// is no step's.
+    #[test]
+    fn a_step_below_a_holder_is_its_command_and_not_the_holder() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"open","at_ms":101,"pid":10,"path":"/proc/10/fd","mode":"r"}
+{"kind":"fork","at_ms":102,"pid":11,"ppid":10}
+{"kind":"fork","at_ms":103,"pid":20,"ppid":1}
+{"kind":"open","at_ms":104,"pid":20,"path":"/etc/beside","mode":"r"}
+{"kind":"fork","at_ms":105,"pid":21,"ppid":20}
+{"kind":"open","at_ms":106,"pid":11,"path":"/etc/hosts","mode":"r"}
+{"kind":"fork","at_ms":107,"pid":12,"ppid":11}
+{"kind":"open","at_ms":108,"pid":12,"path":"/etc/below","mode":"r"}
+{"kind":"usage","at_ms":150,"over_ms":50,"cpu_us":3000000,"machine_cpu_us":3000000,"pids":[[10,1000000],[12,2000000]]}
+"#,
+        );
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+            hidden: None,
+        };
+        let of = |leader| {
+            let ran = Commanded {
+                leader: Some(leader),
+                ..alone(100, 200)
+            };
+            let (seen, _) = attributed(&said, 1, &ran, &places, 0, None);
+            let paths: Vec<String> = seen.paths.into_iter().map(|(path, _)| path).collect();
+            (
+                seen.processes,
+                seen.opens,
+                paths,
+                seen.used.map(|used| used.cpu_seconds),
+            )
+        };
+        let named = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+        assert_eq!(of(11), (2, 2, named(&["/etc/below", "/etc/hosts"]), Some(2.0)));
+        assert_eq!(of(20), (2, 1, named(&["/etc/beside"]), None));
+    }
+
     /// What was dropped is known to have been at some time between two counts: a step that ran
     /// in any part of it may have lost it, and one that ran before or after did not.
     #[test]

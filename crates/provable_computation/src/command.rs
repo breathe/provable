@@ -145,7 +145,7 @@ pub fn stop_when_left(run_dir: &Path, step: &str, job: Option<&str>) -> io::Resu
             detached::stop_left(job);
             (vec!["bootout"], true)
         }
-        (Left::Group(group), _) => provable_supervise::stop_left(group, Limits::default().grace)?,
+        (Left::Below(root), _) => provable_supervise::stop_left(root, Limits::default().grace)?,
     };
     let stopped = json!({
         "kind": "step",

@@ -4,8 +4,8 @@
 //! processes. Two things are exact. The system adds a process's processor time to its
 //! parent's when the parent waits for it, so the command itself, read once it has ended and
 //! before it is reaped, holds the time of every process that was waited for below it. On
-//! Linux the same is so of what was read from and written to disk, and a process whose
-//! parent went without waiting for it is waited for here, and added.
+//! Linux the same is so of what was read from and written to disk, and it is the command's
+//! holder that is read so, which waits for every process whose own parent did not.
 //!
 //! The rest is of the processes that were read: each at every reading while it runs, and,
 //! where the system says that a process ended (macOS), once more then. One that came and
@@ -39,19 +39,26 @@ impl Counts {
     fn own(&self) -> f64 {
         self.user + self.system
     }
+
+    /// What its children used alone: a holder is no part of the command it holds.
+    fn of_children(self) -> Counts {
+        Counts {
+            user: 0.0,
+            system: 0.0,
+            memory: 0,
+            ..self
+        }
+    }
 }
 
 /// Reads what a process and its descendants use, while they run.
 pub struct Meter {
     pub(crate) follower: Follower,
-    leader: i32,
+    root: i32,
     /// Each process read, as it was last.
     seen: BTreeMap<i32, Counts>,
     /// Those that ran at the newest reading.
     running: BTreeSet<i32>,
-    /// Those that ended and that no process of the command's waited for: what they used is
-    /// in no other's count.
-    unwaited: BTreeSet<i32>,
     used: Usage,
     read: Option<Instant>,
     /// What the whole machine does meanwhile.
@@ -59,10 +66,10 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Follow `leader`, a process of this user's, and what descends from it.
-    pub fn of(leader: i32) -> io::Result<Meter> {
+    /// Follow `root`, a process of this user's, and what descends from it.
+    pub fn of(root: i32) -> io::Result<Meter> {
         let mut meter = Meter::ready()?;
-        meter.follow(leader);
+        meter.follow(root);
         Ok(meter)
     }
 
@@ -70,20 +77,19 @@ impl Meter {
     pub(crate) fn ready() -> io::Result<Meter> {
         Ok(Meter {
             follower: Follower::new()?,
-            leader: 0,
+            root: 0,
             seen: BTreeMap::new(),
             running: BTreeSet::new(),
-            unwaited: BTreeSet::new(),
             used: Usage::default(),
             read: None,
             machine: None,
         })
     }
 
-    pub(crate) fn follow(&mut self, leader: i32) {
-        self.leader = leader;
-        self.follower.watch(leader);
-        self.machine = Some(Watch::begin(leader));
+    pub(crate) fn follow(&mut self, root: i32) {
+        self.root = root;
+        self.follower.watch(root);
+        self.machine = Some(Watch::begin(root));
     }
 
     /// Wait up to `timeout` for something to happen to a process, and read them all when a
@@ -105,20 +111,18 @@ impl Meter {
         self.read = Some(Instant::now());
         for (pid, counts) in self.follower.take_ended() {
             self.seen.insert(pid, counts);
-            if pid == self.leader {
+            if pid == self.root {
                 self.used.whole = true;
-            } else if follow::ENDED_UNWAITED {
-                self.unwaited.insert(pid);
             }
         }
         self.running.clear();
         let mut memory = 0;
-        for pid in self.follower.tree(self.leader) {
+        for pid in self.follower.tree() {
             // Once it has ended and is reaped, its number may be another process's.
-            if pid == self.leader && self.used.whole {
+            if pid == self.root && self.used.whole {
                 continue;
             }
-            if let Some(counts) = follow::read(pid) {
+            if let Some(counts) = self.counts(pid) {
                 memory += counts.memory;
                 self.seen.insert(pid, counts);
                 self.running.insert(pid);
@@ -128,17 +132,24 @@ impl Meter {
         self.add_up();
     }
 
+    /// What process `pid` has used of what is the command's.
+    fn counts(&self, pid: i32) -> Option<Counts> {
+        let counts = follow::read(pid)?;
+        let holds = follow::HELD && pid == self.root;
+        Some(if holds { counts.of_children() } else { counts })
+    }
+
     /// Take what is known of processes that have just ended, the last time this is asked.
     pub fn finish(&mut self) {
         self.follower.wait(Duration::ZERO);
         self.reading();
     }
 
-    /// Read the command itself, which has ended and is not reaped yet: what it says now is
+    /// Read the command's root, which has ended and is not reaped yet: what it says now is
     /// the last there is, and holds what every child it waited for used.
-    pub(crate) fn last_of_leader(&mut self) {
-        if let Some(counts) = follow::read(self.leader) {
-            self.seen.insert(self.leader, counts);
+    pub(crate) fn last_of_root(&mut self) {
+        if let Some(counts) = self.counts(self.root) {
+            self.seen.insert(self.root, counts);
             self.used.whole = true;
         }
         self.settle();
@@ -159,12 +170,11 @@ impl Meter {
         }
     }
 
-    /// The time and disk counts of the processes that run, of those that ended unwaited for,
-    /// and of the command itself.
+    /// The time and disk counts of the processes that run, and of the command's root.
     fn sums(&self) -> (f64, f64, u64, u64) {
-        let leader = self.used.whole.then_some(&self.leader);
+        let root = self.used.whole.then_some(&self.root);
         let (mut user, mut system, mut read, mut written) = (0.0, 0.0, 0, 0);
-        let each = self.running.iter().chain(&self.unwaited).chain(leader);
+        let each = self.running.iter().chain(root);
         for counts in each.filter_map(|pid| self.seen.get(pid)) {
             user += counts.user + counts.waited_user;
             system += counts.system + counts.waited_system;
@@ -182,7 +192,8 @@ impl Meter {
         used.user_seconds = used.user_seconds.max(user);
         used.system_seconds = used.system_seconds.max(system);
         used.memory_peak_bytes = used.memory_peak_bytes.max(used.memory_bytes);
-        used.processes = self.seen.len();
+        // The command is one, though it came and went before any reading.
+        used.processes = (self.seen.len() - usize::from(follow::HELD && self.seen.contains_key(&self.root))).max(1);
         if follow::WAITED_DISK {
             used.disk_read_bytes = used.disk_read_bytes.max(read);
             used.disk_written_bytes = used.disk_written_bytes.max(written);

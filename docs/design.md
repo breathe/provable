@@ -498,9 +498,10 @@ behave one way for a person and another for a machine.
 A run ends by stopping every process its command started and confirming that they are gone.
 Any process not confirmed gone makes the step uncertain, regardless of the command's exit
 status. Because a process can leave its process group, provable follows descendants too. On
-macOS, a process that forks and exits immediately can still escape tracking, so there
-"gone" means every observed process has exited. On Linux, a control group holds every
-descendant and can be confirmed empty.
+Linux a process of provable's own is above the command and becomes the parent of every
+process orphaned below it. It ends when none is left, which confirms it, and until then it
+keeps the command's locks. On macOS, a process that forks and exits immediately can still
+escape tracking, so there "gone" means every observed process has exited.
 
 ### A session has the shell its project has now
 

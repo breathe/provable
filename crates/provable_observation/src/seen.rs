@@ -93,6 +93,9 @@ impl Reached<'_> {
 /// make whole, which is told by that; none for one that is whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct How {
+    /// Whether it was the tree's top that did, which may be a command's holder and no part
+    /// of the command.
+    top: bool,
     look: bool,
     read: bool,
     write: bool,
@@ -106,10 +109,20 @@ struct How {
 #[derive(Debug, Default)]
 struct Tree {
     top: i64,
+    /// The first process the top made: the command, where the top is its holder.
+    first: Option<i64>,
     at_ms: i64,
     adopted: bool,
     processes: BTreeSet<i64>,
     reached: HashMap<String, Vec<(How, usize)>>,
+}
+
+impl Tree {
+    /// Whether the command `leader` is held by the top, and so is all of this tree but the
+    /// top.
+    fn holds(&self, leader: i64) -> bool {
+        leader != self.top && self.first == Some(leader)
+    }
 }
 
 /// Which part of it all is a step's ([`crate::observer::Commanded`]).
@@ -241,11 +254,11 @@ impl Seen {
         self.programs.remove(&pid);
         if let Some(tree) = tree {
             self.of.insert(pid, tree);
-            self.trees
-                .get_mut(&tree)
-                .expect("a process is of a tree that is kept")
-                .processes
-                .insert(pid);
+            let tree = self.trees.get_mut(&tree).expect("a process is of a tree that is kept");
+            if ppid == tree.top {
+                tree.first.get_or_insert(pid);
+            }
+            tree.processes.insert(pid);
             if let Some(program) = program {
                 self.programs.insert(pid, program);
             }
@@ -260,6 +273,7 @@ impl Seen {
             return;
         };
         let how = How {
+            top: reached.pid == tree.top,
             look: !reached.is_open(),
             read: reached.mode.contains('r'),
             write: reached.mode.contains('w'),
@@ -278,11 +292,12 @@ impl Seen {
         }
     }
 
-    /// A step's part of it: the process `root` started for its command, or with no leader
-    /// each it started while that `ran`; those descended from them; their opens, and of those
-    /// the ones under none of the step's own folders and not a device; those in the system's
-    /// folders counted apart. And what the step's processes opened or asked about inside
-    /// `inputs`, the folder its command works in, when one is given.
+    /// A step's part of it: its command, which `root` started or whose holder it did, or with
+    /// no leader each process it started while that `ran`; those descended from them; their
+    /// opens, and of those the ones under none of the step's own folders and not a device;
+    /// those in the system's folders counted apart. And what the step's processes opened or
+    /// asked about inside `inputs`, the folder its command works in, when one is given. What
+    /// a holder did is provable's doing and not the step's.
     ///
     /// What they did is given up with this: a step is asked about once.
     pub fn step(
@@ -294,18 +309,28 @@ impl Seen {
     ) -> (Observed, Within) {
         let its = |tree: &Tree| {
             (ran.started_ms..=ran.ended_ms).contains(&tree.at_ms)
-                && ran.leader.is_none_or(|leader| leader == tree.top && !tree.adopted)
+                && ran
+                    .leader
+                    .is_none_or(|leader| !tree.adopted && (leader == tree.top || tree.holds(leader)))
         };
         let (its, others) = std::mem::take(&mut self.trees)
             .into_iter()
             .partition::<BTreeMap<_, _>, _>(|(_, tree)| its(tree));
         self.trees = others;
-        let trees: Vec<Tree> = its.into_values().collect();
-        let processes: BTreeSet<i64> = trees.iter().flat_map(|tree| tree.processes.iter().copied()).collect();
-        for pid in &processes {
+        let mut trees: Vec<Tree> = its.into_values().collect();
+        for pid in trees.iter().flat_map(|tree| &tree.processes) {
             self.of.remove(pid);
             self.programs.remove(pid);
         }
+        for tree in &mut trees {
+            if ran.leader.is_some_and(|leader| tree.holds(leader)) {
+                tree.processes.remove(&tree.top);
+                tree.reached
+                    .values_mut()
+                    .for_each(|ways| ways.retain(|(how, _)| !how.top));
+            }
+        }
+        let processes: BTreeSet<i64> = trees.iter().flat_map(|tree| tree.processes.iter().copied()).collect();
         let mut within = Within {
             paths: BTreeSet::new(),
             whole: true,

@@ -89,6 +89,11 @@ fn an_actor_plays_its_part() {
             start("leaves_its_session");
             waits();
         }
+        "starts_a_daemon_and_stays" => {
+            start("leaves_its_session");
+            waits();
+            stays();
+        }
         "leaves_its_session" => {
             start("becomes_a_daemon");
             lingers();
@@ -191,8 +196,8 @@ fn a_command_does_not_have_its_callers_terminal() {
     assert_eq!(pid_in(&said), ended.group, "{ended:?}");
 }
 
-/// Commands run beside one another each keep their own exit. A thread that waits for the
-/// orphans of its command must not take the end of another's.
+/// Commands run beside one another each keep their own exit: no thread takes the end of
+/// another's command.
 #[test]
 fn commands_run_at_once_each_have_their_own_exit() {
     std::thread::scope(|scope| {
@@ -274,8 +279,14 @@ fn a_program_that_cannot_start_is_an_error() {
     assert!(run(Command::new("/nonexistent/program"), Limits::default(), &never).is_err());
 }
 
+/// What holds a run's processes here.
+const HOLDS: Containment = match cfg!(target_os = "macos") {
+    true => Containment::Followed,
+    false => Containment::Held,
+};
+
 /// A process that moves itself into a process group of its own (`setpgid`), as `cargo nextest`
-/// does with each test, is followed out of the group and stopped.
+/// does with each test, is stopped with the rest and named.
 #[test]
 fn a_job_in_its_own_group_is_followed_and_stopped() {
     let dir = tempfile::tempdir().unwrap();
@@ -285,49 +296,15 @@ fn a_job_in_its_own_group_is_followed_and_stopped() {
     let job = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::TimedOut);
     assert!(ended.gone, "{ended:?}");
-    if cfg!(target_os = "macos") {
-        assert_eq!(ended.containment, Containment::Followed);
-        let found = ended.outside.iter().find(|o| o.pid == job);
-        assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
-        assert!(!exists(job), "the job {job} in its own group is gone");
-    } else {
-        unfollowed(&ended, job, false);
-    }
-}
-
-/// Where processes are not followed out of the group (everywhere but macOS until cgroup v2):
-/// the run says the group alone held it, names nothing outside, and the escaped process is
-/// still running, so the test stops it.
-/// `apart` says that it made a session of its own, as a daemon does.
-fn unfollowed(ended: &Supervision, escaped: i32, apart: bool) {
-    assert_eq!(ended.containment, Containment::Group, "{ended:?}");
-    assert!(ended.outside.is_empty(), "{ended:?}");
-    let pid = Pid::from_raw(escaped).unwrap();
-    assert!(
-        rustix::process::test_kill_process(pid).is_ok(),
-        "{escaped} left the group and is not followed, so it still runs"
-    );
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    // Its parent has gone or goes soon, so on Linux it is this process's child. A later run
-    // waits for one in a session of its own; the others are the test's to wait for.
-    let started = Instant::now();
-    while rustix::process::test_kill_process(pid).is_ok() {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{escaped} was not waited for"
-        );
-        if apart {
-            run(sh("exit 0"), limits(None, 100), &AtomicBool::new(false)).unwrap();
-        } else {
-            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert_eq!(ended.containment, HOLDS);
+    let found = ended.outside.iter().find(|o| o.pid == job);
+    assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
+    assert!(!exists(job), "the job {job} in its own group is gone");
 }
 
 /// A daemon that leaves by the usual double fork and `setsid`, its starters exiting once the
-/// daemon is up, is followed, stopped and named as a stray. Each starter stays a moment after
-/// its fork: one that forks and exits before it is watched leaves its child unseen, which is
+/// daemon is up, is stopped and named as a stray. Each starter stays a moment after its fork:
+/// on macOS one that forks and exits before it is watched leaves its child unseen, which is
 /// the race `follow_macos` names and no test can hold.
 #[test]
 fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
@@ -338,16 +315,57 @@ fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
     let daemon = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::Exited);
     assert!(ended.gone, "{ended:?}");
-    if cfg!(target_os = "macos") {
-        assert!(ended.strays, "{ended:?}");
-        assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
-        assert!(!exists(daemon), "the daemon {daemon} is gone");
-    } else {
-        unfollowed(&ended, daemon, true);
-    }
+    assert!(ended.strays, "{ended:?}");
+    assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
+    assert!(!exists(daemon), "the daemon {daemon} is gone");
 }
 
-/// A process outside the group that ignores `SIGTERM` gets `SIGKILL`, like the group.
+/// Commands run beside one another each stop what they started themselves, and leave what
+/// another did, though none of it is in any command's group or session.
+#[test]
+fn a_command_stops_no_other_commands_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (waits, leaves) = (dir.path().join("waits"), dir.path().join("leaves"));
+    let over = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| run(actor("starts_a_daemon_and_stays", &waits), limits(None, 1000), &over).unwrap());
+        let daemon = pid_in(&waits);
+        let never = AtomicBool::new(false);
+        let ended = run(actor("starts_a_daemon", &leaves), limits(None, 1000), &never).unwrap();
+        assert!(ended.gone && !exists(pid_in(&leaves)), "{ended:?}");
+        assert!(ended.outside.iter().all(|o| o.pid != daemon), "{ended:?}");
+        let there = rustix::process::test_kill_process(Pid::from_raw(daemon).unwrap());
+        over.store(true, Ordering::SeqCst);
+        let other = other.join().unwrap();
+        assert!(
+            there.is_ok(),
+            "the other command's daemon runs until that command is stopped"
+        );
+        assert!(other.gone && !exists(daemon), "{other:?}");
+    });
+}
+
+/// Whoever ran a command was killed when the command had exited, and a daemon it started is
+/// in no group or session of the command's: a guard, which is told the holder and nothing
+/// else, still finds it and stops it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guard_stops_what_a_command_that_has_exited_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let mut meter = Meter::ready().unwrap();
+    let mut session = Session::start(&mut actor("starts_a_daemon", &pid_file)).unwrap();
+    let daemon = pid_in(&pid_file);
+    while !session.ended(&mut meter).unwrap() {
+        std::thread::sleep(POLL);
+    }
+    let (signals, gone) = stop_left(session.root(), Duration::from_secs(1)).unwrap();
+    assert_eq!((signals, gone), (vec!["TERM"], true));
+    assert!(!exists(daemon), "the daemon {daemon} is gone");
+    assert!(session.close(&mut meter));
+}
+
+/// A process outside the group that ignores `SIGTERM` gets `SIGKILL`, like the rest.
 #[test]
 fn a_process_outside_the_group_that_ignores_term_is_killed() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,13 +380,9 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
     .unwrap();
     let job = pid_in(&pid_file);
     assert!(ended.gone, "{ended:?}");
-    if cfg!(target_os = "macos") {
-        assert!(ended.strays, "{ended:?}");
-        assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
-        assert!(!exists(job));
-    } else {
-        unfollowed(&ended, job, false);
-    }
+    assert!(ended.strays, "{ended:?}");
+    assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
+    assert!(!exists(job));
 }
 
 const WORK_BYTES: usize = 64 << 20;
@@ -420,34 +434,34 @@ fn what_a_command_used_holds_what_its_children_did() {
 /// Whether a command has ended is asked twice, and the second time reaps it. One that ends
 /// between the two is not reaped there: it is read first, at the next look. Here the first
 /// answer is of a command that still runs, and the second would be of one that has ended.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_command_that_ends_between_two_questions_is_read_before_it_is_reaped() {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
     let own_group = |script: &str| {
         use std::os::unix::process::CommandExt;
         sh(script).process_group(0).spawn().unwrap()
     };
-    let id = |child: &Child| i32::try_from(child.id()).unwrap();
-    let (mut runs, mut ended) = (own_group("exec sleep 60"), own_group("exit 0"));
+    let id = |child: &std::process::Child| i32::try_from(child.id()).unwrap();
+    let (mut runs, ended) = (own_group("exec sleep 60"), own_group("exit 0"));
     let there = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
     waitid(WaitId::Pid(Pid::from_raw(id(&ended)).unwrap()), there).unwrap();
-    let mut tracked = Tracked {
-        meter: Meter::of(id(&ended)).unwrap(),
-        group: id(&runs),
-        outside: BTreeMap::new(),
-    };
-    let first = tracked.reaped(&mut ended).unwrap();
-    tracked.group = id(&ended);
-    let next = tracked.reaped(&mut ended).unwrap();
+    let command = id(&ended);
+    let mut meter = Meter::of(command).unwrap();
+    let mut session = Session::of(ended, id(&runs));
+    let first = session.ended(&mut meter).unwrap();
+    session.leader = command;
+    let next = session.ended(&mut meter).unwrap();
     runs.kill().unwrap();
     runs.wait().unwrap();
-    assert_eq!(first, None);
-    assert!(next.unwrap().success());
-    assert!(tracked.meter.usage().unwrap().whole);
+    assert!(!first && next);
+    assert!(session.status().unwrap().success());
+    assert!(meter.usage().unwrap().whole);
 }
 
 /// What a command used holds the work of a process that its parent did not wait for: the
 /// system adds a process's time to whoever waits for it, and a program that confines a
-/// command ends without. On Linux it is waited for here, so all of it is known.
+/// command ends without. On Linux the holder waits for it, so all of it is known.
 #[test]
 fn work_whose_parent_did_not_wait_for_it_is_in_what_was_used() {
     let dir = tempfile::tempdir().unwrap();
@@ -502,5 +516,7 @@ fn a_stopped_command_says_what_it_used() {
     let ended = run(sh("while :; do :; done"), limits(Some(600), 1000), &never).unwrap();
     assert_eq!(ended.reason, Reason::TimedOut);
     let used = ended.usage.unwrap();
-    assert!(used.user_seconds + used.system_seconds > 0.1, "{used:?}");
+    // How much of the time it had a processor is the machine's to say: a busy one gave it a
+    // sixth. A shell that only starts uses a few thousandths.
+    assert!(used.user_seconds + used.system_seconds > 0.02, "{used:?}");
 }

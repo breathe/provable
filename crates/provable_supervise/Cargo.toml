@@ -1,6 +1,6 @@
 [package]
 name = "provable-supervise"
-description = "Children as process groups, stopped and proven gone"
+description = "Commands and all they start, stopped and proven gone"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,12 +10,12 @@ license.workspace = true
 
 [dependencies]
 provable-steps.workspace = true
-rustix = { version = "1", features = ["event", "param", "process"] }
+rustix = { version = "1", features = ["event", "fs", "param", "process"] }
 serde.workspace = true
 signal-hook = "0.3"
 
-# The workspace forbids unsafe code. This crate denies it, except in `follow_macos` and
-# `machine_macos`, whose system calls have no safe wrapper that fits.
+# The workspace forbids unsafe code. This crate denies it, except in the modules that say
+# they hold some, whose system calls have no safe wrapper that fits.
 [lints.rust]
 unsafe_code = "deny"
 

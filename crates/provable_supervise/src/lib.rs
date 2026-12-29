@@ -1,16 +1,16 @@
-//! Children as process groups, stopped and proven gone.
+//! Commands and all they start, stopped and proven gone.
 //!
 //! [`run`] starts a command as the leader of a new session, which has no terminal, and so of
 //! a new process group, and waits for it, until it exits, a timeout passes or an interrupt
-//! flag is raised. Every run ends by stopping the group: `SIGTERM`, a grace period, then
-//! `SIGKILL`, until the system reports no process left in it. A command that exits and leaves
-//! processes behind in its group (strays) has them stopped the same way.
+//! flag is raised. Every run ends by stopping what the command started: `SIGTERM`, a grace
+//! period, then `SIGKILL`, until none of it is left. A command that exits and leaves
+//! processes behind (strays) has them stopped the same way, in its group or not.
 //!
-//! On macOS every process descending from the command is also followed with kqueue, in the
-//! group or not, so one that leaves it (`setsid`, `setpgid`, a job under job control) is
-//! stopped with the group, and a run is gone only when all of them are. A process that forks
-//! and exits before it is seen can still leave a child unseen: see `follow_macos`. Elsewhere
-//! the group is the unit, and [`Supervision::containment`] says which held a run.
+//! On Linux a process of provable's own, the holder, is above the command, and every process
+//! the command starts descends from it until that process ends: see `session_linux`. On macOS
+//! the group is stopped whole, and every process seen descending from the command is followed
+//! with kqueue. A process that forks and exits before it is seen can leave a child unseen
+//! there: see `follow_macos`. [`Supervision::containment`] says which held a run.
 //!
 //! None of that happens when the process that called [`run`] is killed. A [`Guard`] beside
 //! the command then stops it ([`stop_left`]), and the command itself holds what it was lent
@@ -21,14 +21,19 @@
 #[cfg(target_os = "macos")]
 #[path = "follow_macos.rs"]
 mod follow;
-#[cfg(not(target_os = "macos"))]
-#[path = "follow_none.rs"]
+#[cfg(target_os = "linux")]
+#[path = "follow_linux.rs"]
 mod follow;
 
 pub mod git;
 mod guard;
 mod machine;
 mod processor;
+#[cfg(target_os = "linux")]
+#[path = "session_linux.rs"]
+mod session;
+#[cfg(target_os = "macos")]
+#[path = "session_macos.rs"]
 mod session;
 mod usage;
 
@@ -37,19 +42,17 @@ pub use processor::{processor, system_version};
 pub use usage::Meter;
 
 use provable_steps::output::{MachineActivity, Usage};
-use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, test_kill_process_group, waitid,
-};
+use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process_group};
 use serde::Serialize;
 use session::Session;
 use std::collections::BTreeMap;
 use std::io;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long a run may take and how long a group gets between `SIGTERM` and `SIGKILL`.
+/// How long a run may take, and how long its processes get between `SIGTERM` and `SIGKILL`.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub timeout: Option<Duration>,
@@ -65,11 +68,11 @@ impl Default for Limits {
     }
 }
 
-/// Why the group was stopped.
+/// Why the command was stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    /// The leader exited; whatever it left in the group was stopped.
+    /// The leader exited; whatever it left was stopped.
     Exited,
     TimedOut,
     Interrupted,
@@ -79,8 +82,8 @@ pub enum Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Containment {
-    /// The process group alone: a process that leaves it is neither followed nor stopped.
-    Group,
+    /// A process above the command, from which all it started descends until it ends.
+    Held,
     /// The group, and every process seen descending from the command, in it or not. A
     /// process that forks and exits before it is seen can leave a child unseen.
     Followed,
@@ -110,7 +113,7 @@ pub struct Supervision {
     pub strays: bool,
     /// Processes outside the group that were stopped with it.
     pub outside: Vec<Outside>,
-    /// The signals sent to the group, in order: `TERM`, `KILL`.
+    /// The signals sent, in order: `TERM`, `KILL`.
     pub signals: Vec<&'static str>,
     /// What the command and the processes below it used, or nothing when none could be read.
     #[serde(skip)]
@@ -118,7 +121,8 @@ pub struct Supervision {
     /// How busy the whole machine was meanwhile, where the system says that.
     #[serde(skip)]
     pub activity: Option<MachineActivity>,
-    /// Whether the system reported no process left in the group, nor any followed one.
+    /// Whether nothing the command started is left: on Linux its holder said so, by ending;
+    /// on macOS no process is left in the group, nor any followed one.
     pub gone: bool,
 }
 
@@ -137,11 +141,11 @@ pub fn interrupt_flag() -> io::Result<Arc<AtomicBool>> {
 }
 
 const POLL: Duration = Duration::from_millis(20);
-/// How long a group may take to be reported gone after `SIGKILL`.
+/// How long processes may take to be gone after `SIGKILL`.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// Start `command` as the leader of a new session and process group, wait as [`Limits`] and
-/// `interrupted` allow, then stop the group and report how it ended. The error is why it
+/// `interrupted` allow, then stop all it started and report how it ended. The error is why it
 /// never started.
 pub fn run(command: Command, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
     run_telling(command, limits, interrupted, &mut |_| ())
@@ -155,20 +159,18 @@ pub fn run_telling(
     interrupted: &AtomicBool,
     told: &mut dyn FnMut(&Usage),
 ) -> io::Result<Supervision> {
-    let meter = Meter::ready()?;
-    let (mut child, session) = Session::start(&mut command)?;
+    let mut meter = Meter::ready()?;
+    let mut session = Session::start(&mut command)?;
     let group = session.leader();
+    meter.follow(session.root());
     let mut tracked = Tracked {
         meter,
-        group,
+        group: Some(group),
         outside: BTreeMap::new(),
     };
-    tracked.meter.follow(group);
     let started = Instant::now();
-    let mut status = None;
     let reason = loop {
-        if let Some(exited) = tracked.reaped(&mut child)? {
-            status = Some(exited);
+        if session.ended(&mut tracked.meter)? {
             break Reason::Exited;
         }
         if interrupted.load(Ordering::SeqCst) {
@@ -183,16 +185,14 @@ pub fn run_telling(
             told(&usage);
         }
     };
-    tracked.meter.follower.wait(Duration::ZERO);
     let strays = reason == Reason::Exited && tracked.remaining();
     // The leader must be reaped: until then it is a zombie, still in the group.
     let (signals, gone) = stop(&mut tracked, limits.grace, &mut |tracked| {
-        if status.is_none()
-            && let Ok(Some(exited)) = tracked.reaped(&mut child)
-        {
-            status = Some(exited);
-        }
+        let _ = session.ended(&mut tracked.meter);
     });
+    let status = session.status();
+    // A holder that was killed ended with no word of what it held.
+    let gone = session.close(&mut tracked.meter) && gone;
     // What the leader left was still ending when the leader was read.
     tracked.meter.settle();
     Ok(Supervision {
@@ -220,38 +220,21 @@ fn alive(group: i32) -> bool {
     !matches!(test_kill_process_group(pid), Err(rustix::io::Errno::SRCH))
 }
 
-/// The group, the processes followed from it, and those found outside it.
+/// The command's processes, its group where that is known, and those found outside it.
 struct Tracked {
     meter: Meter,
-    group: i32,
+    group: Option<i32>,
     outside: BTreeMap<i32, String>,
 }
 
 impl Tracked {
-    /// The leader's exit, once it has one, and it reaped. What it used is read between: the
-    /// system holds that for an ended process until it is reaped.
-    fn reaped(&mut self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
-        let leader = Pid::from_raw(self.group).expect("a process id is positive");
-        let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-        match waitid(WaitId::Pid(leader), ended) {
-            // It may end from here on: then it is read, and reaped, at the next look.
-            Ok(None) => return Ok(None),
-            Ok(Some(_)) => {
-                self.meter.follower.wait(Duration::ZERO);
-                self.meter.last_of_leader();
-            }
-            Err(_) => {}
-        }
-        child.try_wait()
-    }
-
     /// The followed processes still running outside the group, each named once found.
     fn outside_live(&mut self) -> Vec<i32> {
         let mut found = vec![];
         for pid in self.meter.follower.live() {
             let Some(raw) = Pid::from_raw(pid) else { continue };
             match getpgid(Some(raw)) {
-                Ok(group) if group.as_raw_nonzero().get() == self.group => {}
+                Ok(group) if Some(group.as_raw_nonzero().get()) == self.group => {}
                 Err(rustix::io::Errno::SRCH) => {}
                 _ => {
                     self.outside.entry(pid).or_insert_with(|| follow::name(pid));
@@ -262,20 +245,23 @@ impl Tracked {
         found
     }
 
-    /// Whether anything is left: the group, or a followed process outside it.
+    /// Whether anything is left: what the holder says, or else the group, or a followed
+    /// process outside it.
     /// What has ended is taken first: a process that is waited for here is in the group until
     /// it is.
     fn remaining(&mut self) -> bool {
         self.meter.follower.wait(Duration::ZERO);
-        alive(self.group) || !self.outside_live().is_empty()
+        let by_what_is_seen =
+            |tracked: &mut Tracked| tracked.group.is_some_and(alive) || !tracked.outside_live().is_empty();
+        self.meter.follower.any_left().unwrap_or_else(|| by_what_is_seen(self))
     }
 
     /// Send `signal` to the group and to each followed process outside it; whether any was
     /// sent. Exits are taken first, so a process that has gone is not signalled.
     fn signal(&mut self, signal: Signal) -> bool {
         self.meter.follower.wait(Duration::ZERO);
-        let group = Pid::from_raw(self.group).expect("a process id is positive");
-        let mut sent = alive(self.group) && kill_process_group(group, signal).is_ok();
+        let group = self.group.filter(|group| alive(*group)).and_then(Pid::from_raw);
+        let mut sent = group.is_some_and(|group| kill_process_group(group, signal).is_ok());
         for pid in self.outside_live() {
             let pid = Pid::from_raw(pid).expect("a live process id is positive");
             sent |= kill_process(pid, signal).is_ok();
@@ -284,16 +270,16 @@ impl Tracked {
     }
 }
 
-/// Stop the process group `group`, whose leader is not this process's child, and on macOS
-/// what descends from the leader out of the group: for a [`Guard`], once whoever ran the
-/// command is gone. The signals sent, and whether all of it was seen to end.
-pub fn stop_left(group: i32, grace: Duration) -> io::Result<(Vec<&'static str>, bool)> {
+/// Stop all of the command whose root is `root`, which is not this process's child: for a
+/// [`Guard`], once whoever ran the command is gone. The signals sent, and whether all of it
+/// was seen to end.
+pub fn stop_left(root: i32, grace: Duration) -> io::Result<(Vec<&'static str>, bool)> {
     let mut tracked = Tracked {
         meter: Meter::ready()?,
-        group,
+        group: (!follow::HELD).then_some(root),
         outside: BTreeMap::new(),
     };
-    tracked.meter.follow(group);
+    tracked.meter.follow(root);
     Ok(stop(&mut tracked, grace, &mut |_| ()))
 }
 
@@ -301,7 +287,8 @@ pub fn stop_left(group: i32, grace: Duration) -> io::Result<(Vec<&'static str>, 
 /// leader's exit when it is this process's to take.
 fn stop(tracked: &mut Tracked, grace: Duration, reap: &mut dyn FnMut(&mut Tracked)) -> (Vec<&'static str>, bool) {
     let mut signals = vec![];
-    let mut wait_gone = |tracked: &mut Tracked, limit: Duration| {
+    // `killing`: one that was started while the others were killed is killed at the next look.
+    let mut wait_gone = |tracked: &mut Tracked, limit: Duration, killing: bool| {
         let started = Instant::now();
         loop {
             reap(tracked);
@@ -312,6 +299,9 @@ fn stop(tracked: &mut Tracked, grace: Duration, reap: &mut dyn FnMut(&mut Tracke
                 return false;
             }
             tracked.meter.wait(POLL);
+            if killing {
+                tracked.signal(Signal::KILL);
+            }
         }
     };
     if !tracked.remaining() {
@@ -320,13 +310,13 @@ fn stop(tracked: &mut Tracked, grace: Duration, reap: &mut dyn FnMut(&mut Tracke
     if tracked.signal(Signal::TERM) {
         signals.push("TERM");
     }
-    if wait_gone(tracked, grace) {
+    if wait_gone(tracked, grace, false) {
         return (signals, true);
     }
     if tracked.signal(Signal::KILL) {
         signals.push("KILL");
     }
-    let gone = wait_gone(tracked, KILL_WAIT);
+    let gone = wait_gone(tracked, KILL_WAIT, true);
     (signals, gone)
 }
 

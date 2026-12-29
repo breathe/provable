@@ -847,7 +847,7 @@ impl Step<'_> {
         match came {
             CameTo::LeftRunning => {
                 let group = supervision.group;
-                let why = format!("left processes in group {group} that could not be stopped");
+                let why = format!("left processes, started by {group}, that could not be stopped");
                 return stopped(State::Uncertain, "not_stopped", why);
             }
             CameTo::Stopped(Stopped::TimedOut) => {

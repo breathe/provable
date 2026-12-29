@@ -25,7 +25,7 @@ pub struct Spec {
     /// is the check's kept source tree.
     #[serde(default)]
     pub cache: Vec<String>,
-    /// Seconds the command may run before its process group is stopped.
+    /// Seconds the command may run before all it started is stopped.
     #[serde(default)]
     pub timeout: Option<u64>,
     /// The slot whose kept tree and folders the check uses: shared by checks that name the

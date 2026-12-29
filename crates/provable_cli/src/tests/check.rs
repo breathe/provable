@@ -934,9 +934,9 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
     assert_eq!(slow.cause.as_ref().unwrap().code, "timed_out");
     assert_eq!(slow.output["supervision"]["reason"], "timed_out");
     assert_eq!(slow.output["supervision"]["gone"], true);
-    // How the run was held is in its record: followed with kqueue on macOS, the group
-    // alone elsewhere.
-    let containment = if cfg!(target_os = "macos") { "followed" } else { "group" };
+    // How the run was held is in its record: followed with kqueue on macOS, below a holder
+    // on Linux.
+    let containment = if cfg!(target_os = "macos") { "followed" } else { "held" };
     assert_eq!(slow.output["supervision"]["containment"], containment);
     assert!(
         gone(&first, "a_slow"),

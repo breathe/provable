@@ -6,8 +6,7 @@
 //! watched process has its children listed too. What remains is a race: a process that
 //! forks and exits before it is watched leaves its child to `launchd`, unseen.
 //!
-//! The system calls here have no safe wrapper that fits, so this module holds `unsafe`
-//! code. The only other that does is `machine_macos`.
+//! The system calls here have no safe wrapper that fits, so this module holds `unsafe` code.
 #![allow(unsafe_code)]
 
 use rustix::buffer::spare_capacity;
@@ -49,14 +48,15 @@ const MOST_CHILDREN: usize = 4096;
 
 pub const CONTAINMENT: Containment = Containment::Followed;
 
+/// The root of a command's processes is the command.
+pub const HELD: bool = false;
+
 /// How often the processes are read. A reading takes about a microsecond a process here, and
 /// what one used since its last is lost when its parent takes its exit first.
 pub const EVERY: Duration = Duration::from_millis(20);
 
 /// A process's disk counts are its own alone, whatever it waited for.
 pub const WAITED_DISK: bool = false;
-/// The end of every process followed is told, most of them waited for by their parents.
-pub const ENDED_UNWAITED: bool = false;
 
 /// Every process seen, by id, and whether it has exited.
 pub struct Follower {
@@ -147,9 +147,14 @@ impl Follower {
         std::mem::take(&mut self.ended)
     }
 
-    /// The processes that run, of those followed from `leader`.
-    pub fn tree(&self, _leader: i32) -> Vec<i32> {
+    /// The processes that run, of those followed.
+    pub fn tree(&self) -> Vec<i32> {
         self.live()
+    }
+
+    /// Nothing here says that for certain: it is judged by the processes seen.
+    pub fn any_left(&self) -> Option<bool> {
+        None
     }
 
     /// The processes seen that have not exited.
