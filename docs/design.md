@@ -894,7 +894,9 @@ lands.
 - **What could not be published is reported before anything runs.** A commit off the line
   of its channel, or of the branch it lands on, cannot advance them no matter how its
   checks end. If the target lands commits, that ends the run at its start and names what to
-  merge. If it does not, this is a warning and the commit is still judged.
+  merge. If it does not, this is a warning and the commit is still judged. A gate that waits
+  for another machine goes on asking, and ends its wait the same way once the branch has
+  moved to another line or the channel has gone past the commit.
 - **Each try is on record from its start.** An admission states what is true of a commit;
   an attempt records what became of trying—that it is still going, how it ended, or that it
   was cut short. Each run made for it names the attempt as the run begins, so its work can

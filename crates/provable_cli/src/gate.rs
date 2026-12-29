@@ -156,6 +156,9 @@ pub struct Caller<'a> {
     /// Raised, it ends a wait for another machine with an error: nothing is judged or
     /// published. A gate that waits for nobody runs to its end.
     pub stop: Option<&'a AtomicBool>,
+    /// Asked now and then while the gate waits for another machine: whether the commit could
+    /// no longer be published. That ends the wait as `stop` does.
+    pub overtaken: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 /// Judge the commit, and publish it where that admits it.
@@ -325,7 +328,7 @@ struct Opened<'a> {
 fn opened<T>(
     nix: &dyn Nix,
     options: &GateOptions,
-    stop: Option<&AtomicBool>,
+    caller: Caller,
     then: impl FnOnce(Opened, &runs::Subject) -> Result<T, String>,
 ) -> Result<T, String> {
     let subject = asked_of(nix, options)?;
@@ -365,7 +368,9 @@ fn opened<T>(
     let elsewhere = Elsewhere {
         nix,
         options,
-        stop,
+        stop: caller.stop,
+        overtaken: caller.overtaken,
+        asked_at: None,
         target,
         commit,
         local_system: &local_system,
@@ -403,7 +408,8 @@ fn opened<T>(
 /// of yet. The gate finds the request standing. Whether this made one: a request that stood
 /// already is not this one's to withdraw.
 pub fn ask_ahead(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
-    opened(nix, options, None, |Opened { mut gate, checked, .. }, _| {
+    let alone = Caller::default();
+    opened(nix, options, alone, |Opened { mut gate, checked, .. }, _| {
         let lacked = gate.elsewhere.lacking(&checked.0);
         if lacked.is_empty() {
             return Ok(false);
@@ -427,9 +433,11 @@ pub fn judge(
     nix: &dyn Nix,
     options: &GateOptions,
     request: Option<&str>,
-    Caller { stop, .. }: Caller,
+    caller: Caller,
 ) -> Result<GateReport, String> {
-    opened(nix, options, stop, |opened, subject| decided(opened, subject, request))
+    opened(nix, options, caller, |opened, subject| {
+        decided(opened, subject, request)
+    })
 }
 
 /// Wait for what other machines are to prove, decide, and record the answer.

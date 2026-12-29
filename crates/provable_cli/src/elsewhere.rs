@@ -123,6 +123,10 @@ fn refused_here(state: &Path, target: &str, commit: &str, answer: &crate::shared
         })
 }
 
+/// How often a gate that waits asks whether its commit could still be published: it is asked
+/// of a remote, and the wait it may end is of minutes.
+const STILL: Duration = Duration::from_secs(30);
+
 /// Wait `long` before the next look for what `system` makes, unless told to stop.
 fn pause(long: std::time::Duration, system: &str, stop: Option<&AtomicBool>) -> Result<(), String> {
     let until = std::time::Instant::now() + long;
@@ -286,6 +290,9 @@ pub(crate) struct Elsewhere<'a> {
     pub nix: &'a dyn Nix,
     pub options: &'a GateOptions,
     pub stop: Option<&'a AtomicBool>,
+    /// See [`crate::gate::Caller`]; and when that was last asked.
+    pub overtaken: Option<&'a (dyn Fn() -> bool + Sync)>,
+    pub asked_at: Option<Instant>,
     pub target: &'a provable_judgement::declared::Target,
     pub commit: &'a str,
     pub local_system: &'a str,
@@ -305,6 +312,22 @@ pub(crate) struct Elsewhere<'a> {
 }
 
 impl Elsewhere<'_> {
+    /// Whether there is still something to wait for: an error once the commit could not be
+    /// published whatever another machine answers.
+    fn still(&mut self) -> Result<(), String> {
+        if self.asked_at.is_some_and(|at| at.elapsed() < STILL) {
+            return Ok(());
+        }
+        self.asked_at = Some(Instant::now());
+        match self.overtaken.is_some_and(|overtaken| overtaken()) {
+            true => Err(
+                "the commit could no longer be published, so it was not judged and no other machine is waited for"
+                    .into(),
+            ),
+            false => Ok(()),
+        }
+    }
+
     /// The systems, but this machine's, that a check in `checked` lacks a pass of.
     pub fn lacking(&self, checked: &[Requirement]) -> Vec<String> {
         let mut systems: Vec<String> = checked
@@ -395,6 +418,7 @@ impl Elsewhere<'_> {
         let Some(place) = self.place.filter(|_| !self.wait.is_zero() && !lacked.is_empty()) else {
             return Ok((checked, passed));
         };
+        self.still()?;
         let asked = self.ask(&lacked);
         self.say_wait(
             &format!("no pass is shared for a check of {}", lacked.join(", ")),
@@ -415,6 +439,7 @@ impl Elsewhere<'_> {
                 }
                 break;
             }
+            self.still()?;
             pause(self.options.wait_poll.min(self.wait), &lacked.join(" and "), self.stop)?;
             // Judged again while the wait lasts: what is shared is read anew each time.
             (checked, passed) = judging.checks()?;
@@ -450,19 +475,22 @@ impl Elsewhere<'_> {
         if system == self.local_system || self.wait.is_zero() || !lacks() {
             return Ok(None);
         }
+        self.still()?;
         let asked = self.ask(&[system.to_owned()]);
         self.say_wait(&format!("the binary cache lacks a build for {system}"), &asked);
         let began = Instant::now();
         // As for passes: what that machine says is unmet there is not coming. Its answer
         // follows its builds, so they are looked for once more after it.
         let nth = self.next_answer(system);
+        let (place, target, commit) = (self.place, &self.options.target, self.commit);
         let refusal = || {
-            let answers = self.place?.answers(&self.options.target, self.commit, system).ok()?;
+            let answers = place?.answers(target, commit, system).ok()?;
             let last = answers.last().filter(|_| answers.len() >= nth)?;
             (!last.unmet.is_empty()).then(|| last.said())
         };
         let (mut held, mut said) = (false, None);
         while !held && said.is_none() && self.began.elapsed() < self.wait {
+            self.still()?;
             pause(self.options.wait_poll.min(self.wait), system, self.stop)?;
             said = refusal();
             held = !lacks();

@@ -234,26 +234,39 @@ fn to_land(flake: &Path, land: &provable_judgement::declared::Land, commit: &str
     }
 }
 
-/// A commit off the line of what it is to move: of its channel, or of the branch it lands on.
-/// However it is judged, neither could then name it.
+/// A commit off the line of what it is to move: of its channel, or of the branch it lands on,
+/// or one that its channel has gone past. However it is judged, neither could then name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffLine {
     /// Each ref the commit is off the line of, and the commit it names.
     pub refs: Vec<(String, String)>,
     /// The commits to merge, after which it is on every line: one, where a ref's commit is
-    /// already in another's.
+    /// already in another's. None where the channel names a later commit, which has this one.
     pub merge: Vec<String>,
 }
 
 impl OffLine {
     pub fn said(&self) -> String {
         let refs: Vec<String> = self.refs.iter().map(|(at, tip)| format!("{at} is at {tip}")).collect();
-        format!(
-            "{}, and this commit is on another line: merge {} first",
-            refs.join(", "),
-            self.merge.join(" and ")
-        )
+        let refs = refs.join(", ");
+        match self.merge.is_empty() {
+            true => format!("{refs}, a later commit that has this one, so nothing is left to admit"),
+            false => format!(
+                "{refs}, and this commit is on another line: merge {} first",
+                self.merge.join(" and ")
+            ),
+        }
     }
+}
+
+/// Whether the channel of `target`, as this checkout has it, names a later commit than
+/// `commit`, one that has it.
+pub fn gone_past(flake: &Path, target: &str, commit: &str) -> Option<OffLine> {
+    let (_, named) = current(flake, target).ok()??;
+    (named.commit != commit && has(flake, &named.commit) && is_after(flake, commit, &named.commit)).then(|| OffLine {
+        refs: vec![(reference(target), named.commit)],
+        merge: vec![],
+    })
 }
 
 /// Whether `commit` is off the line of the channel `target` moves, or of the branch it lands

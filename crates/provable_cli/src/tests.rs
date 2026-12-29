@@ -927,6 +927,11 @@ fn builds(
 fn run_in(dir: &Path, program: &str, args: &[&str]) -> String {
     let output = std::process::Command::new(program)
         .args(args)
+        // Git makes up an identity from the host's name where it can, so a commit made
+        // without one would pass on one machine and fail on another.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "user.useConfigOnly")
+        .env("GIT_CONFIG_VALUE_0", "true")
         .current_dir(dir)
         .output()
         .unwrap();
