@@ -654,3 +654,54 @@ fn each_step_of_an_admission_is_on_record() {
             .all(|step| step.started.is_none() && blocked_by(step) == "checks")
     );
 }
+
+/// A build a target requires is outstanding until the binary cache holds it, by what the gate
+/// asks: one that was there at an earlier commit says so, and a cache that cannot be asked is
+/// not one that lacks it.
+#[test]
+fn a_required_build_is_due_until_the_cache_holds_it() {
+    use crate::outstanding::{passed, said};
+    let place = Place::new();
+    let gate = crate::gate::GateOptions {
+        cache: place.options.binary_cache.clone(),
+        cache_root: place.options.cache.root.clone(),
+        ..plain_gate_options(&place.repo, &place.state)
+    };
+    let due = || {
+        let due = crate::outstanding::outstanding(&place.nix, &gate).unwrap();
+        (said("main", &due), passed(&due))
+    };
+    let first =
+        |commit: &str, held| format!("main at {commit}: the binary cache holds {held} of the 1 builds it requires");
+    let [one, two] = [&place.commits[0], &place.commits[1]];
+    assert_eq!(place.admit("one", 0).unwrap().found.came, Came::Admitted);
+    assert_eq!(due(), (vec![first(one, 1)], Some(true)));
+
+    // The next commit makes another output, which the cache lacks.
+    *place.nix.head.borrow_mut() = Some(two.clone());
+    let out = Path::new(place.nix.store()).join("tool-two").display().to_string();
+    let builds = |change: &dyn Fn(&mut provable_judgement::declared::Builds)| {
+        change(place.nix.builds.borrow_mut().as_mut().unwrap());
+    };
+    builds(&|builds| builds.entries[0].outputs = [("out".to_owned(), out.clone())].into());
+    let lacks = format!(
+        "due here: build tool (test-system); was built one commit ago, at {}",
+        &one[..12]
+    );
+    assert_eq!(due(), (vec![first(two, 0), lacks], Some(false)));
+    place.nix.cached.borrow_mut().insert(out);
+    assert_eq!(due(), (vec![first(two, 1)], Some(true)));
+
+    // Nothing says what its builds are.
+    *place.nix.builds.borrow_mut() = None;
+    let (lines, all) = due();
+    assert_eq!(all, None, "{lines:#?}");
+    assert!(
+        lines[1].starts_with("not known: build tool (test-system, which runs here too)"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[2].starts_with("could not look: the builds of test-system: "),
+        "{lines:#?}"
+    );
+}

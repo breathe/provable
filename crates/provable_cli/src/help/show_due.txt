@@ -1,10 +1,11 @@
-Says where each check a target requires of a commit stands. It judges as the gate does, from
-the passes here and those shared, and runs nothing. It reads the requests that stand where
-the target's channel is published.
+Says where each check and build a target requires of a commit stands. It judges as the gate
+does, from the passes here, those shared and what the binary cache holds, and runs nothing.
+It reads the requests that stand where the target's channel is published.
 
-Those that have passed are counted. Each other is:
+Checks that have passed, and builds the binary cache holds, are counted. Each other is:
 
-  due here    of this machine's system: `provable prove` runs it
+  due here    of this machine's system: `provable prove` runs it, and with --builds makes a
+              build
   not asked   of another system, and nobody has asked for it (`provable ask`)
   not known   of another system, and what would say more could not be read: why is at
               the end
@@ -14,7 +15,8 @@ Those that have passed are counted. Each other is:
   refused     a machine answered that it does not pass there, and why
 
 and says how many commits ago it last passed, by an admission or a machine's answer. One
-that a machine of this system has, or refused, can be run here too, and is said to be.
+that a machine of this system has, or refused, can be run here too, and is said to be. A
+request that names checks asks for no build.
 
   TARGET                  The target
   --rev COMMIT            The commit. Default: HEAD
@@ -24,6 +26,4 @@ that a machine of this system has, or refused, can be run here too, and is said 
   --public-key KEY        A key that what is in the cache may be signed by
   --authority NAME=FILE   How this machine has an authority
 
-The builds a target requires are not looked at.
-
-Exit status: 0 when every check has passed; 1 when one has not; 2 when it cannot be told.
+Exit status: 0 when none is outstanding; 1 when one is; 2 when it cannot be told.

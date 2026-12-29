@@ -604,40 +604,39 @@ struct Gate<'a> {
     elsewhere: Elsewhere<'a>,
 }
 
-impl Gate<'_> {
-    /// Whether the binary cache holds what `entry` makes, wholly there and signed.
-    fn is_held(
-        &self,
-        entry: &provable_judgement::declared::Entry,
-        cache: &crate::binary_cache::BinaryCache,
-    ) -> Result<(), String> {
-        if entry.drv != entry.drv_without_revision {
-            return Err("it reads the flake's revision or time".to_owned());
-        }
-        let outputs: Vec<String> = entry.outputs.values().cloned().collect();
-        let missing = self
-            .nix
-            .cache_missing(&cache.url, &outputs, cache.reads.as_ref())
-            .map_err(|error| format!("the binary cache could not be asked: {error}"))?;
-        if !missing.is_empty() {
-            // A store that refuses the key answers as one that lacks the path.
-            let refuses = cache.reads.as_ref().map(|reads| {
-                format!(
-                    " (or it did not let this machine read as {}: a store that refuses a key says the same)",
-                    reads.used()
-                )
-            });
-            return Err(format!(
-                "the binary cache {} lacks {missing:?}; run provable prove --builds{}",
-                cache.url,
-                refuses.unwrap_or_default()
-            ));
-        }
-        self.nix
-            .read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
-            .map_err(|error| format!("the binary cache's copy does not verify: {error}"))
+/// Whether the binary cache holds what `entry` makes, wholly there and signed, or why it does
+/// not. An error when the cache could not be asked.
+pub(crate) fn is_held(
+    nix: &dyn Nix,
+    entry: &provable_judgement::declared::Entry,
+    cache: &crate::binary_cache::BinaryCache,
+) -> Result<Result<(), String>, String> {
+    if entry.drv != entry.drv_without_revision {
+        return Ok(Err("it reads the flake's revision or time".to_owned()));
     }
+    let outputs: Vec<String> = entry.outputs.values().cloned().collect();
+    let missing = nix
+        .cache_missing(&cache.url, &outputs, cache.reads.as_ref())
+        .map_err(|error| format!("the binary cache could not be asked: {error}"))?;
+    if !missing.is_empty() {
+        // A store that refuses the key answers as one that lacks the path.
+        let refuses = cache.reads.as_ref().map(|reads| {
+            format!(
+                " (or it did not let this machine read as {}: a store that refuses a key says the same)",
+                reads.used()
+            )
+        });
+        return Ok(Err(format!(
+            "the binary cache {} lacks {missing:?}; run provable prove --builds{}",
+            cache.url,
+            refuses.unwrap_or_default()
+        )));
+    }
+    let copy = nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref());
+    Ok(copy.map_err(|error| format!("the binary cache's copy does not verify: {error}")))
+}
 
+impl Gate<'_> {
     /// What the builds the target requires come to, of every system: a required build of
     /// another system is made on a machine of that system, and waited for.
     fn built(&mut self) -> Result<Built, String> {
@@ -681,7 +680,7 @@ impl Gate<'_> {
             // Every declared entry is looked at, so the lock can be written when all are held.
             let mut held = BTreeMap::new();
             for entry in &builds.entries {
-                let status = self.is_held(entry, &cache);
+                let status = is_held(self.nix, entry, &cache).and_then(|held| held);
                 let declared = builds.binary_cache.as_ref();
                 let entry_held = status.clone().map(|()| Held {
                     entry: entry.clone(),

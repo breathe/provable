@@ -8,27 +8,23 @@ work planned. An entry is removed once it is built.
 
 1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
    does not say so, is not seen.
-2. **Everything a machine does is a step of one schedule.** Build entries, takes and
-   deployments are not. A run does not record the steps its checks resolved to.
-   `provable show due` leaves out a target's builds, and `provable deploy NAME` is still two
-   commands (`deploy want`, `deploy run`).
-3. **A check that became slower is reported, with the commit it began at.** A change in a
+2. **A check that became slower is reported, with the commit it began at.** A change in a
    metric is reported only for a commit that claims it. A measurement names its check but
    not the build or deployment it measured. A contradiction found after a commit was
    admitted is not recorded against it.
-4. **On Linux a control group holds what a command starts.** A process that leaves its
+3. **On Linux a control group holds what a command starts.** A process that leaves its
    process group is not followed, and can go on after provable is killed and its locks are
    free.
-5. **A failure is explained by what changed.** It is not compared with the last success, and
+4. **A failure is explained by what changed.** It is not compared with the last success, and
    a changed shell is reported without what changed in it. A deployment that is in place but
    not verified is not reported as such.
-6. **An update of provable reruns only what it changed.** Every test of a Rust project
+5. **An update of provable reruns only what it changed.** Every test of a Rust project
    that uses one of provable's crates by commit runs again at each update, because its
    binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
    compile time are specific to their checkout.
-7. **Restarting a service** works on macOS only, and its verify does not check that the
+6. **Restarting a service** works on macOS only, and its verify does not check that the
    build that is running is the one expected.
-8. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
+7. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
    a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
@@ -40,6 +36,9 @@ it is being changed for one of the reasons above, not for its own sake.
 | What | When |
 |---|---|
 | Preparing and giving back a simulator (a check that needs one does it in its own script) | A second check needs one |
+| A run that records the steps its checks resolved to, and what each follows and holds | A step's own account of what it waited for and ran beside does not explain a slow run |
+| Build entries that are made side by side. In December 2026 that would have shortened two runs, by 5 minutes and by 2 | Runs often make several entries that each take minutes |
+| Deployments that take a turn among the machine's jobs. They start at once, whatever runs | One slows or breaks a check that runs beside it |
 | Trying a take again once this machine runs the newer provable that wrote a pass it could not read | One is held for that |
 | Checks on a device that name the device in their pass | A device check exists that is not tied to one phone |
 | Keeping compiled shaders between checks on Linux. On 2026-12-26 compiling them cost one test 1 second of 31, and another nothing | A check spends a noticeable share of its time on it |
