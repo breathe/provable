@@ -36,6 +36,9 @@ from the input's repository move too, when they changed, and Cargo, in the flake
 development shell, adds to Cargo.lock what they newly use. The commit names the commits it
 brings and their claims.
 
+No take is made when the input's channel says that the commit it admitted gives the same as
+the one the lock has: the same offers and packages, and other outputs made of the same code.
+
 A commit of the input that was refused is held: it is not tried again until the channel or
 the branch moves. A take that was interrupted, or could not be pushed, is tried again the
 next time. `provable show taken INPUT` says how takes ended.

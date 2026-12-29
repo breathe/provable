@@ -424,6 +424,14 @@ pub fn take(taking: &provable_cli::take::TakeOptions, mut options: AdmitOptions)
             );
             Ok(ExitCode::SUCCESS)
         }
+        Took::Same { commit, locked } => {
+            println!(
+                "provable take: {} stays at {locked}: its channel admitted {commit}, which gives the same; nothing \
+                         to take",
+                taking.input
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         Took::Held(before) => {
             println!(
                 "provable take: {} is held at {}: {} was tried at {} from this commit of {} ({}) and ended {}: {}. \

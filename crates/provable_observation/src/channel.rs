@@ -92,6 +92,23 @@ impl Channel {
         plain(self) == plain(other)
     }
 
+    /// Whether whoever uses this channel gets the same from this commit as from `other`'s: the
+    /// same paths offered, the same packages, and other outputs made of the same code. Without
+    /// a source on both sides that is not known, and the answer is no.
+    pub fn gives_as(&self, other: &Channel) -> bool {
+        let offered = |channel: &Channel| -> BTreeSet<(String, String, String)> {
+            let of = |(system, gives): (&String, &System)| {
+                let named = gives.offers.iter();
+                let path = |(name, offer): (&String, &Offer)| (system.clone(), name.clone(), offer.path().clone());
+                named.map(path).collect::<Vec<_>>()
+            };
+            channel.systems.iter().flat_map(of).collect()
+        };
+        let made_of = |source: &Source| (source.code.clone(), source.outputs.clone(), source.packages.clone());
+        let (this, that) = (self.source.as_ref().map(made_of), other.source.as_ref().map(made_of));
+        this.is_some() && this == that && offered(self) == offered(other)
+    }
+
     /// The record's bytes, as `channel.json` holds them.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         project::encode(self)
@@ -242,6 +259,40 @@ pub fn names_at(repository: &Path, at: &str) -> Result<Names, String> {
     serde_json::from_slice(&record).map_err(|e| format!("{FILE} of {at}: {e}"))
 }
 
+/// Whether two commits of a channel give whoever uses it the same ([`Channel::gives_as`]). A
+/// record that is not there, or that this provable cannot read, is no such answer.
+pub fn give_the_same(repository: &Path, one: &str, other: &str) -> bool {
+    let read = |at: &str| Channel::decode(&file_at(repository, at, FILE).ok()?).ok();
+    matches!((read(one), read(other)), (Some(one), Some(other)) if one.gives_as(&other))
+}
+
+/// Whether a lock that has `locked`, a commit of the channel of `target` or one it admitted,
+/// gives the same as the channel's commit `now`.
+pub fn gives_nothing_new(repository: &Path, target: &str, locked: &str, now: &str) -> bool {
+    let of_channel = has(repository, locked) && file_at(repository, locked, FILE).is_ok();
+    let at = match of_channel {
+        true => Some(locked.to_owned()),
+        false => move_to(repository, target, now, locked).ok().flatten(),
+    };
+    at.is_some_and(|at| give_the_same(repository, &at, now))
+}
+
+/// The newest move of the channel of `target`, up to its commit `tip`, that named `commit`.
+fn move_to(repository: &Path, target: &str, tip: &str, commit: &str) -> Result<Option<String>, String> {
+    // A move's message names its commit; its record is what is believed.
+    let said = format!("{target} at {commit}");
+    let moves = git(
+        repository,
+        &["log", "--format=%H", "--fixed-strings", "--grep", &said, tip],
+    )?;
+    for at in moves.lines() {
+        if names_at(repository, at)?.commit == commit {
+            return Ok(Some(at.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// What a target's channel says of one commit, read from the repository holding `flake`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
@@ -302,17 +353,7 @@ fn named_in(
     commit: &str,
     keys: &[String],
 ) -> Result<Named, String> {
-    // A move's message names its commit; its record is what is believed.
-    let said = format!("{target} at {commit}");
-    let moves = git(flake, &["log", "--format=%H", "--fixed-strings", "--grep", &said, tip])?;
-    let mut moved = None;
-    for at in moves.lines() {
-        if names_at(flake, at)?.commit == commit {
-            moved = Some(at);
-            break;
-        }
-    }
-    let Some(at) = moved else {
+    let Some(at) = move_to(flake, target, tip, commit)? else {
         return Ok(Named {
             names: now,
             at: tip.to_owned(),
@@ -321,15 +362,15 @@ fn named_in(
         });
     };
     let pinned = Pinned::of(keys);
-    let signer = pinned.signer(flake, at)?;
+    let signer = pinned.signer(flake, &at)?;
     // The second signature, where a pinned key asks for one: by a pinned key, over this
     // commit's record and flake.
-    let cosigner = cosigned_by(flake, target, at, &pinned)?;
+    let cosigner = cosigned_by(flake, target, &at, &pinned)?;
     Ok(Named {
         names: commit.to_owned(),
-        at: at.to_owned(),
         signed: signer.is_some() && (cosigner.is_some() || pinned.cosign.is_empty()),
         signed_by: signer.into_iter().chain(cosigner.map(|(key, _)| key)).collect(),
+        at,
     })
 }
 

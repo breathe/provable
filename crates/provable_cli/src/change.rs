@@ -16,6 +16,7 @@ use crate::brought::{Brought, Fetched};
 use crate::detached::escaped;
 use provable_judgement::{Admission, differed_said};
 use provable_observation::admissions;
+use provable_observation::channel::give_the_same;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::short;
 use provable_steps::take::Differed;
@@ -261,11 +262,13 @@ fn moves(repository: &Path, target: &str, reference: &str) -> Result<Vec<Move>, 
 }
 
 /// Where `other` is beside `commit` among the commits the channel has named, newest first:
-/// the same, after it, before it, or not one the channel named.
+/// the same, after it, before it but giving whoever uses it the same, before it, or not one
+/// the channel named.
 #[derive(PartialEq)]
 enum Beside {
     Same,
     After,
+    Alike,
     Before,
     Elsewhere,
 }
@@ -284,12 +287,13 @@ fn beside(order: &[&str], commit: &str, other: &str) -> Beside {
 
 /// A deployment's standing with a commit beside the change's: `theirs` is the commit it
 /// wants, or the one of this repository's which that brings.
-fn deployed(order: &[&str], commit: &str, theirs: &str, wants: &Wants) -> Option<(State, String)> {
-    let which = match beside(order, commit, theirs) {
+fn deployed(beside: Beside, theirs: &str, wants: &Wants) -> Option<(State, String)> {
+    let which = match beside {
         Beside::Elsewhere => return None,
         Beside::Before => return Some((State::Waiting, format!("still wants {}", short(theirs)))),
         Beside::Same => String::new(),
         Beside::After => format!(" a later commit, {}", short(theirs)),
+        Beside::Alike => format!(" an earlier commit that gives the same, {}", short(theirs)),
     };
     let why = wants.why.as_deref().unwrap_or("it said nothing");
     Some(match (wants.in_place, wants.outcome.as_deref()) {
@@ -303,8 +307,7 @@ fn deployed(order: &[&str], commit: &str, theirs: &str, wants: &Wants) -> Option
 }
 
 /// A take's standing with a commit beside the change's, by the name of how it `ended`.
-fn standing(order: &[&str], commit: &str, theirs: &str, ended: &str, said: &str) -> Option<(State, String)> {
-    let beside = beside(order, commit, theirs);
+fn standing(beside: Beside, theirs: &str, ended: &str, said: &str) -> Option<(State, String)> {
     if matches!(beside, Beside::Same | Beside::After) && provable_steps::take::tried_again(ended) {
         return Some((State::Waiting, format!("it came to nothing and is tried again: {said}")));
     }
@@ -316,7 +319,11 @@ fn standing(order: &[&str], commit: &str, theirs: &str, ended: &str, said: &str)
             State::Held,
             format!("held at a later commit, {}: {said}", short(theirs)),
         )),
-        (Beside::Before, _) => Some((State::Waiting, format!("still at {}", short(theirs)))),
+        (Beside::Alike, true) => Some((
+            State::Done,
+            format!("stands on an earlier commit that gives the same, {}", short(theirs)),
+        )),
+        (Beside::Before | Beside::Alike, _) => Some((State::Waiting, format!("still at {}", short(theirs)))),
         (Beside::Elsewhere, _) => None,
     }
 }
@@ -427,6 +434,24 @@ impl<'a> Look<'a> {
         commit == self.commit || self.order.contains(&commit)
     }
 
+    /// Where `theirs` is beside this commit, by what the channel's records say each gives.
+    fn beside(&self, theirs: &str) -> Beside {
+        match beside(&self.order, self.commit, theirs) {
+            Beside::Before if self.gives_the_same(theirs) => Beside::Alike,
+            beside => beside,
+        }
+    }
+
+    /// Whether `theirs`, which the channel named earlier, gives the same as this commit, or, for
+    /// one passed over, as the move that brought it.
+    fn gives_the_same(&self, theirs: &str) -> bool {
+        let moves = || self.moves.iter().flatten();
+        let to = |commit: &str| Some(&moves().find(|(_, _, admitted)| admitted == commit)?.0);
+        let up_to_this = self.order.iter().position(|named| *named == self.commit);
+        let brought = up_to_this.and_then(|at| self.order[..=at].iter().rev().find_map(|named| to(named)));
+        matches!((brought, to(theirs)), (Some(this), Some(that)) if give_the_same(self.asked.repository, that, this))
+    }
+
     /// The commit of ours that another repository's lock means by `locked`: itself, or the
     /// one the move of our channel at `locked` names.
     fn locked(&self, locked: &str) -> Option<String> {
@@ -446,10 +471,7 @@ impl<'a> Look<'a> {
         let refs = git(folder, &["for-each-ref", "--format=%(refname)", &named]).ok()?;
         refs.lines()
             .filter_map(|at| crate::brought::locks(folder, at, &|locked| self.locked(locked)))
-            .find(|theirs| {
-                let beside = beside(&self.order, self.commit, theirs);
-                matches!(beside, Beside::Same | Beside::After)
-            })
+            .find(|theirs| !matches!(self.beside(theirs), Beside::Before | Beside::Elsewhere))
     }
 
     /// The other repositories that have run on this machine.
@@ -658,7 +680,7 @@ impl<'a> Look<'a> {
         let newest = |of: &dyn Fn(&str) -> bool| records.iter().rev().find(|record| of(&record.began.work.commit));
         let record = newest(&|taken| taken == self.commit).or_else(|| newest(&|taken| self.ours(taken)))?;
         let (taken, ended) = (&record.began.work.commit, record.ended.found.came.name());
-        let (mut stands, mut said) = standing(&self.order, self.commit, taken, &ended, &record.ended.said)?;
+        let (mut stands, mut said) = standing(self.beside(taken), taken, &ended, &record.ended.said)?;
         let mut at = record.began.began.clone();
         if stands != State::Done
             && let Some(theirs) = self.on_branch(folder, &record.began.work.branch)
@@ -728,7 +750,7 @@ impl<'a> Look<'a> {
             }
             let differed: Vec<Differed> = took.differed.iter().map(Differed::from).collect();
             let said = joined(said, differed_said(&differed, None));
-            let stands = standing(&self.order, self.commit, &took.commit, &took.ended, &said)?;
+            let stands = standing(self.beside(&took.commit), &took.commit, &took.ended, &said)?;
             Some((took, stands))
         });
         if let Some((took, (state, said))) = stands {
@@ -824,7 +846,7 @@ impl<'a> Look<'a> {
                         continue;
                     };
                     let said = take["said"].as_str().unwrap_or_default();
-                    let stands = standing(&self.order, self.commit, theirs, ended, said);
+                    let stands = standing(self.beside(theirs), theirs, ended, said);
                     taken.extend(stands.map(|(state, said)| Part {
                         who: format!("{machine}: {}", folder.rsplit('/').next().unwrap_or(folder)),
                         state,
@@ -918,7 +940,7 @@ impl<'a> Look<'a> {
         let mut alike: Vec<(Part, &str, Vec<String>)> = vec![];
         let mut unknown: BTreeMap<&str, (Vec<&str>, Option<&str>)> = BTreeMap::new();
         for wants in &wants {
-            let stands = |theirs: &str| deployed(&self.order, self.commit, theirs, wants);
+            let stands = |theirs: &str| deployed(self.beside(theirs), theirs, wants);
             let other = wants.target != self.asked.target;
             let named = match other {
                 false => wants.name.clone(),

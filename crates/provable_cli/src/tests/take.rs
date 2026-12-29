@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::take::{TakeOptions, Took};
+use provable_observation::channel::{self, Channel};
 use provable_steps::admission::{self, Admission, Branch, Came, Ended, Has, attempts};
 use provable_steps::take::{Found, Made, TakeRecord, Taking, takes};
 
@@ -113,6 +114,31 @@ impl Place {
             },
             _all: all,
         }
+    }
+
+    fn publisher(&self) -> PathBuf {
+        self.options.flake.with_file_name("publisher")
+    }
+
+    /// The input's channel moves to the commit `record` names; the commit that says so.
+    fn moves(&self, record: &Channel) -> String {
+        let publisher = self.publisher();
+        fs::write(publisher.join("channel.json"), record.encode().unwrap()).unwrap();
+        run_in(&publisher, "git", &["add", "channel.json"]);
+        let at = commits_more(&publisher, &format!("main at {}", record.commit));
+        run_in(&publisher, "git", &["update-ref", "refs/provable/channel/main", &at]);
+        at
+    }
+
+    /// The branch's lock has `commit` of the input.
+    fn locks(&self, commit: &str) {
+        let work = &self.options.flake;
+        let mut lock: serde_json::Value = serde_json::from_slice(&fs::read(work.join("flake.lock")).unwrap()).unwrap();
+        lock["nodes"]["dep"]["locked"]["rev"] = commit.into();
+        fs::write(work.join("flake.lock"), lock.to_string()).unwrap();
+        run_in(work, "git", &["add", "flake.lock"]);
+        commits_more(work, "lock");
+        run_in(work, "git", &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     }
 
     fn take(&self, admit: &mut dyn FnMut(&Path, &str) -> Result<Ended, String>) -> Result<Took, String> {
@@ -1459,4 +1485,91 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         refused.contains("not co-signed by a co-signing key named for it"),
         "{refused}"
     );
+}
+
+/// A channel's record of `commit`, whose outputs other than packages are made of `code`.
+pub(super) fn gives(commit: &str, code: &str) -> Channel {
+    let offer = channel::Offer::Build {
+        build: "tool".into(),
+        path: "/nix/store/tool".into(),
+        drv: "/nix/store/tool.drv".into(),
+        binary_cache: String::new(),
+        nar_hash: "sha256-tool".into(),
+    };
+    let system = channel::System {
+        offers: [("tool".to_owned(), offer)].into(),
+    };
+    Channel {
+        project: Some("dep".into()),
+        target: "main".into(),
+        commit: commit.into(),
+        systems: [("test-system".to_owned(), system)].into(),
+        source: Some(channel::Source {
+            url: "file:///dep".into(),
+            reference: "refs/provable/source/main".into(),
+            nar_hash: format!("sha256-{commit}"),
+            code: code.into(),
+            outputs: vec!["lib".into()],
+            packages: [(
+                "test-system".to_owned(),
+                [("other".to_owned(), "/nix/store/other.drv".to_owned())].into(),
+            )]
+            .into(),
+        }),
+    }
+}
+
+/// A take is made for what it brings: where the channel's records say that the commit the
+/// lock has and the one admitted now give the same, none is, whichever of the two commits of
+/// a move the lock has. Where anything a repository could use differs, or either record does
+/// not say what its commit gives, the take is made.
+#[test]
+fn a_take_that_would_bring_nothing_new_is_not_made() {
+    type Changes = fn(&mut Channel);
+    let cases: [(&str, bool, Changes); 7] = [
+        ("nothing", true, |_| ()),
+        ("where it is fetched from", true, |now| {
+            now.source.as_mut().unwrap().url = "https://example.invalid/dep".into();
+        }),
+        ("its code", false, |now| {
+            now.source.as_mut().unwrap().code = "/nix/store/b".into()
+        }),
+        ("an output", false, |now| {
+            now.source.as_mut().unwrap().outputs.push("templates".into())
+        }),
+        ("a package", false, |now| now.source.as_mut().unwrap().packages.clear()),
+        ("what it offers", false, |now| now.systems.clear()),
+        ("that it says no more", false, |now| now.source = None),
+    ];
+    let had = gives("one", "/nix/store/a");
+    for (what, same, change) in &cases {
+        let mut now = gives("two", "/nix/store/a");
+        change(&mut now);
+        assert_eq!(now.gives_as(&had), *same, "{what} changed");
+    }
+    let mut silent = had.clone();
+    silent.source = None;
+    assert!(
+        !silent.gives_as(&silent),
+        "neither says what it gives, so not that it is the same"
+    );
+    for of_channel in [false, true] {
+        let place = Place::new();
+        let publisher = place.publisher();
+        let first = run_in(&publisher, "git", &["rev-parse", "main~2"]).trim().to_owned();
+        let at = place.moves(&gives(&first, "/nix/store/a"));
+        if of_channel {
+            place.locks(&at);
+        }
+        let locked = if of_channel { at } else { first };
+        let mut admit = |_: &Path, _: &str| Ok(attempt_that(Came::Refused, "no"));
+        let next = commits_more(&publisher, "its documents");
+        place.moves(&gives(&next, "/nix/store/a"));
+        assert_eq!(place.take(&mut admit).unwrap(), Took::Same { commit: next, locked });
+        assert!(takes(&place.options.state, "dep").is_empty());
+        let next = commits_more(&publisher, "its code");
+        place.moves(&gives(&next, "/nix/store/b"));
+        *place.nix.updates_to.borrow_mut() = Some(next);
+        assert!(matches!(place.take(&mut admit).unwrap(), Took::Tried(_)));
+    }
 }

@@ -15,6 +15,8 @@ pub struct Offer<'a> {
     pub channel_commit: &'a str,
     /// What the branch's lock has.
     pub locked: &'a str,
+    /// Whether that gives the repository the same as what the channel names now.
+    pub same: bool,
     /// The branch's commit now, and the one a take of this same commit was refused at, when
     /// the newest take of it ended in a finding.
     pub branch_at: &'a str,
@@ -26,6 +28,8 @@ pub struct Offer<'a> {
 pub enum NotTaken {
     /// The lock has it.
     Current,
+    /// The lock has an earlier commit that gives the same: taking this one would change nothing.
+    Same,
     /// It was tried from this commit of the branch and refused: the same two commits come
     /// to the same.
     Held,
@@ -52,6 +56,9 @@ impl Offer<'_> {
     pub fn judge(&self) -> Result<(), NotTaken> {
         if self.is(self.locked) {
             return Err(NotTaken::Current);
+        }
+        if self.same {
+            return Err(NotTaken::Same);
         }
         match self.refused_at {
             Some(at) if at == self.branch_at => Err(NotTaken::Held),
@@ -143,24 +150,27 @@ mod tests {
     use super::*;
 
     /// Over every way five commits can stand to one another: an offer is taken unless the
-    /// lock has it or it was refused from this very commit of the branch, and what is then
-    /// fetched goes on only when it is what was admitted. A lock that did not move, or
-    /// moved to a commit from before, is never a finding against the two commits.
+    /// lock has it, or a commit that gives the same, or it was refused from this very commit
+    /// of the branch, and what is then fetched goes on only when it is what was admitted. A
+    /// lock that did not move, or moved to a commit from before, is never a finding against
+    /// the two commits.
     #[test]
     fn an_offer_is_refused_only_by_what_was_learnt_of_these_two_commits() {
         let (commit, channel_commit) = ("new", "channel");
-        for locked in ["old", "new", "channel"] {
+        for (locked, same) in [("old", false), ("old", true), ("new", true), ("channel", true)] {
             for refused_at in [None, Some("here"), Some("elsewhere")] {
                 let offer = Offer {
                     commit,
                     channel_commit,
                     locked,
+                    same,
                     branch_at: "here",
                     refused_at,
                 };
-                let expected = match (locked, refused_at) {
-                    ("old", Some("here")) => Err(NotTaken::Held),
-                    ("old", _) => Ok(()),
+                let expected = match (locked, same, refused_at) {
+                    ("old", true, _) => Err(NotTaken::Same),
+                    ("old", false, Some("here")) => Err(NotTaken::Held),
+                    ("old", false, _) => Ok(()),
                     _ => Err(NotTaken::Current),
                 };
                 assert_eq!(offer.judge(), expected, "{offer:?}");

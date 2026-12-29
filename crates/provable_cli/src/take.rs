@@ -27,7 +27,7 @@
 
 use crate::nix::Nix;
 use provable_judgement::{Fetched, NotTaken, Offer, differed_said};
-use provable_observation::channel::{FILE, names_at};
+use provable_observation::channel::{FILE, gives_nothing_new, names_at};
 use provable_observation::differed::{checked, differed};
 use provable_steps::admission;
 use provable_steps::attempt::{Began, Effect, Ended, Open};
@@ -75,6 +75,9 @@ pub enum Took {
     NoChannel { url: String, reference: String },
     /// The lock names what the channel admitted.
     Current { commit: String },
+    /// The lock names `locked`, an earlier commit that gives the same as `commit`, which the
+    /// channel admitted.
+    Same { commit: String, locked: String },
     /// The channel admitted `commit`, and what the input names still fetches the commit
     /// the lock has: the publisher's branch lands after its channel moves, and a take that
     /// looks between the two finds this. Nothing is recorded and nothing is held: the next
@@ -444,11 +447,23 @@ pub fn take(
         commit,
         channel_commit: &reading.channel_commit,
         locked: &reading.from,
+        same: gives_nothing_new(
+            &reading.holding,
+            &options.channel,
+            &reading.from,
+            &reading.channel_commit,
+        ),
         branch_at: &reading.branch_at,
         refused_at: refused.map(|before| before.began.work.branch_at.as_str()),
     };
     match (offer.judge(), refused) {
         (Ok(()), _) => {}
+        (Err(NotTaken::Same), _) => {
+            return Ok(Took::Same {
+                commit: commit.clone(),
+                locked: reading.from.clone(),
+            });
+        }
         (Err(NotTaken::Held), Some(before)) => return Ok(Took::Held(before.clone())),
         (Err(NotTaken::Current | NotTaken::Held), _) => return Ok(Took::Current { commit: commit.clone() }),
     }

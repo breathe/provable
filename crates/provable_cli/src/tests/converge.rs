@@ -478,3 +478,30 @@ fn a_project_that_differs_is_listed_and_is_converged() {
         "{evaluated:?}"
     );
 }
+
+/// Whoever has an earlier commit that gives the same as the newest has all there is to take:
+/// the take is not made, and neither the repository nor the machine that runs what it gives
+/// is behind for that. Once a commit gives something else, both are.
+#[test]
+fn whoever_has_an_earlier_commit_that_gives_the_same_is_there() {
+    let machine = Machine::new(&["tool", "app"]);
+    // A channel's commit has its record; the commits here have it too.
+    let admits = |subject: &str, code: &str| {
+        let record = take::gives(subject, code).encode().unwrap();
+        fs::write(machine.at("tool").join("channel.json"), record).unwrap();
+        run_in(&machine.at("tool"), "git", &["add", "channel.json"]);
+        machine.admits("tool", subject, None)
+    };
+    let first = admits("one", "/nix/store/a");
+    machine.admits("app", "takes one", Some(&first));
+    machine.took("app", "tool", &first);
+    admits("only its documents", "/nix/store/a");
+    let found = machine.look(&deploys_at(&first));
+    assert_eq!((found.stands, each(&found)), (State::Done, vec![]), "{found:#?}");
+    admits("its code", "/nix/store/b");
+    let behind = [
+        ("tool", "taken", "app", State::Waiting),
+        ("tool", "deployed", "host: system", State::Waiting),
+    ];
+    assert_eq!(each(&machine.look(&deploys_at(&first))), behind);
+}
