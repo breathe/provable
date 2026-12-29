@@ -51,6 +51,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
             "#!/bin/sh\nall=\"$*\"\nkind=$1\nif [ \"$2\" = --builds ]; then kind=builds; fi\n\
              while [ \"$1\" != --flake ]; do shift; done\n\
              echo \"{name} $(git -C \"$2\" rev-parse HEAD): $all\" >> {calls}\n\
+             if [ $kind = prove ] && [ -e {folder}/meanwhile ]; then . {folder}/meanwhile; fi\n\
              exit \"$(cat {folder}/$kind 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             folder = stub.path().display()
@@ -226,8 +227,13 @@ fn real_nix_a_machine_answers_each_signed_request() {
         panic!()
     };
     let mut expected = whole(&first);
+    // It took less than a minute each time before.
+    let another = format!(
+        "{}: for 1 min at most, if none takes longer than it has of late",
+        crate::turn::ANOTHER
+    );
     if first == ids[0] {
-        expected.insert(0, waits(&ids[1], crate::turn::ANOTHER));
+        expected.insert(0, waits(&ids[1], &another));
     }
     assert_eq!(told, expected);
     let Came::Proved(then) = look() else { panic!() };
@@ -258,7 +264,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
     };
     assert_eq!(look(), Came::Proved(ids[4].clone()));
     let mut expected = whole(&ids[4]);
-    expected.insert(0, of_it(waits(&ids[2], crate::turn::ANOTHER)));
+    expected.insert(0, of_it(waits(&ids[2], &another)));
     assert_eq!(called(), expected);
     assert_eq!(look(), Came::Proved(ids[2].clone()));
     assert_eq!(
@@ -284,6 +290,42 @@ fn real_nix_a_machine_answers_each_signed_request() {
     let Came::Refused(why) = look() else { panic!() };
     assert!(why.contains("is not where such a request stands"), "{why}");
     assert_eq!(called(), Vec::<String>::new());
+
+    // A gate that asks while the machine is at a commit is told so then, not once it is
+    // done: here the checks do not end until that is said.
+    let during = commits_more(publisher.path(), "during");
+    ask(&during);
+    let meanwhile = commits_more(publisher.path(), "meanwhile");
+    let asked = ask(&meanwhile);
+    let own = format!("refs/provable/requests/main/{meanwhile}");
+    run_in(&remote, "git", &["update-ref", "-d", &own]);
+    let script = format!(
+        "git -C {} push --quiet {} {asked}:{own}\n\
+         tries=0\n\
+         while ! grep -q -- '--waits' {}; do\n\
+         tries=$((tries + 1)); [ $tries -lt 300 ] || exit 1; sleep 0.1\ndone\n",
+        publisher.path().display(),
+        remote.display(),
+        calls.display()
+    );
+    fs::write(stub.path().join("meanwhile"), script).unwrap();
+    let looks_often = Proves {
+        turn: crate::turn::Asked {
+            interval: 1,
+            ..turn("prove-app")
+        },
+        ..proves.clone()
+    };
+    assert_eq!(answer(&looks_often, |_| {}).unwrap(), Came::Proved(during.clone()));
+    fs::remove_file(stub.path().join("meanwhile")).unwrap();
+    let told = called();
+    let word = told.iter().find(|call| call.contains("--waits")).expect("it is told");
+    assert!(
+        word.contains(&meanwhile) && word.contains(crate::turn::ANOTHER),
+        "{word}"
+    );
+    assert_eq!(look(), Came::Proved(meanwhile.clone()));
+    assert_eq!(called(), whole(&meanwhile));
 
     // A repository checked by a provable it builds itself: that one runs the checks and
     // judges, once it is built.

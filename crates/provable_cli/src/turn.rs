@@ -19,7 +19,9 @@
 //! The folder holds one small file for each job that wants a turn or has one
 //! (`<name>.json`, replaced as it changes and removed when the job ends) and a lock file
 //! for each (`<name>.lock`, held while the job runs, so a job whose process is gone is not
-//! running whatever its file says). They are the machine's state, not records.
+//! running whatever its file says). Beside them, `took/<name>.json` holds the longest turn a
+//! job had of late, by which a wait is told how long it may be ([`at_most`]). They are the
+//! machine's state, not records.
 
 use provable_judgement::schedule::{Task, Wait, next};
 use provable_records::files;
@@ -28,8 +30,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-pub const SCHEMA: &str = "provable.turn.v1";
+pub const SCHEMA: &str = "provable.turn.v2";
+pub const TOOK_SCHEMA: &str = "provable.turn_took.v1";
 
 /// One job asking for its turn.
 #[derive(Debug, Clone)]
@@ -60,6 +64,9 @@ pub struct Wanted {
     /// When it first wanted this turn, and until when that stands if it does not ask again.
     pub since: u64,
     pub until: u64,
+    /// When its turn began; none while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began: Option<u64>,
     /// Why it could not start when it last asked; none once it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Wait>,
@@ -70,13 +77,44 @@ pub struct Wanted {
 pub struct Turn {
     _lock: File,
     file: PathBuf,
+    took: PathBuf,
+    /// When it began, as whoever asked told the time, and by this process's clock.
+    began: (u64, Instant),
 }
 
 impl Turn {
     /// The job ended: it wants no turn until it asks again.
     pub fn end(self) {
+        let seconds = self.began.1.elapsed().as_secs();
+        self.end_after(seconds);
+    }
+
+    /// The same, of one that took so many `seconds`.
+    pub(crate) fn end_after(self, seconds: u64) {
+        let at = self.began.0 + seconds;
+        let longer = |before: &Took| before.seconds > seconds && at <= before.at + OF_LATE;
+        if !files::json::<Took>(&self.took).is_some_and(|before| longer(&before)) {
+            let schema = TOOK_SCHEMA.into();
+            // Not kept, a wait for this job is told no length.
+            let _ = files::replace_json(&self.took, &Took { schema, seconds, at });
+        }
         let _ = fs::remove_file(&self.file);
     }
+}
+
+/// The longest turn a job had of late, and when that ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub schema: String,
+    pub seconds: u64,
+    pub at: u64,
+}
+
+/// How long a job's longest turn stands for how long its next may be: two weeks, in seconds.
+const OF_LATE: u64 = 14 * 24 * 60 * 60;
+
+fn took(root: &Path, name: &str) -> PathBuf {
+    root.join("took").join(format!("{name}.json"))
 }
 
 fn running(root: &Path, name: &str) -> bool {
@@ -106,6 +144,11 @@ pub fn wanted(root: &Path, now: u64) -> Vec<(Wanted, bool)> {
 /// under the folder's `deciding` lock, which is also when a job takes its own lock, so
 /// none is removed between a job's being given its turn and its holding it.
 fn forget(root: &Path, now: u64) {
+    for file in files::within(&root.join("took")) {
+        if files::json::<Took>(&file).is_none_or(|took| took.at + OF_LATE < now) {
+            let _ = fs::remove_file(file);
+        }
+    }
     // A job that only ever waited has a file and no lock; one that ended has a lock alone.
     let names: BTreeSet<String> = files::names(root)
         .iter()
@@ -148,6 +191,7 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         holds: asked.holds.clone(),
         since: before.map_or(asked.now, |at| all[at].0.since),
         until: asked.now + 2 * asked.interval.max(1),
+        began: None,
         waits: None,
     };
     let write = |wanted: &Wanted| files::replace_json(&file, wanted);
@@ -192,8 +236,14 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         lock_file(&asked.root.join(format!("{}.lock", asked.name))).map_err(|error| failed(&asked.name, error))?;
     lock.try_lock()
         .map_err(|error| format!("{}: its lock is held though it does not run: {error}", asked.name))?;
+    mine.began = Some(asked.now);
     write(&mine)?;
-    Ok(Ok(Turn { _lock: lock, file }))
+    Ok(Ok(Turn {
+        _lock: lock,
+        file,
+        took: took(&asked.root, &asked.name),
+        began: (asked.now, Instant::now()),
+    }))
 }
 
 /// The longest a place may stand empty for the job it is kept for, in seconds.
@@ -235,31 +285,69 @@ pub fn turn_soon(
 /// Why a request waits behind another that the same job is at.
 pub const ANOTHER: &str = "that machine is at another commit of this repository";
 
-/// Why `asked` waits, for whoever asked for it from another machine: how many jobs, and not
-/// which, since a job's name may be another project's.
-pub fn told(asked: &Asked, wait: &Wait) -> String {
-    match wait {
-        Wait::Resource { held_by, .. } if *held_by == asked.name => ANOTHER.to_owned(),
-        _ => {
-            let mut all = wanted(&asked.root, asked.now);
-            all.sort_by(|(a, _), (b, _)| in_turn(a, b));
+/// Why `asked` waits, or a request behind the one it is at, for whoever asked for it from
+/// another machine: how many jobs, and not which, since a job's name may be another
+/// project's. `ahead`: how many requests this job takes first. And for how long at most, when
+/// every turn before it has a length to go by.
+pub fn told(asked: &Asked, ahead: usize) -> String {
+    let mut all = wanted(&asked.root, asked.now);
+    all.sort_by(|(a, _), (b, _)| in_turn(a, b));
+    let runs = |name: &str| all.iter().any(|(job, runs)| *runs && job.name == name);
+    let why = match runs(&asked.name) {
+        true => ANOTHER.to_owned(),
+        false => {
             let running = all.iter().filter(|(_, runs)| *runs).count();
-            let before = all
-                .iter()
-                .take_while(|(job, _)| job.name != asked.name)
-                .filter(|(_, runs)| !runs)
-                .count();
+            let jobs = before(&all, &asked.name).len();
             let runs = match running {
                 1 => "1 job runs there".to_owned(),
                 jobs => format!("{jobs} jobs run there"),
             };
-            match before {
+            match jobs {
                 0 => format!("{runs} and it is next"),
                 1 => format!("{runs} and 1 goes before it"),
                 jobs => format!("{runs} and {jobs} go before it"),
             }
         }
+    };
+    match at_most(asked, &all, ahead) {
+        Some(seconds) => format!(
+            "{why}: for {} min at most, if none takes longer than it has of late",
+            seconds.div_ceil(60).max(1)
+        ),
+        None => why,
     }
+}
+
+/// Those of `all`, in their order, that wait and go before the job `name`.
+fn before<'a>(all: &'a [(Wanted, bool)], name: &str) -> Vec<&'a Wanted> {
+    all.iter()
+        .take_while(|(job, _)| job.name != name)
+        .filter(|(_, runs)| !runs)
+        .map(|(job, _)| job)
+        .collect()
+}
+
+/// How many seconds pass at most until `asked` takes the request that `ahead` others of its
+/// own go before, if no turn takes longer than that job's longest of late: until the last of
+/// those running has ended, or this job's own where it runs, and then each turn before it, as
+/// if none ran beside another. None where one has no such length, or is past it.
+fn at_most(asked: &Asked, all: &[(Wanted, bool)], ahead: usize) -> Option<u64> {
+    let longest = |name: &str| Some(files::json::<Took>(&took(&asked.root, name))?.seconds);
+    let left = |job: &Wanted| longest(&job.name)?.checked_sub(asked.now.saturating_sub(job.began?));
+    let mut running = all.iter().filter(|(_, runs)| *runs).map(|(job, _)| job);
+    let mut seconds = match running.clone().find(|job| job.name == asked.name) {
+        Some(own) => left(own)?,
+        None => {
+            let first = running.try_fold(0, |most, job| Some(left(job)?.max(most)))?;
+            let waiting = before(all, &asked.name);
+            let turns: Option<Vec<u64>> = waiting.iter().map(|job| longest(&job.name)).collect();
+            first + turns?.iter().sum::<u64>()
+        }
+    };
+    if ahead > 0 {
+        seconds += ahead as u64 * longest(&asked.name)?;
+    }
+    Some(seconds)
 }
 
 /// Why `asked` waits, in a line. For want of a place it names the jobs that have one or go

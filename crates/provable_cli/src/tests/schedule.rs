@@ -1253,7 +1253,7 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
         let mut names: Vec<String> = fs::read_dir(root.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name != "deciding")
+            .filter(|name| name != "deciding" && name != "took")
             .collect();
         names.sort();
         names
@@ -1265,4 +1265,58 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
         "the files of every job that neither runs nor wants a turn are gone"
     );
     six.end();
+}
+
+/// A job that waits is told for how long at most, by the longest turn that each job before
+/// it had of late: those that run go on for what is left of theirs, and those that wait and
+/// its own earlier requests take their whole. Where one never ended before, or already takes
+/// longer than it did, no length is said, and one from long ago is not gone by.
+#[test]
+fn a_wait_says_how_long_it_may_be_by_what_turns_took() {
+    use crate::turn::{ANOTHER, Asked, Turn, told, turn};
+    let root = tempfile::tempdir().unwrap();
+    let asking = |name: &str, now: u64| Asked {
+        root: root.path().into(),
+        name: name.into(),
+        asked: true,
+        holds: vec![],
+        capacity: 1,
+        interval: 600,
+        now,
+    };
+    let runs = |name: &str, now: u64| -> Turn { turn(&asking(name, now)).unwrap().unwrap() };
+    let waits = |name: &str, now: u64| turn(&asking(name, now)).unwrap().unwrap_err();
+    let told = |name: &str, now: u64, ahead: usize| told(&asking(name, now), ahead);
+    let for_at_most = |minutes: u64| format!(": for {minutes} min at most, if none takes longer than it has of late");
+
+    let first = runs("app", 0);
+    waits("tool", 1);
+    let next = "1 job runs there and it is next";
+    assert_eq!(told("tool", 1, 0), next, "nobody knows how long the job takes");
+    first.end_after(1200);
+    // A shorter turn after it does not make the next one shorter.
+    runs("app", 2000).end_after(60);
+    runs("tool", 3000).end_after(300);
+
+    let app = runs("app", 10_000);
+    waits("tool", 10_001);
+    waits("late", 10_002);
+    assert_eq!(told("tool", 10_600, 0), format!("{next}{}", for_at_most(10)));
+    // The one behind it waits for its turn too, and its own second request for its first.
+    let behind = "1 job runs there and 1 goes before it";
+    assert_eq!(told("late", 10_600, 0), format!("{behind}{}", for_at_most(15)));
+    assert_eq!(told("late", 10_600, 1), behind, "its own turn has no length yet");
+    // A request behind the one the job is at.
+    assert_eq!(told("app", 10_600, 0), format!("{ANOTHER}{}", for_at_most(10)));
+    assert_eq!(told("app", 10_600, 1), format!("{ANOTHER}{}", for_at_most(30)));
+    // It takes longer than it ever did: how much is not known.
+    assert_eq!(told("app", 11_201, 0), ANOTHER);
+    app.end_after(1300);
+
+    // Weeks later the turns of then say nothing of the next.
+    let later = 10_000 + 1300 + 15 * 24 * 60 * 60;
+    let app = runs("app", later);
+    assert_eq!(told("app", later, 0), ANOTHER);
+    app.end_after(90);
+    assert_eq!(fs::read_dir(root.path().join("took")).unwrap().count(), 1);
 }

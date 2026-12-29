@@ -8,30 +8,27 @@ work planned. An entry is removed once it is built.
 
 1. **Projects share what they have in common.** A project that sets up a Rust of its own, and
    does not say so, is not seen.
-2. **A gate that waits for a busy machine knows for how long.** A machine busy with another
-   commit of the repository acknowledges a request only once it is done with that one, and
-   reports a wait without saying for how long.
-3. **Everything a machine does is a step of one schedule.** Build entries, takes and
+2. **Everything a machine does is a step of one schedule.** Build entries, takes and
    deployments are not, and publishing leaves no step record. A run does not record the
    steps its checks resolved to. `provable show due` leaves out a target's builds, and
    `provable deploy NAME` is still two commands (`deploy want`, `deploy run`).
-4. **A check that became slower is reported, with the commit it began at.** A change in a
+3. **A check that became slower is reported, with the commit it began at.** A change in a
    metric is reported only for a commit that claims it. A measurement names its check but
    not the build or deployment it measured. A contradiction found after a commit was
    admitted is not recorded against it.
-5. **On Linux a control group holds what a command starts.** A process that leaves its
+4. **On Linux a control group holds what a command starts.** A process that leaves its
    process group is not followed, and can go on after provable is killed and its locks are
    free.
-6. **A failure is explained by what changed.** It is not compared with the last success, and
+5. **A failure is explained by what changed.** It is not compared with the last success, and
    a changed shell is reported without what changed in it. A deployment that is in place but
    not verified is not reported as such.
-7. **An update of provable reruns only what it changed.** Every test of a Rust project
+6. **An update of provable reruns only what it changed.** Every test of a Rust project
    that uses one of provable's crates by commit runs again at each update, because its
    binaries hold that commit's name. On Linux, binaries of `lib.cargo` that embed a path at
    compile time are specific to their checkout.
-8. **Restarting a service** works on macOS only, and its verify does not check that the
+7. **Restarting a service** works on macOS only, and its verify does not check that the
    build that is running is the one expected.
-9. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
+8. **Secrets stay out of files.** A secret reaches a tool in a private file and not through
    a file descriptor, and a minted token is not ended with its run.
 
 `provable-cli` still holds code that belongs in the four core crates, where one function may
