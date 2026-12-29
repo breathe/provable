@@ -50,7 +50,7 @@ fn own_inputs(lock: &str) -> Vec<String> {
 
 /// The commit of ours the lock at `at` in `folder` names. `ours` says which commit of ours
 /// a locked one is.
-fn locks(folder: &Path, at: &str, ours: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+pub fn locks(folder: &Path, at: &str, ours: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let lock = git(folder, &["show", &format!("{at}:flake.lock")]).ok()?;
     own_inputs(&lock).iter().find_map(|locked| ours(locked))
 }

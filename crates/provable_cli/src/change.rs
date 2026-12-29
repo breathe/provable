@@ -427,6 +427,31 @@ impl<'a> Look<'a> {
         commit == self.commit || self.order.contains(&commit)
     }
 
+    /// The commit of ours that another repository's lock means by `locked`: itself, or the
+    /// one the move of our channel at `locked` names.
+    fn locked(&self, locked: &str) -> Option<String> {
+        if self.ours(locked) {
+            return Some(locked.to_owned());
+        }
+        let mut moves = self.moves.iter().flatten();
+        let named = moves.find(|(channel, _, _)| channel == locked);
+        named.map(|(_, _, admitted)| admitted.clone())
+    }
+
+    /// This commit, or the later one of ours, that the lock on `branch` of the repository in
+    /// `folder` has, as its remotes had the branch when they were last fetched. A commit of
+    /// its own may bring it as well as a take does, and leaves no take's record.
+    fn on_branch(&self, folder: &Path, branch: &str) -> Option<String> {
+        let named = format!("refs/remotes/*/{branch}");
+        let refs = git(folder, &["for-each-ref", "--format=%(refname)", &named]).ok()?;
+        refs.lines()
+            .filter_map(|at| crate::brought::locks(folder, at, &|locked| self.locked(locked)))
+            .find(|theirs| {
+                let beside = beside(&self.order, self.commit, theirs);
+                matches!(beside, Beside::Same | Beside::After)
+            })
+    }
+
     /// The other repositories that have run on this machine.
     fn others(&self) -> Vec<PathBuf> {
         let this = self.asked.repository.canonicalize().ok();
@@ -635,6 +660,11 @@ impl<'a> Look<'a> {
         let (taken, ended) = (&record.began.work.commit, record.ended.found.came.name());
         let (mut stands, mut said) = standing(&self.order, self.commit, taken, &ended, &record.ended.said)?;
         let mut at = record.began.began.clone();
+        if stands != State::Done
+            && let Some(theirs) = self.on_branch(folder, &record.began.work.branch)
+        {
+            (stands, said) = (State::Done, format!("a commit of its own brought {}", short(&theirs)));
+        }
         // One going on is newer than any that ended.
         let trying = provable_steps::take::open(state, input).filter(|open| self.ours(&open.work.commit));
         if let Some(trying) = trying.filter(|_| stands != State::Done) {
@@ -862,14 +892,7 @@ impl<'a> Look<'a> {
         if foreign.is_empty() {
             return BTreeMap::new();
         }
-        let ours = |locked: &str| -> Option<String> {
-            if self.ours(locked) {
-                return Some(locked.to_owned());
-            }
-            let mut moves = self.moves.iter().flatten();
-            let named = moves.find(|(channel, _, _)| channel == locked);
-            named.map(|(_, _, admitted)| admitted.clone())
-        };
+        let ours = |locked: &str| self.locked(locked);
         crate::brought::brought(&self.others(), &foreign, &ours, self.asked.fetched)
     }
 

@@ -174,6 +174,37 @@ fn what_is_behind_is_named_once_until_all_have_come() {
     );
 }
 
+/// A repository may come to an input's newest commit by a commit of its own, which leaves no
+/// take's record: what its branch has at its remote says so, and it is not said to be behind,
+/// nor held by a take that failed before. One whose branch has an older commit still is.
+#[test]
+fn a_repository_that_took_it_by_its_own_commit_is_there() {
+    let machine = Machine::new(&["tool", "app"]);
+    let first = machine.admits("tool", "one", None);
+    machine.admits("app", "takes one", Some(&first));
+    machine.took("app", "tool", &first);
+    let lands = |commit: &str| {
+        run_in(
+            &machine.at("app"),
+            "git",
+            &["update-ref", "refs/remotes/origin/main", commit],
+        )
+    };
+    lands("main");
+    let next = machine.admits("tool", "two", None);
+    let behind = |state| vec![("tool", "taken", "app", state)];
+    assert_eq!(each(&machine.look(&[])), behind(State::Waiting));
+    let failed = Some((Came::Attempt(Refused), "checks failed: unit"));
+    machine.record("app", 2, "tool", &next, failed);
+    assert_eq!(each(&machine.look(&[])), behind(State::Held));
+    // Brought by hand, with what the failure asked for.
+    machine.admits("app", "takes two and mends it", Some(&next));
+    assert_eq!(each(&machine.look(&[])), behind(State::Held), "it has not landed");
+    lands("main");
+    let found = machine.look(&[]);
+    assert_eq!((found.stands, each(&found)), (State::Done, vec![]), "{found:#?}");
+}
+
 /// A deployment that is behind by another repository's commit is left to that repository's
 /// take only where the take was heard of. Else nothing would say that it is behind.
 #[test]
