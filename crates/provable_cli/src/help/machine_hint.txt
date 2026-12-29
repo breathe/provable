@@ -1,9 +1,0 @@
-Tells another machine to look now for what it otherwise looks for at an interval: a moved
-channel, or a build a gate asks for. A hint is a connection and carries nothing. The
-machine then reads what is signed, as it would have, so a hint lost costs only time.
-
-  send HOST:PORT ...   Connects to each and says what became of it
-  drain                For the machine that is told: takes the hints that wait on the
-                       listening socket it is given as standard input
-
-Exit status: 0; for `send`, 1 when one could not be delivered.
