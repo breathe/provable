@@ -101,6 +101,24 @@ impl Place {
         self.keys.iter().any(|line| cosign_key(line) == Some(public))
     }
 
+    /// The key that signed what is shared as `object`, when it stands and this machine's own
+    /// is not to be written there. What a key no longer pinned signed does not: it is
+    /// nobody's word, and would keep every other machine's from being read. What is no
+    /// record of its kind is left, named by no key, for whoever reads it to say.
+    fn stands<T: Schema + serde::de::DeserializeOwned>(
+        &self,
+        object: &str,
+        public: impl Fn(T) -> String,
+    ) -> Result<Option<String>, String> {
+        let Some(bytes) = self.objects.get(object, self.reads.as_ref())? else {
+            return Ok(None);
+        };
+        Ok(match provable_records::decode(&bytes).map(public) {
+            Ok(public) => self.pinned(&public).then_some(public),
+            Err(_) => Some(String::new()),
+        })
+    }
+
     /// Whether what is at `at` is signed as it says, by a key that is pinned; the error is
     /// why its word is not taken.
     fn vouched(
@@ -291,8 +309,8 @@ pub struct Sharing {
     pub rechecks: usize,
 }
 
-/// Share the passes `names` of `local`: each one that is not there is signed and written,
-/// after the manifest of its outputs, which a gate reads to learn a family's members.
+/// Share the passes `names` of `local`: each one that does not stand there is signed and
+/// written, after the manifest of its outputs, which a gate reads to learn a family's members.
 /// `writes` is the authority the cache is written as, when it asks for one.
 pub fn share(
     local: &dyn Store,
@@ -310,7 +328,7 @@ pub fn share(
         let Some((to, true, key)) = object(name) else {
             continue;
         };
-        if place.objects.get(&to, place.reads.as_ref())?.is_some() {
+        if place.stands(&to, |shared: SharedPass| shared.public)?.is_some() {
             sharing.there += 1;
             continue;
         }
@@ -341,11 +359,8 @@ pub fn share(
             signature,
         };
         let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
-        if place.objects.put(&to, &bytes, writes)? {
-            sharing.written += 1;
-        } else {
-            sharing.there += 1;
-        }
+        place.objects.replace(&to, &bytes, writes)?;
+        sharing.written += 1;
     }
     Ok(sharing)
 }
@@ -421,8 +436,9 @@ pub fn signed_recheck(key: &str, run: &str, record: &[u8]) -> Vec<u8> {
 }
 
 /// What this machine has shared already, so that a gate asks the cache only about what is
-/// new: `shared/rechecks/<key>/<run>.json` in its own folder, written once the object is
-/// there.
+/// new: `shared/rechecks/<signer>/<key>/<run>.json` in its own folder, written once the
+/// object is there. `<signer>` begins the SHA-256 of the public key that signed it: it
+/// stands while that key is pinned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SharedMark {
     /// Where it was shared.
@@ -431,6 +447,12 @@ struct SharedMark {
 
 impl Schema for SharedMark {
     const SCHEMA: &'static str = "provable.shared_mark.v1";
+}
+
+/// The mark that the run `run` of the pass under `key` again is shared, signed by `public`.
+fn mark(public: &str, key: &str, run: &str) -> Result<Name, String> {
+    let signer = &hash(public.as_bytes())[..16];
+    Name::new(format!("shared/rechecks/{signer}/{key}/{run}.json")).map_err(|e| e.to_string())
 }
 
 /// Share what this machine saw of the passes `passes` when it ran them again: each run of
@@ -443,31 +465,44 @@ pub fn share_rechecks(
     passes: &[Name],
 ) -> Result<usize, String> {
     let signing = Signing::of(signer, place);
+    let pinned: Vec<&str> = place.keys.iter().filter_map(|line| cosign_key(line)).collect();
     let mut written = 0;
     for pass in passes {
         let Some((_, true, key)) = object(pass) else { continue };
         for (name, recheck) in rechecks(local, &key) {
-            let mark = Name::new(format!("shared/{name}")).map_err(|e| e.to_string())?;
-            if local.read(&mark).map_err(|e| format!("{mark}: {e}"))?.is_some() {
+            let mut marked = false;
+            for public in &pinned {
+                let mark = mark(public, &key, &recheck.run)?;
+                marked = marked || local.read(&mark).map_err(|e| format!("{mark}: {e}"))?.is_some();
+            }
+            if marked {
                 continue;
             }
             let record = local
                 .read(&name)
                 .map_err(|e| format!("{name}: {e}"))?
                 .ok_or(format!("{name} is no longer in this machine's records"))?;
-            let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
-            let (public, signature) = signing.sign(&signed_recheck(&key, &recheck.run, text.as_bytes()))?;
-            let shared = SharedRecheck {
-                key: key.clone(),
-                run: recheck.run.clone(),
-                record: text,
-                algorithm: COSIGN.into(),
-                public,
-                signature,
-            };
-            let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
             let to = format!("provable/rechecks/{key}/{}.json", recheck.run);
-            written += usize::from(place.objects.put(&to, &bytes, writes)?);
+            let by = match place.stands(&to, |shared: SharedRecheck| shared.public)? {
+                Some(by) => by,
+                None => {
+                    let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
+                    let (public, signature) = signing.sign(&signed_recheck(&key, &recheck.run, text.as_bytes()))?;
+                    let shared = SharedRecheck {
+                        key: key.clone(),
+                        run: recheck.run.clone(),
+                        record: text,
+                        algorithm: COSIGN.into(),
+                        public: public.clone(),
+                        signature,
+                    };
+                    let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
+                    place.objects.replace(&to, &bytes, writes)?;
+                    written += 1;
+                    public
+                }
+            };
+            let mark = mark(&by, &key, &recheck.run)?;
             provable_records::create(local, &mark, &SharedMark { url: place.url.clone() })
                 .map_err(|e| format!("{mark}: {e}"))?;
         }

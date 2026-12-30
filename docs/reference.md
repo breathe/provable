@@ -329,7 +329,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `locks/<commit>/<system>.json` | The store paths of every build entry of a commit | `provable.lock` | [build.rs](../crates/provable_cli/src/build.rs) |
 | `holds/<target>/<commit>/<run>.json` | What came of telling the binary cache what a channel needs kept | `provable.holds_said` | [holds.rs](../crates/provable_cli/src/holds.rs) |
 | `shared/passes/<key>.json` | Another machine's pass that a gate here took, as that machine signed it | `provable.shared_pass` | [shared.rs](../crates/provable_cli/src/shared.rs) |
-| `shared/rechecks/<key>/<run>.json` | That a recheck was shared, and where | `provable.shared_mark` | [shared.rs](../crates/provable_cli/src/shared.rs) |
+| `shared/rechecks/<signer>/<key>/<run>.json` | That a recheck was shared, and where | `provable.shared_mark` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `landed/` | What `admit --due` found at each branch (`<branch>.json`, replaced; a `/` in the name is `%2F`), its lock, and its checkout while it looks | | [landed.rs](../crates/provable_cli/src/landed.rs) |
 | `attempts/take/<input>/<time>-<pid>.began.json`, `….ended.json` | One take of an input: what it brings and the commit it made, and how it ended | `provable.attempt`, `provable.attempt_end` | [attempt.rs](../crates/provable_steps/src/attempt.rs), [take.rs](../crates/provable_steps/src/take.rs) |
 | `take/<input>.git`, `.checkout`, `.lock` | The input's channel as it was read, the checkout a take is made in, and the lock that keeps takes to one at a time | | [take.rs](../crates/provable_cli/src/take.rs) |

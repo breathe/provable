@@ -746,3 +746,110 @@ fn a_pass_made_in_one_checkout_is_found_from_another() {
     .unwrap();
     assert!(report.admission.admitted, "{:#?}", report.admission);
 }
+
+/// What a machine shared stands for as long as the key that signed it is pinned. Once that
+/// key is replaced, its word is taken by no one, and the machine that has the same records
+/// shares them again under its new key: a pass, and each run of it again.
+#[test]
+fn what_a_replaced_key_signed_is_shared_again_under_the_key_that_replaced_it() {
+    use crate::shared::{Place, Runs, share, share_rechecks};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let helper = provable_trust::hardware::Helper {
+        program: post_quantum_helper(keys.path()),
+    };
+    let key = |name: &str| {
+        let (handle, public) = helper.make_key_of("mldsa65").unwrap();
+        let kept = keys.path().join(name);
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let signer = provable_trust::hardware::Key {
+            helper: helper.clone(),
+            handle: kept,
+        };
+        (signer, public)
+    };
+    let (before, before_key) = key("before");
+    let (after, after_key) = key("after");
+    let url = format!("file://{}", shared.path().display());
+    let place = |pinned: &[&String]| Place {
+        objects: crate::objects::Objects::of(&url).unwrap(),
+        url: url.clone(),
+        reads: None,
+        keys: pinned.iter().map(|key| key.to_string()).collect(),
+        project: None,
+    };
+
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("unit", &acts(store.path(), "unit", &["say done"]), &src)],
+    );
+    let ran = check(
+        &nix,
+        &Options {
+            cache: cache_in(cache.path()),
+            ..plain_options(state.path())
+        },
+    )
+    .unwrap();
+    assert!(ran.all_passed(), "{ran:#?}");
+    let local = DirectoryStore::new(state.path());
+    let passes = local.list(&provable_records::Name::new("passes").unwrap()).unwrap();
+    let [pass] = passes.as_slice() else {
+        panic!("{passes:?}")
+    };
+    let of = pass.to_string();
+    let of = of.trim_start_matches("passes/").trim_end_matches(".json");
+    let run = "20300101T000000000Z-1";
+    let again = provable_judgement::Recheck {
+        key: of.into(),
+        check: "unit".into(),
+        pass_run: ran.run.clone(),
+        run: run.into(),
+        state: "Succeeded".into(),
+        agreed: true,
+        outputs_agreed: None,
+        observed: None,
+        system_version: None,
+    };
+    let name = provable_records::Name::new(format!("rechecks/{of}/{run}.json")).unwrap();
+    provable_records::create(&local, &name, &again).unwrap();
+
+    // How many passes and runs of them again were written, by which key, for whom.
+    let shares = |signer: &provable_trust::hardware::Key, pinned: &[&String]| {
+        let place = place(pinned);
+        let sharing = share(&local, &place, None, signer, &passes).unwrap();
+        let runs = share_rechecks(&local, &place, None, signer, &passes).unwrap();
+        (sharing.written, sharing.there, runs)
+    };
+    // What a machine that has none of these records makes of what is shared.
+    let nothing = tempfile::tempdir().unwrap();
+    let elsewhere = DirectoryStore::new(nothing.path());
+    let read = |pinned: &[&String]| {
+        let place = place(pinned);
+        let runs = Runs::of(&elsewhere, of, Some(&place));
+        let signed = place.take(pass).map(|taken| taken.unwrap().signed.unwrap().public);
+        (signed, runs.runs.len(), runs.unseen)
+    };
+    let line = |key: &String| key.trim_start_matches("mldsa65 ").to_owned();
+
+    assert_eq!(shares(&before, &[&before_key]), (1, 0, 1));
+    // While both keys are pinned, what the first signed stands.
+    assert_eq!(shares(&after, &[&before_key, &after_key]), (0, 1, 0));
+    assert_eq!(read(&[&before_key, &after_key]), (Ok(line(&before_key)), 1, None));
+
+    // The first is no longer pinned: its word is refused, and said to be.
+    let (signed, _, unseen) = read(&[&after_key]);
+    assert!(signed.unwrap_err().contains("not among the target's passKeys"));
+    assert!(unseen.unwrap().contains("not among the target's passKeys"));
+    // The machine writes its own over it, once.
+    assert_eq!(shares(&after, &[&after_key]), (1, 0, 1));
+    assert_eq!(read(&[&after_key]), (Ok(line(&after_key)), 1, None));
+    assert_eq!(shares(&after, &[&after_key]), (0, 1, 0));
+}
