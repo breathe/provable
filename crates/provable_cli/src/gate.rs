@@ -935,10 +935,11 @@ impl Gate<'_> {
                 true => None,
                 false => writes.clone()?,
             };
-            let mut sharing = share(self.store, place, writes.as_ref(), &signer, &own)?;
-            // And what this machine saw of them when it ran them again.
-            sharing.rechecks = crate::shared::share_rechecks(self.store, place, writes.as_ref(), &signer, &own)?;
-            Ok(sharing)
+            // What this machine saw of them when it ran them again is there before they are:
+            // a pass is never taken without the run that says it failed.
+            let rechecks = crate::shared::share_rechecks(self.store, place, writes.as_ref(), &signer, &own)?;
+            let sharing = share(self.store, place, writes.as_ref(), &signer, &own)?;
+            Ok(Sharing { rechecks, ..sharing })
         };
         Some(share_own())
     }

@@ -880,8 +880,9 @@ lands.
   only when a key its target pins signed it. A pass whose signature does not verify is a
   stated refusal, never a silent miss. Sharing happens at the gate because that is where a
   pass first matters to another machine, and most passes are of trees nobody commits. What a
-  key no longer pinned signed is nobody's word, so a machine that has the same record writes
-  its own over it: replacing a key runs no check again on the machine that has its pass.
+  key no longer pinned signed is nobody's word, that a check passed or that it failed since,
+  so a machine that has the same record writes its own over it: replacing a key runs no
+  check again on the machine that has its pass.
 - **Another system is asked, not logged in to.** The gate writes a signed request where its
   channel lives, and the machine that proves for it answers there (Executors). What the
   gate asked for is admitted when the answer arrives even if the branch has moved on since;

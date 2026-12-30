@@ -511,9 +511,11 @@ pub fn share_rechecks(
 }
 
 impl Place {
-    /// Each run of the pass under `key` again that is shared, checked: signed by a pinned
-    /// key, for that key and run. One that is there and cannot be taken is said, never
-    /// passed over: what it says might be that the pass failed.
+    /// Each run of the pass under `key` again that a pinned key signed, checked: for that
+    /// key and run. One that cannot be read, or whose signature is not that key's, is said
+    /// and never passed over: what it says might be that the pass failed. One another key
+    /// signed is nobody's word, that it failed or that it did not: the machine that ran it
+    /// shares it again under its new key, for as long as it has the record.
     fn observed(&self, key: &str) -> Result<Vec<Recheck>, String> {
         let mut seen = vec![];
         for name in self
@@ -526,6 +528,9 @@ impl Place {
             let at = self.objects.named(&name);
             let shared: SharedRecheck =
                 provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared recheck: {e}"))?;
+            if !self.pinned(&shared.public) {
+                continue;
+            }
             self.vouched(
                 &at,
                 (&shared.algorithm, &shared.public, &shared.signature),

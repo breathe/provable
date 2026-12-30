@@ -806,20 +806,26 @@ fn what_a_replaced_key_signed_is_shared_again_under_the_key_that_replaced_it() {
     };
     let of = pass.to_string();
     let of = of.trim_start_matches("passes/").trim_end_matches(".json");
-    let run = "20300101T000000000Z-1";
-    let again = provable_judgement::Recheck {
-        key: of.into(),
-        check: "unit".into(),
-        pass_run: ran.run.clone(),
-        run: run.into(),
-        state: "Succeeded".into(),
-        agreed: true,
-        outputs_agreed: None,
-        observed: None,
-        system_version: None,
+    // It ran again twice: a run whose record the machine no longer keeps later, and one it
+    // does.
+    let again = |run: &str| {
+        let recheck = provable_judgement::Recheck {
+            key: of.into(),
+            check: "unit".into(),
+            pass_run: ran.run.clone(),
+            run: run.into(),
+            state: "Succeeded".into(),
+            agreed: true,
+            outputs_agreed: None,
+            observed: None,
+            system_version: None,
+        };
+        let name = provable_records::Name::new(format!("rechecks/{of}/{run}.json")).unwrap();
+        provable_records::create(&local, &name, &recheck).unwrap();
+        state.path().join(name.to_string())
     };
-    let name = provable_records::Name::new(format!("rechecks/{of}/{run}.json")).unwrap();
-    provable_records::create(&local, &name, &again).unwrap();
+    let dropped = again("20300101T000000000Z-1");
+    again("20300102T000000000Z-1");
 
     // How many passes and runs of them again were written, by which key, for whom.
     let shares = |signer: &provable_trust::hardware::Key, pinned: &[&String]| {
@@ -839,16 +845,19 @@ fn what_a_replaced_key_signed_is_shared_again_under_the_key_that_replaced_it() {
     };
     let line = |key: &String| key.trim_start_matches("mldsa65 ").to_owned();
 
-    assert_eq!(shares(&before, &[&before_key]), (1, 0, 1));
+    assert_eq!(shares(&before, &[&before_key]), (1, 0, 2));
     // While both keys are pinned, what the first signed stands.
     assert_eq!(shares(&after, &[&before_key, &after_key]), (0, 1, 0));
-    assert_eq!(read(&[&before_key, &after_key]), (Ok(line(&before_key)), 1, None));
+    assert_eq!(read(&[&before_key, &after_key]), (Ok(line(&before_key)), 2, None));
 
-    // The first is no longer pinned: its word is refused, and said to be.
-    let (signed, _, unseen) = read(&[&after_key]);
+    // The first is no longer pinned: the pass it signed is refused, and said to be, and the
+    // runs it signed count for nothing.
+    let (signed, runs, unseen) = read(&[&after_key]);
     assert!(signed.unwrap_err().contains("not among the target's passKeys"));
-    assert!(unseen.unwrap().contains("not among the target's passKeys"));
-    // The machine writes its own over it, once.
+    assert_eq!((runs, unseen), (0, None));
+    // The machine writes its own over it, once; a run it has no record of now stays as it
+    // was, and is in no one's way.
+    fs::remove_file(dropped).unwrap();
     assert_eq!(shares(&after, &[&after_key]), (1, 0, 1));
     assert_eq!(read(&[&after_key]), (Ok(line(&after_key)), 1, None));
     assert_eq!(shares(&after, &[&after_key]), (0, 1, 0));
