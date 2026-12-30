@@ -1,6 +1,6 @@
-//! `provable sample --machine`: a run on another machine, read by that machine's own
-//! provable. `ssh` is a script that hands the line it was given to a shell, as the login
-//! shell there would be, or fails as `ssh` does when it reaches nothing.
+//! Asking another machine: `provable sample --machine`, a run there read by that machine's own
+//! provable, and `provable root`. `ssh` is a script that hands the line it was given to a shell,
+//! as the login shell there would be, or fails as `ssh` does when it reaches nothing.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -114,4 +114,30 @@ fn real_shells_read_each_word_as_it_was_given() {
         let read: Vec<&str> = read.strip_suffix('\n').unwrap_or(&read).split('\n').collect();
         assert_eq!(read, words, "{shell}: {}", String::from_utf8_lossy(&output.stderr));
     }
+}
+
+/// A machine that restarts while it is asked something ends no connection: `ssh` waits for
+/// ever unless it was told to notice.
+#[test]
+fn a_machine_that_goes_away_while_its_root_service_is_asked_ends_the_wait() {
+    let programs = tempfile::tempdir().unwrap();
+    let ssh = programs.path().join("ssh");
+    fs::write(
+        &ssh,
+        "#!/bin/sh\ncase \"$*\" in *ServerAliveInterval=*) exit 255 ;; esac\nsleep 5\nexit 7\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", programs.path().display(), std::env::var("PATH").unwrap());
+    let lost = Command::new(provable())
+        .args(["root", "pending", "other"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_eq!(lost.status.code(), Some(2), "{lost:?}");
+    let error = String::from_utf8_lossy(&lost.stderr);
+    assert!(
+        error.contains("connection to it was lost") && error.contains("may have been done"),
+        "{error}"
+    );
 }

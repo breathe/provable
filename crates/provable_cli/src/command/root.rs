@@ -5,22 +5,30 @@ use provable_cli::asked::{RootAsked, RootRemote};
 use provable_cli::{eprintln, println};
 use std::process::ExitCode;
 
-/// Pass `asked` to the root service on `host`: `ssh HOST provable root submit`, the message
-/// on its standard input.
+/// Pass `asked` to the root service on `host`: its `provable root submit`, the message on
+/// its standard input.
 pub fn root_remote(host: &str, asked: &provable_cli::root::Asked) -> Result<provable_cli::root::Answer, String> {
-    let mut child = std::process::Command::new("ssh")
-        .args([host, "provable", "root", "submit"])
+    use provable_cli::reach::{NOT_REACHED, command};
+    let mut child = command(host, &["root".into(), "submit".into()])?
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("ssh {host}: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| {
         use std::io::Write as _;
-        writeln!(stdin, "{}", serde_json::to_string(asked).expect("JSON")).map_err(|e| format!("ssh {host}: {e}"))?;
-    }
+        writeln!(stdin, "{}", serde_json::to_string(asked).expect("JSON"))
+    });
     let output = child.wait_with_output().map_err(|e| format!("ssh {host}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("ssh {host} provable root submit ended with {}", output.status));
+    // How it ended says more than a message it did not read.
+    match output.status.code() {
+        Some(0) => written.map_err(|e| format!("ssh {host}: {e}"))?,
+        Some(NOT_REACHED) => {
+            return Err(format!(
+                "{host} was not reached, or the connection to it was lost before it answered. What it was \
+                 asked may have been done: on {host}, `provable root status ID` says what became of a request"
+            ));
+        }
+        _ => return Err(format!("ssh {host} provable root submit ended with {}", output.status)),
     }
     serde_json::from_slice(&output.stdout).map_err(|e| format!("{host}'s root service answered: {e}"))
 }
