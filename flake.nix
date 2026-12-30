@@ -364,7 +364,6 @@
         signAuthority = "provable-build";
         publicKeys = [
           "provable-local-1:ljfb3MN8IoTJ8puUmznalOMFpmuOzR4qwQX5sdN3G0Q="
-          "provable-local-2:HkF5haUDszTqAmrzpYJ+LNJ+pWkPrmuV4Ic/4xdlFb0="
           "provable-local-3:oeY/2uIkM6rAjeu5Jh8vH3alBaLgFS7FkRdkyn9K2qc="
         ];
       };
@@ -471,9 +470,6 @@
           (key ./keys/machine_1_mldsa65.pub)
           (key ./keys/machine_2.pub)
           (key ./keys/machine_2_mldsa65.pub)
-          # The one before it, until the machine signs with the new one and nothing needs what
-          # this one signed.
-          (key ./keys/machine_2_mldsa65_before.pub)
         ];
         # Either machine may gate, and neither can run the other's checks: a gate shares the
         # passes it made beside the builds, signed by its post-quantum key, and takes the
@@ -492,7 +488,6 @@
         passKeys = [
           (key ./keys/machine_1_mldsa65.pub)
           (key ./keys/machine_2_mldsa65.pub)
-          (key ./keys/machine_2_mldsa65_before.pub)
           # They sign nothing now. A pass they signed is taken while its key stands.
           (key ./keys/channel_mldsa65.pub)
           (key ./keys/channel_mldsa65_2.pub)
