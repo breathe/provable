@@ -1223,6 +1223,39 @@ fn the_gate_waits_for_another_systems_passes() {
         "{waited:?}"
     );
 
+    // A pass signed by a key the target no longer pins is still coming: the machine at work
+    // signs it with its new key when it is done. So a gate that finds the old one looks on
+    // for as long as it was told, and is admitted once the new one is there (time to
+    // explain, case 67).
+    let pin = |keys: [&String; 2]| {
+        nix.targets.borrow_mut().get_mut("main").unwrap().pass_keys = keys.map(String::clone).into();
+    };
+    let (retired_routes, retired_key) = machine("retired");
+    let replaced = tempfile::tempdir().unwrap();
+    pin([&gating_key, &retired_key]);
+    *nix.system.borrow_mut() = "other-system".into();
+    let its = gated(its_state.path(), replaced.path(), &retired_routes, 0);
+    assert_eq!(its.shared.unwrap().unwrap().written, 1);
+    *nix.system.borrow_mut() = "test-system".into();
+    pin([&gating_key, &other_key]);
+    // While nothing newer comes, the refusal says whose signature is there, and that no
+    // machine was heard from.
+    let state = tempfile::tempdir().unwrap();
+    let report = gated(state.path(), replaced.path(), &gating_routes, 300);
+    assert!(!report.admission.admitted, "{:#?}", report.admission);
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("not among the target's passKeys") && why.contains("no machine of other-system"),
+        "{why}"
+    );
+    assert_eq!(report.waited[0].said, None);
+    // It comes after more looks than end the wait for a pass that is spoiled.
+    nix.shares.set(Some((8, there.path().into(), replaced.path().into())));
+    let state = tempfile::tempdir().unwrap();
+    let report = gated(state.path(), replaced.path(), &gating_routes, 30_000);
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(report.waited[0].held, "{:?}", report.waited);
+
     // Nor is one a later provable wrote: refused, since what it says that this one does not
     // know cannot be weighed, and said to be that, with what to read it with. The machine
     // that made it was not silent, and is not said to have been. Whoever is told only that

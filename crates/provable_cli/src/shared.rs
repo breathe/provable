@@ -52,6 +52,10 @@ impl Schema for SharedPass {
     const SCHEMA: &'static str = "provable.shared_pass.v1";
 }
 
+/// How the reason ends that a record is not read when the key that signed it is not pinned.
+/// It is nobody's word, and a machine whose key is pinned writes its own over it.
+pub(crate) const NOT_PINNED: &str = ", which is not among the target's passKeys";
+
 /// What a shared pass's signature is over: the key and the SHA-256 of the pass record, each
 /// on a line.
 pub fn signed(key: &str, record: &[u8]) -> Vec<u8> {
@@ -128,10 +132,7 @@ impl Place {
         message: &[u8],
     ) -> Result<(), String> {
         if algorithm != COSIGN || !self.pinned(public) {
-            return Err(format!(
-                "{at} is signed by {algorithm} {}, which is not among the target's passKeys",
-                short(public)
-            ));
+            return Err(format!("{at} is signed by {algorithm} {}{NOT_PINNED}", short(public)));
         }
         match verifies(public, message, signature).map_err(|why| format!("{at}: {why}"))? {
             true => Ok(()),

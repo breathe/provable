@@ -9,7 +9,7 @@
 use crate::gate::GateOptions;
 use crate::judging::{Judging, Passed, UNREADABLE_PASS};
 use crate::nix::Nix;
-use crate::shared::Place;
+use crate::shared::{NOT_PINNED, Place};
 use provable_effect::request::ask;
 use provable_effect::signing::signers;
 use provable_judgement::{Reason, Refusal, Requirement, WaitedFor};
@@ -158,7 +158,9 @@ struct Heard {
     answered: BTreeMap<String, crate::shared::Answer>,
     /// A pass that is shared and cannot be read here is not one that is still coming: it is
     /// there, and waiting longer reads the same thing. How many looks running could not read
-    /// one, and why.
+    /// one, and why. A look at a pass that a key not pinned signed is not counted: the
+    /// machine at work writes its own over it when it shares (time to explain, case 67: a
+    /// gate gave up on a machine that answered within the minute).
     unread: BTreeMap<String, (u32, String)>,
 }
 
@@ -203,18 +205,26 @@ impl Heard {
                 self.answered.insert(system, answer.clone());
             }
         }
-        let cannot: BTreeMap<String, String> = checked
+        self.look(gate.local_system, checked);
+    }
+
+    /// Note which passes in `checked` are shared and cannot be read. Of a system's, one that
+    /// no wait would change is the one kept.
+    fn look(&mut self, local_system: &str, checked: &[Requirement]) {
+        let mut cannot: Vec<(String, String)> = checked
             .iter()
-            .filter(|r| !r.met && r.system != gate.local_system)
+            .filter(|r| !r.met && r.system != local_system)
             .filter_map(|r| {
                 let why = r.why.as_deref()?.strip_prefix(UNREADABLE_PASS)?;
                 Some((r.system.clone(), why.to_owned()))
             })
             .collect();
+        cannot.sort_by_key(|(_, why)| !why.ends_with(NOT_PINNED));
+        let cannot: BTreeMap<String, String> = cannot.into_iter().collect();
         self.unread.retain(|system, _| cannot.contains_key(system));
         for (system, why) in cannot {
             let looked = self.unread.entry(system).or_insert((0, String::new()));
-            *looked = (looked.0 + 1, why);
+            *looked = (looked.0 + u32::from(!why.ends_with(NOT_PINNED)), why);
         }
     }
 
@@ -232,7 +242,10 @@ impl Heard {
             requirement.reason = unmet.reason;
             return;
         }
-        if system == local_system || self.unread.contains_key(system) {
+        // A machine whose pass could not be read was not silent, unless what is there is
+        // from before it was asked.
+        if system == local_system || (self.unread.contains_key(system) && (answer.is_some() || self.unreadable(system)))
+        {
             return;
         }
         // One that is blocked here is so whatever was said of it. A machine may have an
@@ -436,6 +449,7 @@ impl Elsewhere<'_> {
                 // made are there now, and are read before this gate judges.
                 if !heard.answered.is_empty() {
                     (checked, passed) = judging.checks()?;
+                    heard.look(self.local_system, &checked);
                 }
                 break;
             }
