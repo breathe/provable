@@ -345,13 +345,58 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
         step(&grown, "tests.anchored").key,
         step(&elsewhere, "tests.anchored").key
     );
+
+    // A crate that nothing here needs joins the workspace. Every binary there was is as it
+    // was, so only the new one's tests run.
+    let joins = |dependencies: &str| {
+        let krate = two.path().join("crate");
+        fs::create_dir_all(krate.join("joined/src")).unwrap();
+        fs::write(krate.join("joined/src/lib.rs"), "#[test]\nfn it_joined() {}\n").unwrap();
+        fs::write(
+            krate.join("joined/Cargo.toml"),
+            format!(
+                "[package]\nname = \"joined\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [dependencies]\n{dependencies}"
+            ),
+        )
+        .unwrap();
+        let manifest = fs::read_to_string(one.path().join("crate/Cargo.toml")).unwrap();
+        fs::write(
+            krate.join("Cargo.toml"),
+            manifest.replace("[\"anchored\"]", "[\"anchored\", \"joined\"]"),
+        )
+        .unwrap();
+        let needs = match dependencies {
+            "" => "",
+            _ => "dependencies = [\n \"anchored\",\n]\n",
+        };
+        fs::write(
+            krate.join("Cargo.lock"),
+            format!(
+                "version = 4\n\n[[package]]\nname = \"anchored\"\nversion = \"0.1.0\"\n\n\
+                 [[package]]\nname = \"joined\"\nversion = \"0.1.0\"\n{needs}\n\
+                 [[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n"
+            ),
+        )
+        .unwrap();
+        let report = check(&NixCli, &options(two.path(), state_two.path())).unwrap();
+        assert!(report.all_passed(), "{report:#?}");
+        ["compile", "tests.sample", "tests.anchored", "tests.joined"].map(|name| step(&report, name).state)
+    };
+    let (ran, reused) = (State::Succeeded, State::Reused);
+    assert_eq!(joins(""), [ran, reused, reused, ran]);
+    // It then turns on a feature of a crate that was there. Cargo builds that crate with the
+    // feature for the whole workspace, so its tests run again, and the other's still do not.
+    let feature = "anchored = { path = \"../anchored\", features = [\"more\"] }\n";
+    assert_eq!(joins(feature), [ran, reused, ran, ran],);
 }
 
 /// Real Nix, tests set apart (`apart`): each family has a step for each binary that holds
 /// tests of it, and for no other, and `members` reaches a binary in whichever families it is;
 /// an entry that gives nothing may name a binary that is in none.
+/// A filter is over the whole workspace, so it may name a crate that a binary does not need.
 /// A family whose filter matches nothing fails and says so. Where every test is set apart,
-/// `tests` still has its binaries and passes.
+/// `tests` still has its binaries and passes, running none of their tests.
 #[test]
 fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -364,16 +409,25 @@ fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
     let krate = project.path().join("crate");
     fs::create_dir_all(krate.join("src")).unwrap();
     fs::create_dir_all(krate.join("tests")).unwrap();
+    fs::create_dir_all(krate.join("other/src")).unwrap();
     let write = |file: &str, text: &str| fs::write(krate.join(file), text).unwrap();
     write(
         "Cargo.toml",
-        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [workspace]\nmembers = [\"other\"]\n",
+    );
+    write(
+        "other/Cargo.toml",
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     );
     write(
         "Cargo.lock",
-        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        "version = 4\n\n[[package]]\nname = \"other\"\nversion = \"0.1.0\"\n\n\
+         [[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
     );
     let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body}\n}}\n");
+    // A crate no other needs, whose tests are a family named by it.
+    write("other/src/lib.rs", &test("quick", ""));
     let has = |name: &str| format!("assert_eq!(std::env::var(\"{name}\").unwrap(), \"set\");");
     // Tests of both families, of `tests` alone and of `slow` alone; and two binaries with no
     // test to run: one that has none, and one whose only test is ignored.
@@ -411,6 +465,7 @@ fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
         members."sample.only_ignored".env = {{ }};
         apart.slow = "test(/slow_/)";
         apart.none = "test(/no_test_is_named_this/)";
+        apart.other = "package(other)";
       }};
     }};
 }}
@@ -435,15 +490,24 @@ fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
         (ended, report)
     };
     let passed = |name: &str| (name.to_owned(), State::Succeeded);
+    // Whether the step ran a test of that name, by what nextest said of it.
+    let has_run = |report: &crate::report::Report, step: &str, test: &str| {
+        let log = fs::read_to_string(report.run_dir.join(format!("logs/{step}.log"))).unwrap();
+        log.lines().any(|line| line.contains("PASS") && line.ends_with(test))
+    };
 
-    let (ended, report) = run(&["tests", "tests-slow"]);
+    let (ended, report) = run(&["tests", "tests-slow", "tests-other"]);
     let expected = [
+        passed("tests-other.other"),
         passed("tests-slow.sample"),
         passed("tests-slow.sample.only_slow"),
         passed("tests.sample"),
         passed("tests.sample.only_quick"),
     ];
     assert_eq!(ended, expected, "{report:#?}");
+    assert!(has_run(&report, "tests.sample", "quick") && !has_run(&report, "tests.sample", "slow_one"));
+    assert!(has_run(&report, "tests-slow.sample", "slow_one") && !has_run(&report, "tests-slow.sample", "quick"));
+    assert!(has_run(&report, "tests-other.other", "quick"));
 
     let (ended, report) = run(&["tests-none"]);
     assert_eq!(ended, [("tests-none".to_owned(), State::Failed)]);
@@ -455,6 +519,7 @@ fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
     let (ended, report) = run(&["tests", "tests-slow"]);
     assert!(ended.iter().all(|(_, state)| *state == State::Succeeded), "{report:#?}");
     assert!(ended.contains(&passed("tests.sample")), "{ended:?}");
+    assert!(!has_run(&report, "tests.sample", "slow_one"));
     assert_eq!(
         ended.iter().filter(|(name, _)| name.starts_with("tests-slow.")).count(),
         2

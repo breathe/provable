@@ -347,7 +347,7 @@ rec {
       # What the tests read when they run, as a store path laid out as the workspace is
       # (found through `CARGO_MANIFEST_DIR` read at run time). The less it holds, the fewer
       # changes run every binary again: the workspace's `Cargo.toml` is in it only when a test
-      # reads it, since a dependency that moves changes that file.
+      # reads it, since a dependency that moves or a crate that joins changes that file.
       data ? src,
       # Variables the tests are given beside the shell's, such as the store path of a
       # dataset: every test binary's (`env`), and one binary's own, by its name
@@ -502,29 +502,27 @@ rec {
         | .packages |= map(.metadata = null
           | .targets |= map(select(.kind - ["bin", "example", "test", "bench", "custom-build"] != [])))
       '';
-      # And of that, what one `$package`'s binary is built from: itself, what it needs, and the
-      # workspace's other members by name and by which needs which, so that a nextest filter
-      # over the workspace says of it what it said. A binary's description is part of its key,
-      # and what changes in a crate it does not need is no reason to run its tests.
+      # And of that, what one `$package`'s binary is built from: itself and what it needs. A
+      # binary's description is part of its key, and a crate that it does not need, even one
+      # new to the workspace, is no reason to run its tests. So a filter that nextest reads
+      # when the tests run (one in the project's nextest.toml) cannot name another crate: it
+      # is refused. Those of `apart` can, since `compile` reads them (`families.json`).
       describedFor = pkgs.writeText "provable-cargo-described-for.jq" ''
         def set: map({key: ., value: true}) | from_entries;
-        (.workspace_members | set) as $ours
-        | (.resolve.nodes | map({key: .id, value: .dependencies}) | from_entries) as $needs
+        (.resolve.nodes | map({key: .id, value: .dependencies}) | from_entries) as $needs
         | ({seen: ([$package] | set), next: [$package]}
           | until(.next == [];
               .seen as $seen
               | ([.next[] | $needs[.][]] | unique | map(select($seen[.] | not))) as $new
               | {seen: ($seen + ($new | set)), next: $new})
           | .seen) as $built
-        | .packages |= map(select($built[.id] or $ours[.id])
+        | .packages |= map(select($built[.id])
           | if .id == $package then .
-            else {id, name, version, source, manifest_path, edition, dependencies, features, targets} end
-          | if $built[.id] then . else .features = {} | .dependencies |= map(select(.path)) end)
-        | .resolve.nodes |= map(select($built[.id] or $ours[.id])
-          | if $built[.id] then .
-            else .features = []
-              | .dependencies |= map(select($ours[.]))
-              | .deps |= map(select($ours[.pkg])) end)
+            else {id, name, version, source, manifest_path, edition, dependencies, features, targets} end)
+        | .workspace_members |= map(select($built[.]))
+        | (.workspace_default_members | arrays) |= map(select($built[.]))
+        | .resolve.nodes |= map(select($built[.id]))
+        | .resolve.root |= (if . != null and $built[.] then . else null end)
       '';
       # Each family set apart, as its filter and what its tests read.
       families = builtins.mapAttrs (
@@ -545,6 +543,8 @@ rec {
       # every one ignored) is left out. With `apart`, each binary is laid out once, in
       # `items/<name>`, and linked from the folder of each family it holds tests for
       # (`tests/<name>`, `tests-<apart>/<name>`), so a family has no step for the others.
+      # Each filter is read here, over the whole workspace, and what it chose of a binary is
+      # laid beside it by name (`families.json`): its tests in each family that has any.
       # Where `tests` would have none it has every binary, so that a project with no tests
       # yet, or with all of them set apart, still has a `tests` that passes.
       compile = pkgs.writeShellScript "provable-cargo-compile" ''
@@ -573,25 +573,28 @@ rec {
         done
         ${jq} -f ${described} "$TMPDIR/cargo.placed.json" > "$TMPDIR/cargo.described.json"
 
-        list_matching() {
-          local filter="$1"
+        # The tests of a family that a filter chooses, by binary: `{family: {id: [test]}}`.
+        choose() {
+          local family="$1" filter="$2"
           local expr=()
           if [ -n "$filter" ]; then
             expr=(-E "$filter")
           fi
           cargo nextest list --binaries-metadata "$TMPDIR/binaries.json" \
             --cargo-metadata "$TMPDIR/cargo.json" --message-format json "''${expr[@]}" \
-            | ${jq} -r '."rust-suites" | to_entries[]
-                | select(.value.testcases | to_entries | any(
-                    (.value.ignored | not)
-                    and ((.value."filter-match".status // "matches") == "matches")))
-                | .key'
+            | ${jq} --arg family "$family" '{($family): (."rust-suites"
+                | map_values([.testcases | to_entries[]
+                    | select((.value.ignored | not)
+                        and ((.value."filter-match".status // "matches") == "matches"))
+                    | .key])
+                | with_entries(select(.value != [])))}'
         }
 
-        ${core}/mkdir -p "$TMPDIR/families"
+        ${core}/mkdir -p "$TMPDIR/families" "$TMPDIR/chosen"
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (fam: filter: ''
-            list_matching ${lib.escapeShellArg filter} > "$TMPDIR/families/${fam}"
+            choose ${fam} ${lib.escapeShellArg filter} > "$TMPDIR/chosen/${fam}.json"
+            ${jq} -r '.[] | keys[]' "$TMPDIR/chosen/${fam}.json" > "$TMPDIR/families/${fam}"
           '') familyFilters
         )}
         if [ ! -s "$TMPDIR/families/tests" ]; then
@@ -632,6 +635,10 @@ rec {
                 (."non-test-binaries", ."build-script-out-dirs") |= with_entries(select(.key == $package)))' \
             "$TMPDIR/binaries.placed.json" > "$item/binaries.json"
           ${jq} --arg package "$placed" -f ${describedFor} "$TMPDIR/cargo.described.json" > "$item/cargo.json"
+          ${lib.optionalString hasApart ''
+            ${jq} -Ss --arg id "$id" 'add | map_values(.[$id] | arrays)' \
+              "$TMPDIR/chosen/"*.json > "$item/families.json"
+          ''}
           # A binary that still names a folder of the slot (a path taken in as text when it
           # compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and no other
           # checkout's build of the same source has its key. Said, not refused.
@@ -670,12 +677,11 @@ rec {
       # error as ever.
       relayed = crates != null;
       relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-nextest-events -- ";
-      # `only`: a nextest filter the check's tests are held to (`apart`), or none.
+      # With `apart`, the check's tests are held to those `compile` chose for the family.
       runOnly =
-        only:
+        famName:
         pkgs.writeShellScript "provable-cargo-test" ''
           set -euo pipefail
-          only=${lib.escapeShellArg only}
           package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
           folder=$(${jq} -r --arg p "$package" '.workspace_root as $root | .packages[]
             | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
@@ -692,17 +698,25 @@ rec {
               [ -n "$name" ] || continue
               expression="''${expression:+$expression | }test(=''${name#*\$})"
             done < "$SELECT_TESTS"
-            selected=(-E "''${only:+($only) & }($expression)")
-          elif [ -n "$only" ]; then
-            selected=(-E "$only")
+            selected=(-E "$expression")
           fi
+          ${lib.optionalString hasApart ''
+            chosen=$(${jq} -r --arg family ${famName} '.[$family] // [] | .[]' "$TEST/families.json")
+            if [ -n "$chosen" ]; then
+              mapfile -t names <<< "$chosen"
+              # nextest runs what both the names and the filter choose.
+              selected+=(-- --exact "''${names[@]}")
+            else
+              selected=(-E 'none()')
+            fi
+          ''}
           exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
             --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
             --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
             ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
         '';
       testsOnly =
-        famName: only: inputs: more:
+        famName: inputs: more:
         check (
           {
             inherit shell inputs;
@@ -711,7 +725,7 @@ rec {
             # that gives something to no member is refused, as a misspelt name is.
             members = lib.filterAttrs (_: own: own != { } && own != { env = { }; }) members;
             env = env // more;
-            command = [ (runOnly only) ];
+            command = [ (runOnly famName) ];
             each.TEST = if hasApart then "compile/${famName}" else "compile";
           }
           # Told which tests to run by their names as the events give them
@@ -755,13 +769,13 @@ rec {
         outputs = "OUT";
       };
       # Every test but those set apart.
-      tests = testsOnly "tests" defaultFilter data { };
+      tests = testsOnly "tests" data { };
     }
     # And each set apart, a family of its own: `tests-<name>.<binary>`.
     // lib.mapAttrs' (
       name: family:
       lib.nameValuePair "tests-${name}" (
-        testsOnly "tests-${name}" family.filter (family.data or data) (family.env or { })
+        testsOnly "tests-${name}" (family.data or data) (family.env or { })
         // lib.optionalAttrs (family.gpu or false) { gpu = true; }
       )
     ) families;
