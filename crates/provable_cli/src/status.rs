@@ -297,7 +297,13 @@ pub struct Deploying {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<PathBuf>,
     pub target: String,
+    /// The commit that wants it. For one that a configuration declares, this is the newest
+    /// commit that gives the machine the configuration it has: a commit that changes nothing
+    /// there is not switched to, and wants the same.
     pub commit: String,
+    /// The commit it was last put in place for, while that is what it still wants.
+    #[serde(skip)]
+    put_for: Option<String>,
     /// The wanted path is deployed, nothing is pending and nothing is held.
     pub in_place: bool,
     /// Why it is not verified though it is in place: what its verify command last came to
@@ -911,7 +917,8 @@ pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
                 ),
                 (None, None) => (None, None),
             };
-            let in_place = !pending && held.is_none() && deployed.is_some_and(|d| d.path == wanted.path);
+            let deployed = deployed.filter(|d| !pending && held.is_none() && d.path == wanted.path);
+            let in_place = deployed.is_some();
             let verification: Option<Verification> = read_json(&dir.join("verification.json")).ok()?;
             let unverified = verification
                 .filter(|said| in_place && said.path == wanted.path && said.outcome == Proof::Failed)
@@ -938,6 +945,7 @@ pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
                     .map(|r| fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r))),
                 target: wanted.target,
                 commit: wanted.commit,
+                put_for: deployed.map(|d| d.commit),
                 in_place,
                 unverified,
                 waiting: Waiting {
@@ -960,6 +968,17 @@ pub(crate) fn deployments(root: &Path, now: i64) -> Vec<Deploying> {
     // wanted a day before the newest is one it no longer declares (its folder stays).
     if let Some(newest) = found.iter().filter_map(|d| d.wanted_at).max() {
         found.retain(|d| d.wanted_at.is_some_and(|at| newest - at <= STALE_SECONDS * 1000));
+    }
+    // What a configuration declares was wanted when the machine last switched to it. A later
+    // commit that gives the same configuration is no switch, so only the configuration's own
+    // deployment has heard of it.
+    let later: BTreeMap<String, String> = found
+        .iter()
+        .filter(|d| d.repository.is_none())
+        .filter_map(|d| Some((d.put_for.clone()?, d.commit.clone())))
+        .collect();
+    for declared in found.iter_mut().filter(|d| d.repository.is_some()) {
+        declared.commit = later.get(&declared.commit).unwrap_or(&declared.commit).clone();
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found

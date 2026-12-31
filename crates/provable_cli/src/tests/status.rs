@@ -633,6 +633,45 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
     );
 }
 
+/// A commit that leaves a machine's configuration the same is not switched to, so what the
+/// configuration declares is not wanted again by it. It wants the same all the same: the
+/// deployments it declares stand at that commit, as the configuration's own does. A commit
+/// that changes the configuration is theirs only once it is switched to.
+#[test]
+fn what_a_configuration_declares_stands_at_the_newest_commit_that_gives_the_same() {
+    use crate::deploy::{read_wanted, want};
+    let all = tempfile::tempdir().unwrap();
+    let (root, configuration) = (all.path().join("provable-deploy"), all.path().join("configuration"));
+    fs::create_dir(&configuration).unwrap();
+    let (first, same, other) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+    // The first is switched to, which wants the stack. An application asks a channel of its own.
+    deploys(&root, "home", None, "host", &first, "exit 0");
+    deploys(&root, "stack", Some(&configuration), "main", &first, "exit 0");
+    deploys(&root, "app", None, "main", &"a".repeat(40), "exit 0");
+    let stand = || {
+        let found = crate::status::deployments(&root, provable_observe::now_ms());
+        let at = |name: &str| {
+            let one = found.iter().find(|one| one.name == name).unwrap();
+            (one.commit.clone(), one.in_place)
+        };
+        assert_eq!(at("app"), ("a".repeat(40), true));
+        (at("home"), at("stack"))
+    };
+    assert_eq!(stand(), ((first.clone(), true), (first.clone(), true)));
+
+    // The channel names one that gives the same path: nothing is run, and both stand at it.
+    let mut wanted = read_wanted(&root.join("home")).unwrap().unwrap();
+    wanted.commit = same.clone();
+    assert!(!want(&root, &wanted).unwrap(), "the same path is in place already");
+    assert_eq!(stand(), ((same.clone(), true), (same.clone(), true)));
+
+    // One that gives another is not in place, and the stack stands where the machine is.
+    wanted.commit = other.clone();
+    wanted.path = format!("/nix/store/home-{other}");
+    assert!(want(&root, &wanted).unwrap());
+    assert_eq!(stand(), ((other, false), (first, true)));
+}
+
 /// A deployment's run that has not ended when its command's time is over wants a look,
 /// whoever has the deployment's turn: nothing newer is put in place until it is settled, and
 /// nothing else says so. One still within its time does not.
