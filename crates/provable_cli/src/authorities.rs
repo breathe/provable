@@ -22,6 +22,7 @@ pub const LOCK: &str = "authorities.lock";
 
 /// One authority as the flake declares it (`provable.authorities.<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Declared {
     /// The machine that holds it, by the name `provable authority sync --machine` is given.
     pub holder: String,

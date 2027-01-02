@@ -455,9 +455,7 @@ impl Nix for NixCli {
                 "flake-registry",
                 "",
                 "--expr",
-                &format!(
-                    "let takes = {expression}; in {{ also = takes.also or [ ]; crates = takes.crates or false; }}"
-                ),
+                &expression,
             ]),
             &flake.display().to_string(),
         )?;

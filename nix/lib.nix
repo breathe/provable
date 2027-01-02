@@ -440,7 +440,16 @@ rec {
       '';
       # Each family set apart, as its filter and what its tests read.
       families = builtins.mapAttrs (
-        _: family: if builtins.isString family then { filter = family; } else family
+        name: family:
+        let
+          unknown = lib.subtractLists [ "filter" "data" "gpu" "env" ] (builtins.attrNames family);
+        in
+        if builtins.isString family then
+          { filter = family; }
+        else
+          assert lib.assertMsg (unknown == [ ])
+            "provable.lib.cargo: apart.${name} has the unknown attribute ${list unknown}; it has filter, data, gpu, env";
+          family
       ) apart;
       hasApart = apart != { };
       defaultFilter = lib.optionalString hasApart "not (${

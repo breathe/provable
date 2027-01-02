@@ -755,7 +755,7 @@ fn the_reference_names_every_variable_and_attribute() {
         ]
     );
     assert!(nix.contains(".provable or {{ }}).takes or {{ }})"));
-    assert!(nix.contains("takes.also or [ ]") && nix.contains("takes.crates or false"));
+    assert!(declared.contains("pub also: Vec<String>") && declared.contains("pub crates: bool"));
     assert!(nix.contains("thenRecheck = declared.thenRecheck or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 

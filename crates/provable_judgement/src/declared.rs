@@ -355,17 +355,21 @@ pub struct Differs {
 
 /// What a flake says moves with an input when it is taken (`provable.takes.<input>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TakesWith {
     /// The command that moves what else names the input's commit: empty when there is none.
+    #[serde(default)]
     pub also: Vec<String>,
     /// Whether crates come from the input's repository, and move with it when they changed
     /// (`crates.rs`).
+    #[serde(default)]
     pub crates: bool,
 }
 
 /// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
 /// left to the run: a project may declare only who signs, and each machine name its cache.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeclaredCache {
     #[serde(default)]
     pub url: Option<String>,

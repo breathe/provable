@@ -811,6 +811,31 @@ fn real_nix_a_flake_that_declares_what_provable_does_not_know_is_refused() {
     }
 }
 
+/// The same of each set a flake declares within those: what moves with an input, its binary
+/// cache and an authority. Real Nix.
+#[test]
+fn real_nix_a_set_with_a_name_provable_does_not_know_is_refused() {
+    let flake = tempfile::tempdir().unwrap();
+    let declares = |declared: &str| {
+        let flake_nix = format!("{{ outputs = {{ self }}: {{ provable = {{ {declared} }}; }}; }}");
+        fs::write(flake.path().join("flake.nix"), flake_nix).unwrap();
+        NixCli.resolve(flake.path()).unwrap().reference
+    };
+    let system = NixCli.system().unwrap();
+    let takes = || NixCli.takes_with(flake.path(), "dep");
+    declares("takes.dep.crates = true;");
+    assert!(takes().unwrap().crates);
+    declares("takes.dep.crate = true;");
+    let took = takes().unwrap_err();
+    let cached = declares("binaryCache.publicKey = [ ];");
+    let cached = NixCli.builds(&cached, &system).unwrap_err();
+    let held = declares("authorities.owner = { holder = \"box\"; presense = true; };");
+    let held = NixCli.authorities(&held).unwrap_err();
+    for (refused, name) in [(took, "crate"), (cached, "publicKey"), (held, "presense")] {
+        assert!(refused.contains(&format!("unknown field `{name}`")), "{refused}");
+    }
+}
+
 /// `exclusive` says what a check has to itself: `true` the whole machine, a list the
 /// machine-wide locks it names. Through the real `nix` command.
 #[test]

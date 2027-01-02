@@ -590,6 +590,11 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         apart.noted = {{ filter = "test(/noted_/)"; data = ./noted; }};
       }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
+      apart = (plib.cargo {{
+        inherit pkgs shell;
+        src = ./crate;
+        apart.slow = {{ filter = "test(/slow_/)"; gpuu = true; }};
+      }}).tests-slow;
       overreaching = plib.check {{
         command = [ "true" ];
         inputs = ./crate;
@@ -733,6 +738,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     // A member declares variables and nothing else: what provable would read past is refused.
     for (check, said) in [
         ("misspelt", "unknown attribute timout"),
+        ("apart", "apart.slow has the unknown attribute gpuu"),
         ("overreaching", "a member declares nothing else"),
     ] {
         let refused = nix_in(
