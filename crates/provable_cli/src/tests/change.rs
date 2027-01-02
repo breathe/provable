@@ -382,6 +382,24 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             .len(),
         1
     );
+    // However either reaches it: the file says it as the machine fetches it, and a checkout
+    // may have cloned it another way.
+    for remote in [
+        "git@example.invalid:other.git",
+        "ssh://git@example.invalid/other",
+        "ssh://example.invalid/other.git/",
+    ] {
+        let found = machine.takers_of(Path::new("/elsewhere"), &[remote.to_owned()]);
+        assert_eq!(found.len(), 1, "{remote}");
+    }
+    for remote in [
+        "https://example.invalid/another",
+        "https://elsewhere.invalid/other",
+        "/other",
+    ] {
+        let found = machine.takers_of(Path::new("/elsewhere"), &[remote.to_owned()]);
+        assert!(found.is_empty(), "{remote}");
+    }
     let by_the_file = change(&Asked {
         repository: repo.path(),
         state: state.path(),

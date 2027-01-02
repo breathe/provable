@@ -73,7 +73,7 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
             "--input"
             input
             "--channel"
-            of.channel
+            of.target
             "--project"
             of.project
           ]

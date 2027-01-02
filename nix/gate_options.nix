@@ -1,5 +1,4 @@
-# The repositories this machine gates, as `provable.gate`: the option the home-manager
-# module (`home_manager.nix`) and the NixOS module (`nixos.nix`) both declare.
+# The repositories a machine gates, as `provable.gate` (`machine_options.nix`).
 { lib }:
 lib.mkOption {
   default = { };
@@ -11,28 +10,37 @@ lib.mkOption {
           type = lib.types.str;
           description = "The repository's checkout on this machine: asked for its remote and its objects, and never written to. Its state folder (`.provable`) holds the records.";
         };
+        project = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          defaultText = lib.literalMD "the entry's own name, where `provable.projects` has it";
+          description = "The project the repository is, one of `provable.projects`: what this machine shows of the repository's takes is believed when that project's keys signed it. Without one it is shown as unsigned.";
+        };
         inputs = lib.mkOption {
           default = { };
+          example = {
+            library = { };
+          };
           description = "The flake inputs of the repository that are taken here, each locked to a Git source that publishes a channel: the lock is moved on a commit of its own, in a checkout of its own, and that commit goes through the repository's own target. Admitted, it is pushed to the branch; refused, nothing is pushed and the repository's records say which commit it does not pass with, and at what.";
           type = lib.types.attrsOf (
-            lib.types.submodule {
-              options = {
-                signedBy = lib.mkOption {
-                  type = lib.types.listOf lib.types.str;
-                  default = [ ];
-                  description = "SSH public keys, one of which must have signed the input's channel commit for it to be taken. `[ ]`: any commit the ref names is. The repository cannot say this of itself: whoever can write to it could then widen whom it trusts.";
+            lib.types.submodule (
+              { name, ... }:
+              {
+                options = {
+                  project = lib.mkOption {
+                    type = lib.types.str;
+                    default = name;
+                    defaultText = lib.literalMD "the input's own name";
+                    description = "The project the input is, one of `provable.projects`: its channel is taken only when that project's keys signed it.";
+                  };
+                  target = lib.mkOption {
+                    type = lib.types.str;
+                    default = "main";
+                    description = "The input's target whose channel is followed: `refs/provable/channel/<target>`.";
+                  };
                 };
-                project = lib.mkOption {
-                  type = lib.types.str;
-                  description = "The input's project, by the name its flake declares (`provable.project`): a channel of another project, or of none, is not taken, though a key of `signedBy` signed it.";
-                };
-                channel = lib.mkOption {
-                  type = lib.types.str;
-                  default = "main";
-                  description = "The input's target, whose channel says what its gate admitted: `refs/provable/channel/<channel>`.";
-                };
-              };
-            }
+              }
+            )
           );
         };
         target = lib.mkOption {
@@ -49,11 +57,6 @@ lib.mkOption {
           type = lib.types.str;
           default = "origin";
           description = "The Git remote of the checkout that has the branch, by name or URL: read at each turn, and pushed to, never forced, after a take that is admitted.";
-        };
-        binaryCache = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's.";
         };
         wait = lib.mkOption {
           type = lib.types.int;

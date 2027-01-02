@@ -24,9 +24,8 @@
   # How many jobs the machine runs at a time.
   capacity ? 2,
 }:
-assert lib.assertMsg (
-  lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ]
-) "provable.prove.${name}.signedBy names no SSH key: a request nobody signed is not built";
+assert lib.assertMsg (lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ])
+  "provable.projects.${project}.signedBy names no SSH key, and provable.prove.${name} answers only a request one signed";
 pkgs.writeShellScriptBin "provable-prove-${name}" ''
   export PATH="${
     lib.makeBinPath [

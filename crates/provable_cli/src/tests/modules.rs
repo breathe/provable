@@ -15,7 +15,7 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
         .canonicalize()
         .unwrap();
     let here = tempfile::tempdir().unwrap();
-    let evaluate = |more: &str| {
+    let evaluate = || {
         let expression = format!(
             r#"let
   evaluated = import ({nixpkgs} + "/nixos/lib/eval-config.nix") {{
@@ -27,17 +27,18 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
         provable.package = pkgs.hello;
         provable.user = "me";
         provable.routes = "/etc/routes.json";
-        provable.deploy.system = {{
+        provable.projects.configuration = {{
           url = "https://git.example/me/configuration";
+          signedBy = [ "ssh-ed25519 AAAA" "mldsa65 BBBB" ];
+        }};
+        provable.binaryCache = {{ url = "https://cache.example/nix"; readAuthority = "cache-read"; }};
+        provable.deploy.system = {{
           project = "configuration";
           target = "box";
-          signedBy = [ "ssh-ed25519 AAAA" "mldsa65 BBBB" ];
-          binaryCache = "https://cache.example/nix"; cacheAuthority = "cache-read";
           command = "/bin/switch-to";
           verify = "/bin/runs";
           verifyInterval = 7200;
         }};
-        {more}
       }})
     ];
   }};
@@ -53,15 +54,6 @@ in {{
   timer = config.systemd.user.timers.provable-deploy-system.timerConfig;
   looks = config.systemd.user.timers.provable-look.timerConfig.OnUnitActiveSec;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
-  # Whether the program of each thing followed can be built: with its project named, without.
-  follows = map (project: lib.mapAttrs (program: option: let
-    machine = (evaluated.extendModules {{ modules = [ {{ provable = option; }} ]; }}).config;
-    built = builtins.head (builtins.filter (p: p.name == program) machine.environment.systemPackages);
-  in (builtins.tryEval (builtins.deepSeq built.text true)).success) {{
-    provable-deploy-app.deploy.app = {{ url = "/app"; command = "/bin/install"; }} // project;
-    provable-prove-app.prove.app = {{ url = "/app"; signedBy = [ "ssh-ed25519 AAAA" ]; }} // project;
-    provable-gate-app.gate.app = {{ path = "/app"; inputs.dep = project; }};
-  }}) [ {{ project = "app"; }} {{ }} ];
 }}"#,
             helpers = helpers.display()
         );
@@ -80,17 +72,9 @@ in {{
         );
         serde_json::from_str::<serde_json::Value>(&json).unwrap()
     };
-    let declared = evaluate("");
+    let declared = evaluate();
     let bin = "/run/current-system/sw/bin";
     assert_eq!(declared["failed"], serde_json::json!([]));
-
-    // Nothing is followed without saying whose it is: a machine's configuration that leaves
-    // the project out does not build.
-    let programs = |built: bool| serde_json::json!({ "provable-deploy-app": built, "provable-prove-app": built, "provable-gate-app": built });
-    assert_eq!(
-        declared["follows"],
-        serde_json::json!([programs(true), programs(false)])
-    );
 
     // Each look asks the channel, and switches to nothing itself.
     let all = declared["all"].as_str().unwrap();
@@ -105,12 +89,10 @@ in {{
     // fetches from; nothing of a commit or a path, which the channel says.
     let program = declared["program"].as_str().unwrap();
     for told in [
-        "deploy want system --channel https://git.example/me/configuration --target box --offer system \
-         --system x86_64-linux --command /bin/switch-to",
-        "--project configuration --signed-by 'ssh-ed25519 AAAA' --signed-by 'mldsa65 BBBB'",
-        "--from https://cache.example/nix",
-        "--cache-authority cache-read --routes /etc/routes.json",
-        "--verify /bin/runs",
+        "deploy want system --channel https://git.example/me/configuration --target box --offer system",
+        "--system x86_64-linux --project configuration --signed-by 'ssh-ed25519 AAAA' --signed-by 'mldsa65 BBBB' \
+         --from https://cache.example/nix --cache-authority cache-read --command /bin/switch-to",
+        "--verify /bin/runs --routes /etc/routes.json",
     ] {
         assert!(program.contains(told), "{told}: {program}");
     }
@@ -133,18 +115,6 @@ in {{
     assert_eq!(
         declared["sudo"][0]["commands"][0]["command"],
         format!("{bin}/provable-switch")
-    );
-
-    // A deployment has one name on a machine, however it is told what it wants.
-    let clash = evaluate(
-        r#"provable.flake.path = "/home/me/configuration";
-        provable.deployments.system = { path = "/nix/store/x"; commit = "abc"; command = "/bin/apply"; };"#,
-    );
-    assert!(
-        clash["failed"][0]
-            .as_str()
-            .is_some_and(|why| why.contains("system is declared both as provable.deploy and as provable.deployments")),
-        "{clash}"
     );
 }
 
@@ -208,23 +178,30 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
         provable.package = pkgs.hello;
         provable.user = "me";
         provable.flake.path = "/home/me/configuration";
+        # One input is as its project is declared, the other names a project of its own name
+        # that nothing signs.
+        provable.projects = {{
+          app = {{ url = "https://host/owner/app"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+          dep = {{ url = "https://host/owner/dep"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+          other = {{ url = "https://host/owner/other"; signedBy = [ ]; }};
+          far = {{ url = "/srv/git/far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+        }};
         provable.deploy.app = {{
-          url = "https://host/owner/app"; project = "app";
-          signedBy = [ "ssh-ed25519 AAAA" ];
+          project = "app";
           command = "/bin/install-app";
           verify = "/bin/verify-app"; verifyInterval = 7200;
         }};
-        provable.deployments.stack = {{
+        provable.deploy.stack = {{
           path = "/nix/store/x-stack"; commit = "c0ffee"; command = "/bin/apply-stack";
           verify = "/bin/verify-stack";
         }};
         provable.gate.tool = {{
           path = "/home/me/tool";
-          inputs.dep = {{ project = "dep"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
-          inputs.other = {{ project = "other"; channel = "release"; }};
+          inputs.dep = {{ }};
+          inputs.other.target = "release";
           wait = 120;
         }};
-        provable.prove.far = {{ url = "/srv/git/far"; project = "far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+        provable.prove.far = {{ }};
         provable.hint.listen = "100.64.0.7:7411";
         provable.observe = true;
       }})
@@ -259,6 +236,7 @@ in {{
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
+  stack = (package "provable-deploy-stack").text;
   asking = (package "provable-deploy-app").text;
 }}"#,
         helpers = helpers.display()
@@ -320,8 +298,8 @@ in {{
             "provable-look",
             "provable-prove-far",
             "provable-gate-tool",
-            "provable-deploy-stack",
-            "provable-deploy-app"
+            "provable-deploy-app",
+            "provable-deploy-stack"
         ])
     );
     // The look asks the channels and runs no turn of a gate: a gate elsewhere that waits
@@ -441,15 +419,19 @@ in {{
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 7200 })
     );
     // A switch tells a deployment of the configuration's own content what it wants, as of
-    // the configuration's checkout.
+    // the configuration's checkout, and no deployment of a project.
     let want = declared["want"].as_str().unwrap();
     assert!(
-        want.contains("deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack")
-            && want.contains("--commit c0ffee")
-            && want.contains("--repository /home/me/configuration")
-            && want.contains("--verify /bin/verify-stack")
-            && !want.contains("deploy want app"),
+        want.contains("/bin/provable-deploy-stack want") && !want.contains("provable-deploy-app"),
         "{want}"
+    );
+    let stack = declared["stack"].as_str().unwrap();
+    assert!(
+        stack.contains(
+            "deploy want stack --target main --path /nix/store/x-stack --repository /home/me/configuration --command \
+             /bin/apply-stack"
+        ) && stack.contains("--verify /bin/verify-stack --commit c0ffee \"$@\""),
+        "{stack}"
     );
     // And one that asks a channel asks it where it is published, for this machine's system.
     let asking = declared["asking"].as_str().unwrap();
@@ -715,6 +697,7 @@ fn real_nix_named_agents_installs_each_agent_under_its_own_name() {
     options.home.packages = lib.mkOption {{ type = lib.types.listOf lib.types.package; default = [ ]; }};
     options.home.homeDirectory = lib.mkOption {{ type = lib.types.str; }};
     options.home.activation = any;
+    options.xdg.configFile = any;
     options.launchd.agents = any;
     options.assertions = lib.mkOption {{ type = lib.types.listOf lib.types.anything; default = [ ]; }};
   }};
@@ -722,7 +705,8 @@ fn real_nix_named_agents_installs_each_agent_under_its_own_name() {
     specialArgs = {{ inherit pkgs lib; }};
     modules = [ home {helpers}/home_manager.nix {{
       home.homeDirectory = "/home/me";
-      provable.deploy.tool = {{ url = "/other"; project = "other"; command = "/bin/install-tool"; }};
+      provable.projects.other = {{ url = "/other"; signedBy = [ ]; }};
+      provable.deploy.tool = {{ project = "other"; command = "/bin/install-tool"; }};
       provable.package = pkgs.writeShellScriptBin "provable" "";
       provable.hint.listen = "127.0.0.1:7411";
       provable.namedAgents = true;
@@ -826,8 +810,13 @@ fn real_nix_a_deployments_program_finds_nix_under_launchds_path() {
         r#"let
   pkgs = import {nixpkgs} {{ system = {system:?}; }};
   provable = pkgs.writeShellScriptBin "provable" ''echo "$PATH"'';
-in import {helpers}/deploy_program.nix {{ inherit pkgs; inherit (pkgs) lib; }} {{
-  name = "app"; package = provable;
+in import {helpers}/deploy.nix {{ inherit pkgs; inherit (pkgs) lib; }} {{
+  name = "app"; package = provable; routes = null; binaryCache = null; log = null;
+  repository = "/repo";
+  deployment = {{
+    project = null; path = "/nix/store/x"; target = "main"; commit = null; command = "/bin/apply";
+    timeout = 1; retryInterval = 1; verify = null; approvedBy = [ ]; approveAuthority = null; service = null;
+  }};
 }}"#,
         helpers = helpers.display()
     );
@@ -887,7 +876,7 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       provable.flake.path = "/consumer";
       provable.package = pkgs.writeShellScriptBin "provable" "";
       # It deploys something of its own, which holds until a pinned key approves.
-      provable.deployments.stack = {{
+      provable.deploy.stack = {{
         path = "/nix/store/x-stack"; command = "/bin/apply-stack"; retryInterval = 900;
         verify = "/bin/verify-stack"; verifyInterval = 7200;
         approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
@@ -900,22 +889,27 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
           healthDelay = 3; healthWithin = 20;
         }};
       }};
-      # And proves for one whose gate asks, when it does.
-      provable.prove.tool = {{
-        url = "/srv/git/tool"; project = "tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
+      # What it follows, each said once.
+      provable.projects = {{
+        tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
+        dep = {{ url = "https://git.example/me/dep"; signedBy = [ ]; }};
+        other = {{ url = "https://git.example/me/other"; signedBy = [ ]; }};
+        configuration = {{ url = "https://git.example/me/configuration"; signedBy = [ ]; }};
       }};
+      # And proves for one whose gate asks, when it does.
+      provable.prove.tool = {{ }};
       # And gates three repositories: two take one input, a third takes another and that
       # one too.
-      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep.project = "dep"; }};
-      provable.gate.two = {{ path = "/Users/me/two"; inputs.dep.project = "dep"; }};
-      provable.gate.three = {{ path = "/Users/me/three"; inputs.other.project = "other"; }};
+      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep = {{ }}; }};
+      provable.gate.two = {{ path = "/Users/me/two"; inputs.dep = {{ }}; }};
+      provable.gate.three = {{ path = "/Users/me/three"; inputs.other = {{ }}; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
       # And collects a binary cache, as an authority that may delete from it.
-      provable.gc = {{ binaryCache = "s3://cache?endpoint=http://cache.example"; cacheAuthority = "cache-collect"; }};
+      provable.binaryCache = {{ url = "s3://cache?endpoint=http://cache.example"; collectAuthority = "cache-collect"; }};
       # And deploys what a channel names, with no input that names the channel.
       provable.deploy.home = {{
-        url = "https://git.example/me/configuration"; project = "configuration"; target = "mac"; command = "/bin/activate";
+        project = "configuration"; target = "mac"; command = "/bin/activate";
         # Its verify observes the machine, so launchd starts it, where there is one (the
         # module refuses it elsewhere).
         verify = "/bin/look-around"; verifyDetached = pkgs.stdenv.hostPlatform.isDarwin;
@@ -1005,8 +999,8 @@ in {{
             "provable-gate-two",
             "provable-gc",
             "provable-taken",
-            "provable-deploy-stack",
-            "provable-deploy-home"
+            "provable-deploy-home",
+            "provable-deploy-stack"
         ])
     );
     // A deployment that asks a channel what it wants: each look asks for it, its
@@ -1027,7 +1021,7 @@ in {{
     assert!(
         asks.contains(&format!(
             "deploy want home --channel https://git.example/me/configuration --target mac --offer home --system \
-             {system} --command /bin/activate"
+             {system} --project configuration --from 's3://cache?endpoint=http://cache.example' --command /bin/activate"
         )) && asks.contains("--log /Users/me/Library/Logs/provable-deploy-home.log")
             && asks.contains("--service home")
             && asks.contains("--verify /bin/look-around")
@@ -1173,22 +1167,18 @@ in {{
     assert_eq!(home["wantsBefore"], serde_json::json!(["setupLaunchAgents"]));
     let wants = home["wants"].as_str().unwrap();
     assert!(
-        wants.contains(
-            "deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack"
-        ) && wants.contains("--log /Users/me/Library/Logs/provable-deploy-stack.log")
-            && wants.contains("--timeout 3600")
-            && wants.contains("--retry-interval 900")
-            && wants.contains("--repository /consumer")
-            && wants.contains("--verify /bin/verify-stack")
-            // It names no commit of its own, which would make every commit a different
-            // build: the switch says the commit it was told it switches to.
-            && wants.contains("--commit \"${PROVABLE_DEPLOY_COMMIT:-unknown}\"")
-            && wants.contains("--approved-by 'mldsa65 AAAA' --approve-authority approver")
-            && wants.contains("--service stack")
-            && !wants.contains("deploy want home"),
+        wants.contains("/bin/provable-deploy-stack want") && !wants.contains("provable-deploy-home"),
         "{wants}"
     );
-    // With nothing declared the module declares nothing.
+    let stack = home["stackProgram"].as_str().unwrap();
+    // It names no commit of its own, which would make every commit a different build: the
+    // switch says the commit it was told it switches to.
+    let told = "deploy want stack --target main --path /nix/store/x-stack --repository /consumer --command /bin/apply-stack \
+         --timeout 3600 --retry-interval 900 --verify /bin/verify-stack \
+         --log /Users/me/Library/Logs/provable-deploy-stack.log --approved-by 'mldsa65 AAAA' \
+         --approve-authority approver --service stack \
+         --commit \"${PROVABLE_DEPLOY_COMMIT:-unknown}\" \"$@\"";
+    assert!(stack.contains(told), "{told}: {stack}");
     assert_eq!(home["none"], serde_json::json!({}));
     // The service it replaces is declared to the machine, by the deployment's name; and its
     // property list, when it changed and the service was deployed before, is loaded again
@@ -1218,5 +1208,160 @@ in {{
         // Started through a launcher named after the agent, the deploy agent too.
         assert_eq!(home["waitForNixStore"], false, "{home}");
         assert_eq!(home["deployWait"], false, "{home}");
+    }
+}
+
+/// Real Nix: a machine declares a project once, its parts in whichever modules they belong,
+/// and everything that follows it has them; a command typed by hand is told the same as the
+/// machine's jobs, in the file it reads. An entry that names a project the machine does not
+/// declare, and a deployment that does not have one source, is refused with what is wrong.
+#[test]
+fn real_nix_a_machine_declares_each_project_once_for_everything_that_follows_it() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let evaluated = |modules: &str| -> Result<serde_json::Value, String> {
+        let expression = format!(
+            r#"let
+  pkgs = import {nixpkgs} {{ system = "x86_64-linux"; }};
+  inherit (pkgs) lib;
+  options.options.provable = import {helpers}/machine_options.nix {{ inherit lib; }};
+  base = {{ provable.package = pkgs.hello; provable.flake.path = "/configuration"; }};
+  cfg = (lib.evalModules {{ modules = [ options base ] ++ {modules}; }}).config.provable;
+  machine = import {helpers}/machine.nix {{ inherit lib pkgs cfg; }};
+  texts = lib.mapAttrs (_: program: program.text);
+in {{
+  inherit (machine) file says looks works collects;
+  deploy = texts machine.deployPrograms;
+  prove = texts machine.provePrograms;
+  gate = texts machine.gatePrograms;
+}}"#,
+            helpers = helpers.display()
+        );
+        let output = nix_in(&helpers, &["eval", "--impure", "--json", "--expr", &expression]);
+        match output.status.success() {
+            true => Ok(serde_json::from_slice(&output.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    };
+    let declared = evaluated(
+        r#"[
+          { provable.projects.app.url = "ssh://git@host/owner/app"; }
+          { provable.projects.app.signedBy = [ "ssh-ed25519 AAAA" ]; }
+          { provable.projects.app.signedBy = [ "mldsa65 BBBB" ]; }
+          { provable.projects.tool = { url = "https://host/owner/tool"; signedBy = [ "ssh-ed25519 CCCC" "mldsa65 DDDD" ]; }; }
+          { provable.binaryCache.url = "https://cache.example"; }
+          { provable.binaryCache.readAuthority = "cache-read"; }
+          { provable.routes = "/routes.json"; provable.hint.tell = [ "builder:7377" ]; }
+          { provable.deploy.app = { project = "app"; command = "/bin/install"; }; }
+          { provable.deploy.app = { offer = "application"; verify = "/bin/look"; }; }
+          { provable.prove.app = { }; provable.prove.other = { project = "tool"; target = "release"; }; }
+          { provable.gate.tool = { path = "/tool"; inputs.app = { }; }; }
+          { provable.gate.unnamed = { path = "/unnamed"; inputs.library.project = "app"; }; }
+        ]"#,
+    )
+    .unwrap();
+    let text = |kind: &str, name: &str| declared[kind][name].as_str().unwrap().to_owned();
+    let app = "--project app --signed-by 'ssh-ed25519 AAAA' --signed-by 'mldsa65 BBBB'";
+    for (program, told) in [
+        (
+            text("deploy", "app"),
+            "--channel ssh://git@host/owner/app --target main --offer application",
+        ),
+        (text("deploy", "app"), app),
+        (
+            text("deploy", "app"),
+            "--from https://cache.example --cache-authority cache-read",
+        ),
+        (text("deploy", "app"), "--verify /bin/look --routes /routes.json"),
+        (
+            text("prove", "app"),
+            "answer app --url ssh://git@host/owner/app --project app --target main",
+        ),
+        (
+            text("prove", "other"),
+            "answer other --url https://host/owner/tool --project tool --target release",
+        ),
+        (text("prove", "other"), "PROVABLE_BINARY_CACHE=https://cache.example"),
+        (text("gate", "tool"), "PROVABLE_BINARY_CACHE=https://cache.example"),
+        (text("gate", "tool"), &format!("--input app --channel main {app}")),
+        (
+            text("gate", "unnamed"),
+            &format!("--input library --channel main {app}"),
+        ),
+    ] {
+        assert!(program.contains(told), "{told}: {program}");
+    }
+
+    // A repository gated here follows what it takes, by the SSH keys of the project it is.
+    let here = tempfile::tempdir().unwrap();
+    let file = here.path().join("machine.json");
+    fs::write(&file, declared["file"].as_str().unwrap()).unwrap();
+    let taker = |repository: &str, signed_by: &[&str]| crate::machine::Taker {
+        of: "ssh://git@host/owner/app".into(),
+        repository: repository.into(),
+        signed_by: signed_by.iter().map(|key| (*key).to_owned()).collect(),
+    };
+    assert_eq!(
+        crate::machine::read(&file).unwrap(),
+        crate::machine::Machine {
+            binary_cache: Some("https://cache.example".into()),
+            authorities: Some("/routes.json".into()),
+            hints: vec!["builder:7377".into()],
+            takers: vec![taker("/tool", &["ssh-ed25519 CCCC"]), taker("/unnamed", &[])],
+        }
+    );
+    // It collects the cache only where it says as whom; and with nothing declared it has no
+    // job and no file.
+    assert_eq!(declared["collects"], false);
+    let none = evaluated("[ ]").unwrap();
+    for what in ["says", "looks", "works", "collects"] {
+        assert_eq!(none[what], false, "{what}");
+    }
+
+    for (module, why) in [
+        (
+            r#"deploy.app = { project = "app"; command = "/bin/install"; }; projects.tool = { url = "/t"; signedBy = [ ]; }"#,
+            "provable.deploy.app names the project app, which provable.projects does not declare; it declares: tool",
+        ),
+        ("prove.app = { }", "provable.prove.app names the project app"),
+        (
+            r#"gate.tool = { path = "/tool"; inputs.app = { }; }"#,
+            "provable.gate.tool.inputs.app names the project app",
+        ),
+        (
+            r#"gate.tool = { path = "/tool"; project = "tool"; inputs.app = { }; }; projects.app = { url = "/app"; signedBy = [ ]; }"#,
+            "provable.gate.tool names the project tool",
+        ),
+        (
+            r#"deploy.app = { command = "/bin/install"; }"#,
+            "provable.deploy.app says neither",
+        ),
+        (
+            r#"deploy.app = { command = "/bin/install"; project = "app"; path = "/x"; }"#,
+            "provable.deploy.app says both a project and a path",
+        ),
+        (
+            r#"deploy.app = { command = "/bin/install"; offer = "app"; path = "/x"; }"#,
+            "provable.deploy.app says an offer and a path",
+        ),
+        (
+            r#"deploy.app = { command = "/bin/install"; project = "app"; commit = "abc"; }"#,
+            "provable.deploy.app says a commit and a project",
+        ),
+        (
+            r#"projects.app.url = "/app"; prove.app = { }"#,
+            "provable.projects.app.signedBy",
+        ),
+        (
+            r#"projects.app = { url = "/app"; signedBy = [ ]; }; prove.app = { }"#,
+            "provable.projects.app.signedBy names no SSH key",
+        ),
+    ] {
+        let said = evaluated(&format!("[ {{ provable = {{ {module}; }}; }} ]")).unwrap_err();
+        assert!(said.contains(why), "{module}: {said}");
     }
 }

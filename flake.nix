@@ -55,11 +55,9 @@
           ./nix/lib.nix
           # The options of the modules, which the catalogue names.
           ./nix/collector.nix
-          ./nix/deploy_channel_options.nix
           ./nix/deploy_options.nix
-          ./nix/deployment_options.nix
           ./nix/gate_options.nix
-          ./nix/gc_options.nix
+          ./nix/machine_options.nix
           ./nix/home_manager.nix
           ./nix/nixos.nix
           ./nix/prove_options.nix

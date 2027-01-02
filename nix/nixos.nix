@@ -3,11 +3,13 @@
 #
 #   imports = [ provable.nixosModules.machine ];
 #   provable.user = "me";
-#   provable.deploy.system = {
+#   provable.projects.configuration = {   # the name its flake declares (`provable.project`)
 #     url = "https://host/owner/configuration";
-#     project = "configuration";   # the name its flake declares (`provable.project`)
-#     target = "this-machine";
 #     signedBy = [ "ssh-ed25519 AAAA…" ];
+#   };
+#   provable.deploy.system = {
+#     project = "configuration";
+#     target = "this-machine";
 #     command = lib.getExe switchToSystem;   # runs `sudo provable-switch <path>`
 #   };
 #
@@ -24,9 +26,9 @@
 # what proves for a gate elsewhere, and does not wait for it. Proving for a gate
 # elsewhere and a turn of a gate here each ask for a turn before their work (`turn.nix`):
 # at most `provable.capacity` run at a time, and what a gate elsewhere waits for goes first.
-# Deployments are as in `home_manager.nix`: `provable deploy
-# want` after each switch and at login for the configuration's own, an agent while one is
-# pending, and `verify` on its interval.
+# Deployments are as in `home_manager.nix`: one of the configuration's own content is told
+# what it wants after each switch and at login, a unit runs while one is pending, and
+# `verify` on its interval.
 {
   config,
   lib,
@@ -38,63 +40,12 @@ let
   switch = import ./switch.nix { inherit pkgs; };
   # As the user finds them after a switch, whatever was built before it.
   current = "/run/current-system/sw/bin";
-  own = import ./deployment_options.nix { inherit lib; };
-  # Every deployment of the configuration's own content, which a switch tells what it wants.
-  deployments = own.shaped cfg.flake cfg.deployments;
-  # Each deployment that asks a channel what it wants (`provable.deploy`), in the shape the
-  # units are made from: no switch tells it anything.
-  asking = lib.mapAttrs (_: deployment: { deploy = deployment; }) cfg.deploy;
-  askingProgram =
-    name: deployment:
-    import ./deploy_channel.nix { inherit pkgs lib; } {
-      inherit name deployment;
-      inherit (cfg) package routes;
-    };
-  # Each repository this machine proves for when asked (`prove.nix`).
-  proveProgram =
-    name: prove:
-    import ./prove.nix { inherit pkgs lib; } {
-      inherit name;
-      inherit (prove)
-        url
-        project
-        target
-        signedBy
-        binaryCache
-        ;
-      inherit (cfg) routes capacity observe;
-      provable = cfg.package;
-    };
-  # The collection of a binary cache this machine collects (`gc.nix`).
-  collects = cfg.gc.binaryCache != null;
-  gcProgram = import ./gc.nix { inherit pkgs lib; } {
-    inherit (cfg.gc) binaryCache cacheAuthority;
-    inherit (cfg) routes capacity;
-    provable = cfg.package;
-  };
-  # Each repository this machine gates (`gate.nix`), as the home-manager module has them.
-  gateProgram =
-    name: gate:
-    import ./gate.nix { inherit pkgs lib; } {
-      inherit name;
-      inherit (gate)
-        path
-        inputs
-        target
-        branch
-        remote
-        binaryCache
-        wait
-        ;
-      inherit (cfg) routes capacity observe;
-      provable = cfg.package;
-    };
+  machine = import ./machine.nix { inherit pkgs lib cfg; };
   # The machine's look, over each part's program in the current system (`look.nix`), when
   # it deploys from a channel or proves for a gate elsewhere.
-  looks = cfg.deploy != { } || cfg.prove != { };
   look = import ./look.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
-    deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
+    deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") machine.asking;
     provers = lib.mapAttrsToList (name: _: [
       "${pkgs.systemd}/bin/systemctl"
       "--user"
@@ -108,7 +59,7 @@ let
   proving = lib.mapAttrs' (
     name: prove:
     lib.nameValuePair "provable-prove-${name}" {
-      description = "Prove what the gate of ${prove.url} asks for";
+      description = "Prove what the gate of ${prove.project} asks for";
     }
   ) cfg.prove;
   # Each repository gated, as a job of its own: its program's name, what it is, and its
@@ -121,63 +72,19 @@ let
         interval = every.gate;
       }
     ) cfg.gate
-    // lib.optionalAttrs collects {
+    // lib.optionalAttrs machine.collects {
       provable-gc = {
         description = "The collection of this machine's store and of the binary cache it collects";
         interval = every.gc;
       };
     };
-  deployProgram =
-    name: _:
-    import ./deploy_program.nix { inherit pkgs lib; } {
-      inherit name;
-      inherit (cfg) package;
-    };
-  # What each deployment wants, recorded as the user: after a switch and at login.
+  # What each deployment of the configuration's own content wants, recorded as the user:
+  # after a switch and at login.
   want = pkgs.writeShellScriptBin "provable-deploy-want" (
     lib.concatStrings (
-      lib.mapAttrsToList (name: deployment: ''
-        ${
-          lib.escapeShellArgs (
-            [
-              "${cfg.package}/bin/provable"
-              "deploy"
-              "want"
-              name
-              "--target"
-              deployment.target
-              "--path"
-              deployment.deploy.path
-              "--command"
-              deployment.deploy.command
-              "--timeout"
-              (toString deployment.deploy.timeout)
-              "--retry-interval"
-              (toString deployment.deploy.retryInterval)
-            ]
-            ++ [
-              "--repository"
-              deployment.repository
-            ]
-            ++ lib.optionals (deployment.deploy.verify != null) [
-              "--verify"
-              deployment.deploy.verify
-            ]
-            ++ lib.optionals (deployment.deploy.approveAuthority != null && cfg.routes != null) [
-              "--routes"
-              cfg.routes
-            ]
-            ++ lib.concatMap (key: [
-              "--approved-by"
-              key
-            ]) deployment.deploy.approvedBy
-            ++ lib.optionals (deployment.deploy.approveAuthority != null) [
-              "--approve-authority"
-              deployment.deploy.approveAuthority
-            ]
-          )
-        } --commit ${own.wantedBy deployment}
-      '') deployments
+      lib.mapAttrsToList (name: _: ''
+        ${machine.deployPrograms.${name}}/bin/provable-deploy-${name} want
+      '') machine.told
     )
   );
   # A unit of the machine's one user, with `nix` and what a deploy command may call. A switch
@@ -196,25 +103,10 @@ let
   };
 in
 {
-  options.provable = {
-    package = lib.mkOption {
-      type = lib.types.package;
-      description = "The provable command the deployments run; provable's flake sets it.";
-    };
+  options.provable = import ./machine_options.nix { inherit lib; } // {
     user = lib.mkOption {
       type = lib.types.str;
       description = "The machine's user for all of this: runs each look and the deployments, and may run `provable-switch` as root.";
-    };
-    flake = {
-      path = lib.mkOption {
-        type = lib.types.str;
-        description = "The checkout of the flake holding this machine's configuration: the repository its own deployments (`provable.deployments`) are recorded as being of.";
-      };
-    };
-    routes = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the programs this module installs are told here.";
     };
     observe = lib.mkOption {
       type = lib.types.bool;
@@ -226,193 +118,177 @@ in
       defaultText = lib.literalMD "whether the machine has a collector that `provable.user` may ask";
       description = "Have the machine's collector (`provable.collector`, whose `users` must name `provable.user`) watch what this machine runs of itself: the checks of each repository it gates or proves for, and the commands of its deployments. Each step then records what its processes read and used, or why that was not seen. It takes a little processor time, and changes no result. A run a person starts is watched whatever this says, unless it is told `--no-observe`.";
     };
-    deployments = own.option;
-    deploy = import ./deploy_channel_options.nix { inherit lib; };
-    capacity = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 2;
-      description = "How many of the machine's jobs that run a repository's checks (proving for a gate elsewhere, a turn of a gate here) run at a time: more at once is more of the machine taken from whoever is at it. What a gate elsewhere waits for goes before the others whatever the count.";
-    };
-    hint.listen = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "100.64.0.7:7411";
-      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
-    };
-    gate = import ./gate_options.nix { inherit lib; };
-    prove = import ./prove_options.nix { inherit lib; };
-    gc = import ./gc_options.nix { inherit lib; };
   };
 
-  config =
-    lib.mkIf
-      (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
-      {
-        assertions = [
-          (own.clash deployments cfg.deploy)
-        ]
-        # A declared service is a launch agent: not built for systemd units.
-        ++ lib.mapAttrsToList (name: deployment: {
-          assertion = deployment.deploy.service == null;
+  config = lib.mkMerge [
+    {
+      # What a command typed by hand is told of this machine.
+      environment.etc = lib.mkIf machine.says { "provable/machine.json".text = machine.file; };
+    }
+    (lib.mkIf machine.works {
+      # A declared service is a launch agent: not built for systemd units.
+      assertions =
+        lib.mapAttrsToList (name: deployment: {
+          assertion = deployment.service == null;
           message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
-        }) (deployments // asking)
+        }) machine.deploy
         # A detached verify is a job of launchd's.
         ++ lib.mapAttrsToList (name: deployment: {
-          assertion = !deployment.deploy.verifyDetached;
+          assertion = !deployment.verifyDetached;
           message = "provable: the deployment ${name} declares verifyDetached, which makes its verify a job of launchd's; it is for the home-manager module on macOS";
-        }) (deployments // asking);
-        environment.systemPackages = [
-          switch
-          want
-        ]
-        ++ lib.optional looks look
-        ++ lib.mapAttrsToList proveProgram cfg.prove
-        ++ lib.mapAttrsToList gateProgram cfg.gate
-        ++ lib.optional collects gcProgram
-        ++ lib.mapAttrsToList deployProgram deployments
-        ++ lib.mapAttrsToList askingProgram cfg.deploy;
+        }) machine.deploy;
+      environment.systemPackages = [
+        switch
+        want
+      ]
+      ++ lib.optional machine.looks look
+      ++ lib.attrValues machine.provePrograms
+      ++ lib.attrValues machine.gatePrograms
+      ++ lib.optional machine.collects machine.gcProgram
+      ++ lib.attrValues machine.deployPrograms;
 
-        # The whole of what the user may do as root for this: switch to a built system.
-        security.sudo.extraRules = [
-          {
-            users = [ cfg.user ];
-            commands = [
-              {
-                command = "${current}/provable-switch";
-                options = [ "NOPASSWD" ];
-              }
-            ];
-          }
-        ];
-
-        # The units start the programs through the current system. The looks and the deployments are
-        # started by their timers and path units only, never as part of the user's
-        # `default.target`: a switch waits for that target to be reached again, and a unit
-        # that the target waited for would wait for its own switch.
-        systemd.user.services =
-          lib.optionalAttrs looks {
-            provable-look = unit // {
-              description = "Ask each channel this machine deploys from, and start what proves for a gate elsewhere";
-              # The socket that starts this unit cannot itself be started while the unit runs
-              # (systemd refuses it: "already active"). So each run ends by starting it, when
-              # the unit is no longer active: a socket that is listening is left as it is.
-              unitConfig =
-                unit.unitConfig
-                // lib.optionalAttrs (cfg.hint.listen != null) {
-                  OnSuccess = [ "provable-look.socket" ];
-                  OnFailure = [ "provable-look.socket" ];
-                };
-              serviceConfig = {
-                Type = "oneshot";
-                ExecStart = "${current}/provable-look";
-                # Behind whoever is at the machine, as the macOS agent is.
-                Nice = 10;
-                IOSchedulingClass = "idle";
-              };
-            };
-          }
-          // lib.mapAttrs (
-            name: job:
-            unit
-            // {
-              inherit (job) description;
-              serviceConfig = {
-                Type = "oneshot";
-                ExecStart = "${current}/${name}";
-                # Behind whoever is at the machine, as the macOS agent is: the takes and
-                # checks a channel's move sets off yield the processor and the disk.
-                Nice = 10;
-                IOSchedulingClass = "idle";
-              };
+      # The whole of what the user may do as root for this: switch to a built system.
+      security.sudo.extraRules = [
+        {
+          users = [ cfg.user ];
+          commands = [
+            {
+              command = "${current}/provable-switch";
+              options = [ "NOPASSWD" ];
             }
-          ) (jobs // proving)
-          // lib.mapAttrs' (
-            name: _:
-            lib.nameValuePair "provable-deploy-${name}" (
-              unit
-              // {
-                description = "Deploy ${name}";
-                # It starts again for as long as the deployment is pending, and paces itself.
-                unitConfig = unit.unitConfig // {
-                  StartLimitIntervalSec = 0;
-                };
-                serviceConfig = {
-                  Type = "oneshot";
-                  ExecStart = "${current}/provable-deploy-${name} run --agent ${
-                    if cfg.observe then "--observe" else "--no-observe"
-                  }";
-                };
-              }
-            )
-          ) (deployments // asking)
+          ];
+        }
+      ];
 
-          // lib.optionalAttrs (deployments != { }) {
-            provable-deploy-want = unit // {
-              description = "Record what this configuration's provable deployments want";
-              wantedBy = [ "default.target" ];
-              serviceConfig = {
-                Type = "oneshot";
-                ExecStart = "${current}/provable-deploy-want";
+      # The units start the programs through the current system. The looks and the deployments are
+      # started by their timers and path units only, never as part of the user's
+      # `default.target`: a switch waits for that target to be reached again, and a unit
+      # that the target waited for would wait for its own switch.
+      systemd.user.services =
+        lib.optionalAttrs machine.looks {
+          provable-look = unit // {
+            description = "Ask each channel this machine deploys from, and start what proves for a gate elsewhere";
+            # The socket that starts this unit cannot itself be started while the unit runs
+            # (systemd refuses it: "already active"). So each run ends by starting it, when
+            # the unit is no longer active: a socket that is listening is left as it is.
+            unitConfig =
+              unit.unitConfig
+              // lib.optionalAttrs (cfg.hint.listen != null) {
+                OnSuccess = [ "provable-look.socket" ];
+                OnFailure = [ "provable-look.socket" ];
               };
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-look";
+              # Behind whoever is at the machine, as the macOS agent is.
+              Nice = 10;
+              IOSchedulingClass = "idle";
             };
           };
-
-        systemd.user.paths = lib.mapAttrs' (
-          name: _:
-          lib.nameValuePair "provable-deploy-${name}" {
-            unitConfig.ConditionUser = cfg.user;
-            wantedBy = [ "default.target" ];
-            pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
+        }
+        // lib.mapAttrs (
+          name: job:
+          unit
+          // {
+            inherit (job) description;
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/${name}";
+              # Behind whoever is at the machine, as the macOS agent is: the takes and
+              # checks a channel's move sets off yield the processor and the disk.
+              Nice = 10;
+              IOSchedulingClass = "idle";
+            };
           }
-        ) (deployments // asking);
+        ) (jobs // proving)
+        // lib.mapAttrs' (
+          name: _:
+          lib.nameValuePair "provable-deploy-${name}" (
+            unit
+            // {
+              description = "Deploy ${name}";
+              # It starts again for as long as the deployment is pending, and paces itself.
+              unitConfig = unit.unitConfig // {
+                StartLimitIntervalSec = 0;
+              };
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = "${current}/provable-deploy-${name} run --agent ${
+                  if cfg.observe then "--observe" else "--no-observe"
+                }";
+              };
+            }
+          )
+        ) machine.deploy
 
-        # Told to look, the same unit runs now: the user's service manager owns the
-        # socket, listens while nothing of provable's runs, and starts the unit of the socket's
-        # name on a connection, handing it the listening socket. A connection that comes while
-        # the unit runs starts it once more when it ends. The address may be one that is not
-        # there yet (a private network still coming up): the socket is bound all the same.
-        systemd.user.sockets = lib.optionalAttrs (looks && cfg.hint.listen != null) {
-          provable-look = {
-            description = "Look when another machine says to";
-            unitConfig.ConditionUser = cfg.user;
+        // lib.optionalAttrs (machine.told != { }) {
+          provable-deploy-want = unit // {
+            description = "Record what this configuration's provable deployments want";
             wantedBy = [ "default.target" ];
-            listenStreams = [ cfg.hint.listen ];
-            socketConfig.FreeBind = true;
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-deploy-want";
+            };
           };
         };
 
-        systemd.user.timers =
-          lib.optionalAttrs looks {
-            provable-look = {
-              unitConfig.ConditionUser = cfg.user;
-              wantedBy = [ "default.target" ];
-              timerConfig = {
-                OnStartupSec = 5;
-                OnUnitActiveSec = every.look;
-              };
-            };
-          }
-          // lib.mapAttrs (_: job: {
+      systemd.user.paths = lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "provable-deploy-${name}" {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
+        }
+      ) machine.deploy;
+
+      # Told to look, the same unit runs now: the user's service manager owns the
+      # socket, listens while nothing of provable's runs, and starts the unit of the socket's
+      # name on a connection, handing it the listening socket. A connection that comes while
+      # the unit runs starts it once more when it ends. The address may be one that is not
+      # there yet (a private network still coming up): the socket is bound all the same.
+      systemd.user.sockets = lib.optionalAttrs (machine.looks && cfg.hint.listen != null) {
+        provable-look = {
+          description = "Look when another machine says to";
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          listenStreams = [ cfg.hint.listen ];
+          socketConfig.FreeBind = true;
+        };
+      };
+
+      systemd.user.timers =
+        lib.optionalAttrs machine.looks {
+          provable-look = {
             unitConfig.ConditionUser = cfg.user;
             wantedBy = [ "default.target" ];
             timerConfig = {
               OnStartupSec = 5;
-              OnUnitActiveSec = job.interval;
+              OnUnitActiveSec = every.look;
             };
-          }) jobs
+          };
+        }
+        // lib.mapAttrs (_: job: {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          timerConfig = {
+            OnStartupSec = 5;
+            OnUnitActiveSec = job.interval;
+          };
+        }) jobs
 
-          // lib.mapAttrs' (
-            name: deployment:
-            lib.nameValuePair "provable-deploy-${name}" {
-              unitConfig.ConditionUser = cfg.user;
-              wantedBy = [ "default.target" ];
-              timerConfig = {
-                OnStartupSec = 5;
-              }
-              // lib.optionalAttrs (deployment.deploy.verify != null) {
-                OnUnitActiveSec = deployment.deploy.verifyInterval;
-              };
+        // lib.mapAttrs' (
+          name: deployment:
+          lib.nameValuePair "provable-deploy-${name}" {
+            unitConfig.ConditionUser = cfg.user;
+            wantedBy = [ "default.target" ];
+            timerConfig = {
+              OnStartupSec = 5;
             }
-          ) (deployments // asking);
-      };
+            // lib.optionalAttrs (deployment.verify != null) {
+              OnUnitActiveSec = deployment.verifyInterval;
+            };
+          }
+        ) machine.deploy;
+    })
+  ];
 }

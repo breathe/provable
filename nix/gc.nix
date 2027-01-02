@@ -1,5 +1,5 @@
 # The program of a machine's collection (`provable machine gc`), when the machine collects
-# a binary cache (`provable.gc`): its store, and the cache, whose collection is due once a
+# a binary cache (`provable.binaryCache.collectAuthority`): its store, and the cache, whose collection is due once a
 # day (docs/design.md, What the binary cache keeps). A job of its own, started by the
 # machine's service manager on its interval, that asks for its turn among the machine's
 # jobs first (`turn.nix`).

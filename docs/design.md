@@ -972,9 +972,12 @@ along with any checks that failed.
 
 ### Deployments
 
-A deployment names the channel it follows, the keys it trusts, a command that puts the
-admitted path in place, and a command that verifies it. What a place is, and how to tell
-that it runs the commit, only those commands know.
+A deployment says where its path comes from, a command that puts the path in place, and a
+command that verifies it. What a place is, and how to tell that it runs the path, only those
+commands know. The path comes from one of two places: it is what a project's channel
+offers, or it is part of the machine's own configuration, which the switch to that
+configuration names. A path of the second kind has been through no gate of its own, so its
+command usually holds for a person. Everything after that is the same for both.
 
 - **The command answers** done, not yet, failed, or held. provable retries the middle two
   when permitted. Each attempt records why the command was called, and the deployment's
@@ -1138,10 +1141,16 @@ does not repeat that—it says which of three things the machine is for:
 
 - It **gates** a repository: everything the repository starts on its own is handled here,
   in one job. The machine declares only what the repository cannot be trusted to say about
-  itself: where the checkout is, and which keys each input's channel must carry.
+  itself: where the checkout is, and which project each of its inputs is.
 - It **proves for** a repository gated elsewhere: running that repository's checks and
   builds for this machine's system when asked.
 - It **deploys** a target: running the change and its verify whenever the channel moves.
+
+**A machine declares each project it follows once:** where it is, and which keys sign for
+it. Every gate, proof and deployment names the project and gets both from there, so they
+cannot disagree, and replacing a key is one edit. What is true of the machine, such as its
+binary cache and how it holds each authority, is also declared once. The commands a person
+types there are told the same as its jobs.
 
 **One machine gates a repository**, so nothing races to move its lock or its channel. If a
 repository has work that starts on its own with no machine gating it, or if a gate's job

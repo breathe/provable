@@ -56,8 +56,7 @@ fn module_options(file: &str, nix: &str) -> std::collections::BTreeSet<String> {
         let name = nix[..*at].rsplit(char::is_whitespace).next().unwrap();
         let end = declared.get(nth + 1).map_or(nix.len(), |(next, _)| *next);
         let body = &nix[*at..end];
-        // The deployments themselves, which the modules name.
-        if name == "option" || body.contains("internal = true;") {
+        if body.contains("internal = true;") {
             continue;
         }
         assert!(
@@ -83,18 +82,13 @@ fn the_reference_names_every_option_of_the_modules() {
             include_str!("../../../../nix/prove_options.nix"),
         ),
         (
-            "nix/deploy_channel_options.nix",
-            include_str!("../../../../nix/deploy_channel_options.nix"),
-        ),
-        (
-            "nix/deployment_options.nix",
-            include_str!("../../../../nix/deployment_options.nix"),
-        ),
-        (
             "nix/deploy_options.nix",
             include_str!("../../../../nix/deploy_options.nix"),
         ),
-        ("nix/gc_options.nix", include_str!("../../../../nix/gc_options.nix")),
+        (
+            "nix/machine_options.nix",
+            include_str!("../../../../nix/machine_options.nix"),
+        ),
         ("nix/root.nix", include_str!("../../../../nix/root.nix")),
         ("nix/collector.nix", include_str!("../../../../nix/collector.nix")),
     ] {

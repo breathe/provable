@@ -178,7 +178,7 @@ fn names(folders: &[PathBuf]) -> BTreeMap<String, String> {
     let (own, worktrees): (Vec<_>, Vec<_>) = folders.iter().partition(|folder| folder.join(".git").is_dir());
     let origins = own.into_iter().chain(worktrees).map(|folder| {
         let origin = git(folder, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
-        (last(&folder.display().to_string()), plain(&origin).to_owned())
+        (last(&folder.display().to_string()), plain(&origin))
     });
     let mut by_origin: BTreeMap<String, String> = BTreeMap::new();
     let mut names = BTreeMap::new();

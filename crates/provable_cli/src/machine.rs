@@ -4,9 +4,11 @@
 //! tells to look are facts of the machine, not of any repository: no flake attribute names
 //! them. They were variables alone (`PROVABLE_BINARY_CACHE`, `PROVABLE_AUTHORITIES`,
 //! `PROVABLE_HINTS`), which whoever starts provable must remember to set, in every shell,
-//! service and agent. The file says them once: `provable/machine.json` in the user's
-//! configuration folder (`XDG_CONFIG_HOME`, else `~/.config`). A variable that is set, and
-//! not empty, is taken over the file's word.
+//! service and agent. The file says them once, and the machine's configuration writes it
+//! (`nix/machine.nix`): `provable/machine.json` in the user's configuration folder
+//! (`XDG_CONFIG_HOME`, else `~/.config`), or where that is not there,
+//! `/etc/provable/machine.json`. A variable that is set, and not empty, is taken over the
+//! file's word.
 
 use provable_records::Schema;
 use serde::Deserialize;
@@ -45,10 +47,25 @@ pub struct Taker {
     pub signed_by: Vec<String>,
 }
 
-/// An address as two spellings of it compare: without a trailing slash or `.git`.
-pub(crate) fn plain(address: &str) -> &str {
+/// The repository an address is of, however it is reached: its host and path, without the
+/// protocol, the user, a trailing slash or `.git`. `https://host/a/b`, `ssh://git@host/a/b`
+/// and `git@host:a/b.git` are one repository. A folder is its path.
+pub(crate) fn plain(address: &str) -> String {
     let address = address.trim_end_matches('/');
-    address.strip_suffix(".git").unwrap_or(address).trim_end_matches('/')
+    let address = address.strip_suffix(".git").unwrap_or(address).trim_end_matches('/');
+    let (host, path) = match address.split_once("://") {
+        Some((_, rest)) => rest.split_at(rest.find('/').unwrap_or(rest.len())),
+        // Git's short form: a host, a colon, and a path. A slash before the colon is a folder.
+        None => match address.split_once(':') {
+            Some((host, path)) if !host.contains('/') => (host, path),
+            _ => return address.to_owned(),
+        },
+    };
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    match host.is_empty() {
+        true => path.to_owned(),
+        false => format!("{host}/{}", path.trim_start_matches('/')),
+    }
 }
 
 impl Machine {
@@ -83,9 +100,11 @@ impl Schema for Machine {
     const SCHEMA: &'static str = "provable.machine.v1";
 }
 
-/// What this machine's file says, and why when it cannot be read.
+/// What this machine's file says, and why when it cannot be read: the user's own, or where
+/// there is none, the system's.
 pub fn here() -> Result<Machine, String> {
-    file().map_or_else(|| Ok(Machine::default()), |file| read(&file))
+    let own = file().filter(|file| file.exists());
+    read(&own.unwrap_or_else(|| PathBuf::from("/etc/provable/machine.json")))
 }
 
 /// The same, where one that cannot be read is said and says nothing.
@@ -96,8 +115,8 @@ pub fn known() -> Machine {
     })
 }
 
-/// The file, when the user has a configuration folder.
-pub fn file() -> Option<PathBuf> {
+/// The user's own file, when they have a configuration folder.
+fn file() -> Option<PathBuf> {
     let folder = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
