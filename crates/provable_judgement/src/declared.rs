@@ -162,6 +162,12 @@ pub struct ShellRef {
     pub drv: String,
 }
 
+/// The name each machine has, in its routes, for its own signing key: it signs what the
+/// machine says of any project it gates or proves for.
+pub const SIGNER: &str = "this-machine";
+/// The same for its post-quantum key, which co-signs, and signs the passes it shares.
+pub const COSIGNER: &str = "this-machine-pq";
+
 /// What a target requires, by system: `provable.targets.<name>`. An attribute that is none of
 /// these is refused: a target that asks for what this provable does not know would
 /// otherwise be admitted without it.
@@ -189,41 +195,25 @@ pub struct Target {
     /// Build entries the binary cache must hold, by system.
     #[serde(default)]
     pub builds: BTreeMap<String, Vec<String>>,
-    /// What the target's channel offers, by system: each offer's name and what it is.
+    /// The Git remote, by name or URL, that the target's refs are pushed to: its channel,
+    /// what its gate asks other machines for, and the branch an admitted commit lands on.
     #[serde(default)]
-    pub channel: BTreeMap<String, BTreeMap<String, Offered>>,
-    /// The Git remote, by name or URL, the channel's ref is pushed to when it moves.
-    #[serde(default, rename = "channelRemote")]
-    pub channel_remote: Option<String>,
-    /// The SSH public keys the channel's commits are signed by: with any, the gate signs
-    /// with one of them or does not publish.
-    #[serde(default, rename = "channelKeys")]
-    pub channel_keys: Vec<String>,
-    /// The authority that signs the channel, by name; a machine says how it has it.
-    #[serde(default, rename = "channelAuthority")]
-    pub channel_authority: Option<String>,
-    /// The authority that co-signs the channel, by name: a post-quantum key the machine's
-    /// hardware holds.
-    #[serde(default, rename = "channelCosigner")]
-    pub channel_cosigner: Option<String>,
+    pub remote: Option<String>,
+    /// The branch of `remote` an admitted commit is pushed to, in one push with the channel.
+    #[serde(default)]
+    pub land: Option<String>,
+    /// What the target publishes of a commit it admits.
+    #[serde(default)]
+    pub channel: Option<Channel>,
     /// The post-quantum public keys (`mldsa65 …`) whose shared passes a gate takes for a
-    /// check it has no pass of its own for: the machines that may say a check passed.
+    /// check it has no pass of its own for: the machines that may say a check passed. With
+    /// any, a gate shares its own, signed by its machine's post-quantum key.
     #[serde(default, rename = "passKeys")]
     pub pass_keys: Vec<String>,
-    /// The authority that signs the passes a gate shares, by name: a post-quantum key the
-    /// machine's hardware holds.
-    #[serde(default, rename = "passAuthority")]
-    pub pass_authority: Option<String>,
-    /// With it, the channel also gives the commit's own flake outputs, read from its source.
-    #[serde(default, rename = "channelSource")]
-    pub channel_source: Option<ChannelSource>,
     /// How many seconds a gate waits for what a machine of another system must make, when
     /// it is not told on its command line.
     #[serde(default)]
     pub wait: Option<u64>,
-    /// Where an admitted commit lands: the branch of a remote it is pushed to.
-    #[serde(default)]
-    pub land: Option<Land>,
     /// When the target is admitted of itself, with nobody asking (`provable admit --due`).
     #[serde(default)]
     pub on: Option<OnBranch>,
@@ -267,33 +257,57 @@ impl Target {
         then.difference(&still).cloned().collect()
     }
 
-    /// Whether the target has a channel: it offers something for a system, or gives its
-    /// admitted commit's own outputs (`channelSource`), which is a channel by itself.
-    pub fn has_channel(&self) -> bool {
-        !self.channel.is_empty() || self.channel_source.is_some()
+    /// The keys whatever the target says on a ref is signed by: its channel's.
+    pub fn keys(&self) -> &[String] {
+        self.channel.as_ref().map_or(&[], |channel| &channel.keys)
     }
 
-    /// What the target declares of a channel it does not have, each by its attribute's
-    /// name: empty for a target that has a channel, or declares nothing of one.
-    pub fn of_no_channel(&self) -> Vec<&'static str> {
-        if self.has_channel() {
-            return vec![];
-        }
-        [
-            ("channelKeys", !self.channel_keys.is_empty()),
-            ("channelAuthority", self.channel_authority.is_some()),
-            ("channelCosigner", self.channel_cosigner.is_some()),
-            ("channelRemote", self.channel_remote.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, declared)| declared.then_some(name))
-        .collect()
+    /// The authority that signs what the target says on a ref: none where its channel names
+    /// no key that signs a commit, and anyone may then have written it.
+    pub fn signer(&self) -> Option<&'static str> {
+        self.keys().iter().any(|key| !cosigns(key)).then_some(SIGNER)
+    }
+
+    /// The authority that co-signs it, where the channel names a post-quantum key.
+    pub fn cosigner(&self) -> Option<&'static str> {
+        self.keys().iter().any(|key| cosigns(key)).then_some(COSIGNER)
+    }
+
+    /// The authority that signs the passes a gate shares, where the target takes any.
+    pub fn pass_signer(&self) -> Option<&'static str> {
+        (!self.pass_keys.is_empty()).then_some(COSIGNER)
+    }
+
+    /// Where an admitted commit lands: the branch of a remote it is pushed to.
+    pub fn lands(&self) -> Option<Land> {
+        let (remote, branch) = (self.remote.clone()?, self.land.clone()?);
+        Some(Land { remote, branch })
     }
 }
 
-/// `provable.targets.<name>.land`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Whether a public key, as a flake writes it, is one that co-signs.
+fn cosigns(key: &str) -> bool {
+    key.starts_with("mldsa65 ")
+}
+
+/// What a target's channel is: `provable.targets.<name>.channel`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Channel {
+    /// What it offers, by system: each offer's name and what it is.
+    #[serde(default)]
+    pub offers: BTreeMap<String, BTreeMap<String, Offered>>,
+    /// The public keys its commits are signed by: with any, the gate signs with one of them
+    /// or does not publish.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// With it, the channel also gives the commit's own flake outputs, read from its source.
+    #[serde(default)]
+    pub source: Option<ChannelSource>,
+}
+
+/// A branch of a Git remote that an admitted commit is pushed to.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Land {
     /// A Git remote of the gating checkout, by name or URL.
     pub remote: String,
@@ -308,7 +322,7 @@ pub struct OnBranch {
     pub branch: String,
 }
 
-/// `provable.targets.<name>.channelSource`.
+/// `provable.targets.<name>.channel.source`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelSource {

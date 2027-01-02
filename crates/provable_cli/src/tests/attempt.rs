@@ -3,7 +3,7 @@
 use super::*;
 use crate::admit::AdmitOptions;
 use crate::attempt::{RunStands, Shown, Stands, StepShown, admit, show};
-use provable_judgement::declared::{Land, Offered, Target};
+use provable_judgement::declared::{Land, Target};
 use provable_steps::admission::{Admission, Attempt, Branch, Came, Channel, Ended, Has, attempts};
 use provable_steps::attempt::{Attempts, Effect};
 use provable_steps::runs::OfAttempt;
@@ -18,6 +18,14 @@ struct Place {
     commits: Vec<String>,
     nix: FakeNix,
     options: AdmitOptions,
+}
+
+/// Where its commits land: not the target's own remote.
+fn code() -> Land {
+    Land {
+        remote: "code".into(),
+        branch: "main".into(),
+    }
 }
 
 impl Place {
@@ -45,15 +53,10 @@ impl Place {
             ..entry("tool", false)
         };
         *nix.builds.borrow_mut() = Some(builds(None, vec![tool]));
-        let offered = [("tool".to_owned(), Offered::Build { build: "tool".into() })];
         let target = Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [("test-system".to_owned(), offered.into())].into(),
-            channel_remote: Some("channels".into()),
-            land: Some(Land {
-                remote: "code".into(),
-                branch: "main".into(),
-            }),
+            channel: offers_tool(&[]),
+            remote: Some("channels".into()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -92,7 +95,7 @@ impl Place {
         if let Some(builds) = self.nix.builds.borrow_mut().as_mut() {
             builds.revision = Some(self.commits[at].clone());
         }
-        admit(&self.nix, &self.options, None, Some(name), &mut |_| {})
+        admit(&self.nix, &self.options, Some(&code()), Some(name), &mut |_| {})
     }
 
     /// An attempt whose process was killed: it began, and nobody holds its lock.
@@ -182,7 +185,7 @@ fn an_admitted_commit_lands_on_the_branch_it_was_asked_to() {
     let place = Place::new();
     let mut targets = place.nix.targets.borrow_mut();
     let target = targets.get_mut("main").unwrap();
-    (target.land, target.channel, target.channel_remote) = (None, Default::default(), None);
+    (target.channel, target.remote) = (None, None);
     drop(targets);
     *place.nix.head.borrow_mut() = Some(place.commits[0].clone());
     place.nix.builds.borrow_mut().as_mut().unwrap().revision = Some(place.commits[0].clone());
@@ -206,7 +209,7 @@ fn a_commit_its_branch_has_gone_past_has_landed() {
     let place = Place::new();
     let mut targets = place.nix.targets.borrow_mut();
     let target = targets.get_mut("main").unwrap();
-    (target.channel, target.channel_remote) = (Default::default(), None);
+    (target.channel, target.remote) = (None, None);
     drop(targets);
     let work = place.options.flake.to_str().unwrap();
     let later = format!("{}:refs/heads/main", place.commits[1]);
@@ -269,7 +272,7 @@ fn the_runs_of_an_attempt_are_known_while_it_goes_on() {
     let _beside = provable_observation::sample::begin_as(&place.state, "check", None).unwrap();
 
     let mut seen = vec![];
-    let ended = admit(&place.nix, &place.options, None, Some("live"), &mut |_| {
+    let ended = admit(&place.nix, &place.options, Some(&code()), Some("live"), &mut |_| {
         let shown = place.show(Some("live")).unwrap();
         assert_eq!((shown.state, &shown.end), (Stands::Running, &None));
         seen.push(shown.runs);

@@ -99,9 +99,9 @@ fn begin(
     }
     let work = Admission {
         commit: commit.to_owned(),
-        channel: declared.has_channel().then(|| Channel {
-            remote: declared.channel_remote.clone(),
-            keys: declared.channel_keys.clone(),
+        channel: declared.channel.as_ref().map(|channel| Channel {
+            remote: declared.remote.clone(),
+            keys: channel.keys.clone(),
         }),
         branch: onto.map(|land| Branch {
             remote: land.remote.clone(),

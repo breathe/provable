@@ -138,14 +138,14 @@ fn audit(routes: Option<&str>, flake: &Path, state: Option<PathBuf>) -> Result<u
     // A channel's signature is on the channel's own commit, not on a step: the newest commit
     // of each channel says whether its authority signed it, and when.
     for (name, target) in &targets {
-        if let Some(authority) = &target.channel_authority
+        if let Some(authority) = target.signer()
             && let Ok(public) = routes.public_key(authority)
             && let Ok(Some((at, _))) = channel::current(flake, name)
             && signed::signed_by(flake, &at, &[public]).unwrap_or(false)
         {
             let when = provable_supervise::git::git(flake, &["log", "-1", "--format=%cI", &at]).unwrap_or_default();
             uses.insert(
-                authority.clone(),
+                authority.to_owned(),
                 (when, format!("{} at {at}", channel::reference(name))),
             );
         }
@@ -163,26 +163,27 @@ fn audit(routes: Option<&str>, flake: &Path, state: Option<PathBuf>) -> Result<u
     Ok(report.replaceable.len())
 }
 
-/// The authorities and keys the target `name` declares.
+/// The keys the target `name` declares, and the authorities that sign for it, each by the
+/// list its public key is to be one of.
 fn declared_by_target(declared: &mut Declared, name: &str, target: &Target) {
     let attribute = |what: &str| format!("provable.targets.{name}.{what}");
-    let named = [
-        (&target.channel_authority, "channelAuthority"),
-        (&target.channel_cosigner, "channelCosigner"),
-        (&target.pass_authority, "passAuthority"),
+    let sign = [
+        (target.signer(), "channel.keys"),
+        (target.cosigner(), "channel.keys"),
+        (target.pass_signer(), "passKeys"),
     ];
-    for (authority, by) in named {
-        declared.authorities.extend(authority.clone().map(|authority| Use {
-            authority,
-            by: attribute(by),
+    for (authority, list) in sign {
+        declared.authorities.extend(authority.map(|authority| Use {
+            authority: authority.to_owned(),
+            by: attribute(list),
             algorithm: None,
         }));
     }
     // A target that publishes a channel and pins no key for it publishes it unsigned.
-    if target.has_channel() && target.channel_keys.is_empty() {
-        declared.unpinned.push(attribute("channelKeys"));
+    if target.channel.is_some() && target.keys().is_empty() {
+        declared.unpinned.push(attribute("channel.keys"));
     }
-    for (keys, list) in [(&target.channel_keys, "channelKeys"), (&target.pass_keys, "passKeys")] {
+    for (keys, list) in [(target.keys(), "channel.keys"), (&target.pass_keys[..], "passKeys")] {
         let keys = keys.iter().map(|key| (attribute(list), key.clone()));
         declared.keys.extend(keys);
     }
@@ -226,4 +227,46 @@ fn sync(flake: &Path, routes: Option<&str>, machine: &str, keys_only: bool) -> D
         );
     }
     Ok(zero_if(synced.iter().all(|one| one.what != "differs")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A target lists keys and names no authority, and the audit says which of the machine's
+    /// own sign for it: the SSH key where the channel lists one, the post-quantum key where
+    /// the channel or the passes list one, and neither where nothing is listed.
+    #[test]
+    fn the_audit_names_the_authority_each_list_of_keys_is_signed_by() {
+        let named = |channel: Option<&[&str]>, passes: &[&str]| {
+            let list = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+            let channel = channel.map(|keys| provable_judgement::declared::Channel {
+                keys: list(keys),
+                ..Default::default()
+            });
+            let target = Target {
+                channel,
+                pass_keys: list(passes),
+                ..Default::default()
+            };
+            let mut declared = Declared::default();
+            declared_by_target(&mut declared, "main", &target);
+            let uses = declared.authorities.into_iter();
+            let uses: Vec<String> = uses.map(|used| format!("{} {}", used.authority, used.by)).collect();
+            (uses, declared.unpinned)
+        };
+        let (ssh, mldsa) = ("ssh-ed25519 AAAA", "mldsa65 BBBB");
+        let channel = "provable.targets.main.channel.keys";
+        let signed = format!("this-machine {channel}");
+        let cosigned = format!("this-machine-pq {channel}");
+        let shared = "this-machine-pq provable.targets.main.passKeys".to_owned();
+        assert_eq!(named(None, &[]), (vec![], vec![]));
+        assert_eq!(named(Some(&[]), &[]), (vec![], vec![channel.to_owned()]));
+        assert_eq!(named(Some(&[ssh]), &[]), (vec![signed.clone()], vec![]));
+        assert_eq!(
+            named(Some(&[ssh, mldsa]), &[mldsa]),
+            (vec![signed, cosigned, shared.clone()], vec![])
+        );
+        assert_eq!(named(None, &[mldsa]), (vec![shared], vec![]));
+    }
 }

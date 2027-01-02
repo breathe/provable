@@ -414,78 +414,59 @@
           "tpm-key"
           "collector"
         ];
-        # The channel of admitted commits offers that command: a machine deploys provable as
-        # it deploys anything provable gates.
-        channel.aarch64-darwin.provable = {
-          build = "provable";
-        };
-        # And the Mac's hardware key program, which a machine's routes file names.
-        channel.aarch64-darwin.enclave-key = {
-          build = "enclave-key";
-        };
-        # The same for a Linux machine: the command, and the hardware key program for a TPM.
-        channel.x86_64-linux.provable = {
-          build = "provable";
-        };
-        channel.x86_64-linux.tpm-key = {
-          build = "tpm-key";
-        };
-        # And its collector, which `nixosModules.collector` runs.
-        channel.x86_64-linux.collector = {
-          build = "collector";
-        };
-        # The channel is pushed to where the repository is published, and each of its commits
-        # is signed by a key the gating machine's hardware holds: whoever takes it names this
-        # public key (`signedBy`) and takes nothing another key signed.
-        channelRemote = "origin";
-        # The channel gives this flake's own outputs too, from the admitted commit: the
-        # modules, `lib`, and the packages it has no build to offer for. Everything this flake
-        # reads is what they are made of, so a commit that changes none of it (a document, an
-        # agent's instructions) gives whoever takes it nothing new.
-        channelSource.code = lib.fileset.toSource {
-          root = ./.;
-          fileset = lib.fileset.unions [
-            ./flake.nix
-            ./flake.lock
-            ./Cargo.toml
-            ./Cargo.lock
-            ./rustfmt.toml
-            ./crates
-            ./docs/reference.md
-            ./hardware
-            ./keys
-            ./nix
-            ./templates
+        # Where the repository is published: the channel is pushed there, and an admitted
+        # commit lands on its main.
+        remote = "origin";
+        land = "main";
+        # A machine deploys provable from this channel, as it deploys anything provable gates.
+        channel = {
+          # The command, and for each system the program that reaches its hardware's keys.
+          offers.aarch64-darwin = {
+            provable.build = "provable";
+            enclave-key.build = "enclave-key";
+          };
+          # And the collector, which `nixosModules.collector` runs.
+          offers.x86_64-linux = {
+            provable.build = "provable";
+            tpm-key.build = "tpm-key";
+            collector.build = "collector";
+          };
+          # It gives this flake's own outputs too, from the admitted commit: the modules,
+          # `lib`, and the packages it has no build to offer for. Everything this flake reads
+          # is what they are made of, so a commit that changes none of it (a document, an
+          # agent's instructions) gives whoever takes it nothing new.
+          source.code = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./flake.nix
+              ./flake.lock
+              ./Cargo.toml
+              ./Cargo.lock
+              ./rustfmt.toml
+              ./crates
+              ./docs/reference.md
+              ./hardware
+              ./keys
+              ./nix
+              ./templates
+            ];
+          };
+          # The two machines that may gate, each by the key its hardware holds and its
+          # post-quantum one (a TPM has no such signature of its own, so it seals that one).
+          # Whoever takes the channel names these keys and takes nothing another key signed.
+          keys = [
+            (key ./keys/machine_1.pub)
+            (key ./keys/machine_1_mldsa65.pub)
+            (key ./keys/machine_2.pub)
+            (key ./keys/machine_2_mldsa65.pub)
           ];
         };
-        # Signed by the key of whichever machine gates: `this-machine` is each machine's name,
-        # in its routes, for its own. And co-signed by a post-quantum key the same hardware
-        # holds (ML-DSA-65), over the record, the generated flake and the count of the
-        # channel's moves: the commit's own signature is of an algorithm a quantum computer
-        # breaks, and this one is not. A taker that names both keys requires both.
-        channelAuthority = "this-machine";
-        channelCosigner = "this-machine-pq";
-        # The two machines that may gate: a key each one's hardware holds, and its co-signing
-        # key (a TPM has no post-quantum signature of its own, so it seals that one).
-        channelKeys = [
-          (key ./keys/machine_1.pub)
-          (key ./keys/machine_1_mldsa65.pub)
-          (key ./keys/machine_2.pub)
-          (key ./keys/machine_2_mldsa65.pub)
-        ];
-        # Either machine may gate, and neither can run the other's checks: a gate shares the
-        # passes it made beside the builds, signed by its post-quantum key, and takes the
-        # ones the other shared, when one of these keys signed them.
-        passAuthority = "this-machine-pq";
-        # A gate told no wait waits this long for the Linux machine's checks and builds, and an
-        # admitted commit lands on main.
+        # A gate told no wait waits this long for the Linux machine's checks and builds.
         wait = 900;
         # And only a pass made so counts as evidence for this target.
         requireConfined = true;
-        land = {
-          remote = "origin";
-          branch = "main";
-        };
+        # Either machine may gate, and neither can run the other's checks: a gate shares the
+        # passes it made beside the builds, and takes the other's when one of these signed.
         passKeys = [
           (key ./keys/machine_1_mldsa65.pub)
           (key ./keys/machine_2_mldsa65.pub)

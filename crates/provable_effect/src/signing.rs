@@ -2,6 +2,7 @@
 //! hardware holds, had by name through a route.
 
 use crate::refs::Publication;
+use provable_judgement::declared::{COSIGNER, SIGNER};
 use provable_observation::signed::{BY_SSH_KEYGEN, Cosignature, Pinned};
 use provable_supervise::git::{given, told};
 use provable_trust::algorithms::{COSIGN, bare};
@@ -159,7 +160,7 @@ pub fn signer_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<(S
         (None, None) if ssh_keys.is_empty() => None,
         (None, None) => {
             return Err(format!(
-                "{reference} is signed (the target's channelKeys) and the target names no channelAuthority that this machine has: a key signs a channel by name, through a route"
+                "{reference} is signed (the target's channel.keys), and this machine has no key named {SIGNER}"
             ));
         }
         (Some(key), _) => {
@@ -177,7 +178,7 @@ pub fn signer_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<(S
         && !ssh_keys.contains(public)
     {
         return Err(format!(
-            "{} ({public}) is not one of the target's channelKeys, so it does not sign {reference}",
+            "{} ({public}) is not one of the target's channel.keys, so it does not sign {reference}",
             signer.named()
         ));
     }
@@ -256,22 +257,23 @@ pub fn cosigner_for<'a>(to: &Publication<'a>, reference: &str) -> Result<Option<
             let line = format!("{COSIGN} {public}");
             if !to.keys.iter().any(|listed| bare(listed) == line) {
                 return Err(format!(
-                    "the co-signer's key ({line}) is not one of the target's channelKeys, so it does not co-sign {reference}"
+                    "the co-signer's key ({line}) is not one of the target's channel.keys, so it does not co-sign {reference}"
                 ));
             }
             Ok(Some(Cosigner { key, public }))
         }
         None if !Pinned::of(to.keys).cosign.is_empty() => Err(format!(
-            "{reference} is co-signed (a {COSIGN} key in the target's channelKeys) and the target names no channelCosigner that this machine has"
+            "{reference} is co-signed (a {COSIGN} key in the target's channel.keys), and this machine has no key named {COSIGNER}"
         )),
         None => Ok(None),
     }
 }
 
-/// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,
-/// unsealed until this value goes), and the co-signer the target names.
+/// The machine's own keys, as it has them, that the target's channel is signed by: one that
+/// signs (a key file, a key its hardware holds, or a sealed key, unsealed until this value
+/// goes), and one that co-signs.
 pub struct Signers {
-    /// The channel's authority; a sealed key stays unsealed for as long as this is.
+    /// A sealed key stays unsealed for as long as this is.
     held: Option<Held>,
     cosign: Option<Key>,
 }
@@ -280,10 +282,10 @@ impl Signers {
     pub fn publication<'a>(&'a self, target: &'a provable_judgement::declared::Target) -> Publication<'a> {
         Publication {
             project: target.project.as_deref(),
-            remote: target.channel_remote.as_deref(),
+            remote: target.remote.as_deref(),
             key: self.held.as_ref().and_then(|held| held.key.as_deref()),
             hardware: self.held.as_ref().and_then(|held| held.hardware.as_ref()),
-            keys: &target.channel_keys,
+            keys: target.keys(),
             cosign: self.cosign.as_ref(),
             onto: None,
             turn: None,
@@ -295,20 +297,20 @@ pub fn signers(
     routes: &provable_trust::Routes,
     target: &provable_judgement::declared::Target,
 ) -> Result<Signers, String> {
-    let held = match &target.channel_authority {
-        Some(authority) => Some(Held::of(routes, authority, "the channel's authority")?),
-        None => None,
-    };
-    // The co-signer the target names, as this machine has it: a key its hardware holds.
-    let cosigner = target.channel_cosigner.as_ref().map(|name| routes.key(name));
-    let cosign = cosigner
+    let held = target
+        .signer()
+        .map(|name| Held::of(routes, name, "the channel's signer"));
+    let held = held.transpose()?;
+    let cosign = target
+        .cosigner()
+        .map(|name| routes.key(name))
         .transpose()
         .map_err(|refusal| format!("the channel's co-signer: {refusal}"))?;
     Ok(Signers { held, cosign })
 }
 
-/// The key this machine signs shared passes with: the authority the target names, as a key
-/// its hardware holds.
+/// The key this machine signs shared passes with (`Target::pass_signer`): one its hardware
+/// holds.
 pub fn pass_signer(routes: &provable_trust::Routes, authority: &str) -> Result<Key, String> {
     routes.key(authority).map_err(|refusal| match refusal {
         // Another machine may be the one meant to share: this one is then as it should be.

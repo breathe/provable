@@ -560,7 +560,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
 #[test]
 fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     use crate::admit::{AdmitOptions, Step};
-    use provable_judgement::declared::{Land, Offered, Target};
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -606,19 +606,12 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
-    let land = |to: Option<&str>| {
+    let land = |remote: &str, branch: Option<&str>| {
         let target = Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
-            channel_remote: Some("origin".into()),
-            land: to.map(|remote| Land {
-                remote: remote.into(),
-                branch: "main".into(),
-            }),
+            channel: offers_tool(&[]),
+            remote: Some(remote.into()),
+            land: branch.map(str::to_owned),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -664,17 +657,17 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     };
     let judged = vec!["built", "gated"];
 
-    land(Some("origin"));
+    land("origin", Some("main"));
     assert_eq!(run(&landed), (Came::Admitted, judged.clone(), vec![]));
     // Off both lines, which name one commit: that one is to be merged, and nothing ran.
     assert_eq!(run(&aside), (Came::OffLine, vec!["ends"], vec![landed.clone()]));
     // Landing nowhere, the same commit is judged, with a warning.
-    land(None);
+    land("origin", None);
     let (ended, steps, merge) = run(&aside);
     assert_eq!(steps, ["warned", "built", "gated"]);
     assert_eq!((ended, merge), (Came::Admitted, vec![landed.clone()]));
     // Merged, as was said: it lands.
-    land(Some("origin"));
+    land("origin", Some("main"));
     assert_eq!(run(&merged), (Came::Admitted, judged.clone(), vec![]));
     // The branch goes on without its channel: off the branch's line alone.
     git(&["push", "-q", "origin", &format!("{pushed}:refs/heads/main")]);
@@ -682,7 +675,7 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
     // An older commit is on the line, and is judged.
     assert_eq!(run(&landed).1, judged);
     // A branch that cannot be asked about refuses nothing at the start: the landing says it.
-    land(Some("nowhere"));
+    land("nowhere", Some("main"));
     let (ended, steps, _) = run(&beside);
     assert_eq!((ended, steps), (Came::NotPublished, judged));
 }
@@ -716,9 +709,11 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
         let target = Target {
             // The machine is test-system: this build is another system's.
             builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel_remote: Some(remote.display().to_string()),
-            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
-            channel_authority: Some("channel".into()),
+            remote: Some(remote.display().to_string()),
+            channel: Some(provable_judgement::declared::Channel {
+                keys: pinned.iter().map(|key| key.to_string()).collect(),
+                ..Default::default()
+            }),
             project: Some("app".into()),
             ..Default::default()
         };
@@ -728,7 +723,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
             &GateOptions {
                 commit: Some(commit.into()),
                 cache: crate::binary_cache::CacheOverride {
-                    routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+                    routes: provable_trust::Routes::parse(&format!("this-machine={}", key.display())).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
@@ -1359,6 +1354,19 @@ fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
         ("checks.here = [ \"answer\" ];", "provable.targets.main lists checks"),
         ("systems = [ ]; checks = { };", "provable.targets.main lists checks"),
         ("sytems = [ \"here\" ];", "unknown field `sytems`"),
+        ("channelRemote = \"origin\";", "unknown field `channelRemote`"),
+        (
+            "channel.x86_64-linux.app = \"release\";",
+            "channel declares x86_64-linux, which provable does not know",
+        ),
+        ("channel.x86_64-linux.app = \"release\";", "offers.<system>.<name>"),
+        ("channel.keys = [ ];", "channel offers nothing"),
+        ("channel.offers.here = { };", "channel offers nothing"),
+        (
+            "remote = \"origin\"; land = { remote = \"origin\"; branch = \"main\"; };",
+            "land is the branch",
+        ),
+        ("land = \"main\";", "land is the branch"),
         ("on = { branch = \"main\"; tag = \"v*\"; };", "unknown field `tag`"),
     ] {
         let flake = format!("{{ outputs = {{ self }}: {{ provable.targets.main = {{ {target} }}; }}; }}\n");
@@ -1377,7 +1385,7 @@ fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
 #[test]
 fn a_wait_ends_when_its_commit_can_no_longer_be_published() {
     use crate::admit::{AdmitOptions, Step, admit};
-    use provable_judgement::declared::{Land, Target};
+    use provable_judgement::declared::Target;
     let [store, state, cache, repo, elsewhere] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
     let remote = elsewhere.path().join("remote.git");
     let init = ["init", "-q", "--bare", "-b", "main", "remote.git"];
@@ -1406,11 +1414,11 @@ fn a_wait_ends_when_its_commit_can_no_longer_be_published() {
             ("other-system".to_owned(), vec!["there".to_owned()]),
         ]
         .into(),
-        channel_remote: Some("origin".into()),
-        channel_source: Some(Default::default()),
-        land: Some(Land {
-            remote: "origin".into(),
-            branch: "main".into(),
+        remote: Some("origin".into()),
+        land: Some("main".into()),
+        channel: Some(provable_judgement::declared::Channel {
+            source: Some(Default::default()),
+            ..Default::default()
         }),
         ..Default::default()
     };

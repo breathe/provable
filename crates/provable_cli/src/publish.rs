@@ -34,21 +34,15 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     let Some(to) = report.to_publish.take() else { return };
     let commit = report.admission.commit.clone();
     let may = || judge_landing(&commit, &report.admission.requirements);
-    let onto = caller.onto.or(to.target.land.as_ref());
+    let lands = to.target.lands();
+    let caller = Caller {
+        onto: caller.onto.or(lands.as_ref()),
+        ..caller
+    };
 
-    // An admitted commit moves the target's channel, forward only. A target that declares
-    // something of a channel and has none publishes nothing, and that is said: silence there
-    // reads as a channel that moved.
-    let declared = to.target.of_no_channel();
-    report.no_channel = (!declared.is_empty()).then(|| {
-        format!(
-            "provable.targets.{} names {} and has no channel: it offers nothing (channel.<system>) and does not give its source (channelSource)",
-            options.target,
-            declared.join(", ")
-        )
-    });
+    // An admitted commit moves the target's channel, forward only.
     let channel = may()
-        .filter(|_| to.target.has_channel())
+        .filter(|_| to.target.channel.is_some())
         .map(|may| phases.time("channel", || moved(nix, options, &caller, &to, &report.record, may)));
 
     // What the channel holds in the binary cache is said there each time it is published,
@@ -79,7 +73,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
     }
     // Nobody waits any more for what this admission answers. A request left standing asks
     // for what is already answered, so not withdrawing one is said and undoes nothing.
-    if let Some(remote) = to.target.channel_remote.as_deref() {
+    if let Some(remote) = to.target.remote.as_deref() {
         let withdrawn = || provable_effect::request::withdraw(&options.flake, &options.target, &commit, remote);
         if let Err(why) = phases.time("request", withdrawn) {
             eprintln!("provable admit: {why}");
@@ -94,7 +88,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
 
     // The commit lands where whoever asked says, or its target. Where the channel moved, the
     // branch moved with it and this finds it there; a target with no channel lands here.
-    report.landed = match (onto, may(), &channel) {
+    report.landed = match (caller.onto, may(), &channel) {
         // Where the channel cannot follow, the branch does not go.
         (Some(land), Some(_), Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
             "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",
@@ -121,7 +115,7 @@ fn moved(
     let message = format!("{} at {}\n\nAdmitted by {record}.", options.target, may.commit());
     let signers = signers(&options.cache.routes, &to.target)?;
     let publication = Publication {
-        onto: caller.onto.or(to.target.land.as_ref()),
+        onto: caller.onto,
         turn: caller.turn,
         ..signers.publication(&to.target)
     };
@@ -139,11 +133,12 @@ fn moved(
             packages: given.packages,
         })
     };
-    let source = to.target.channel_source.as_ref().map(|declared| source(&declared.code));
+    let declared = to.target.channel.as_ref().and_then(|channel| channel.source.as_ref());
+    let source = declared.map(|declared| source(&declared.code));
     let channel = Channel {
         source: source
             .transpose()
-            .map_err(|why| format!("the commit's own outputs (channelSource) could not be named: {why}"))?,
+            .map_err(|why| format!("the commit's own outputs (channel.source) could not be named: {why}"))?,
         ..to.channel.clone()
     };
     let cache = &options.cache_root;
@@ -162,7 +157,7 @@ fn held(nix: &dyn Nix, options: &GateOptions, to: &ToPublish) -> Result<(String,
         .apply(builds.ok().and_then(|builds| builds.binary_cache))?;
     let objects = crate::objects::Objects::of(&applied.cache.url)?;
     let writes = applied.cache.writes?;
-    let repository = source_url(&options.flake, to.target.channel_remote.as_deref())?;
+    let repository = source_url(&options.flake, to.target.remote.as_deref())?;
     crate::holds::write(&options.flake, &repository, &options.target, &objects, writes.as_ref())?
         .map(|(name, holds)| (objects.named(&name), holds))
         .ok_or_else(|| "the target's channel names nothing yet".to_owned())

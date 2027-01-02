@@ -83,8 +83,8 @@ impl Required {
     fn of(target: &Target, system: &str) -> Required {
         let offers = target
             .channel
-            .get(system)
-            .into_iter()
+            .iter()
+            .filter_map(|channel| channel.offers.get(system))
             .flat_map(|offers| offers.values());
         Required {
             system: system.to_owned(),
@@ -528,7 +528,8 @@ pub fn admit(
     // Before anything runs: a commit off the line of its channel or its branch cannot be
     // published however its checks end (docs/design.md, The gate). Where it is to land, that
     // is the answer; where it lands nowhere, the judgement is still worth having.
-    let onto = onto.or(target.land.as_ref());
+    let lands = target.lands();
+    let onto = onto.or(lands.as_ref());
     let begun = begin(target, onto, commit)?;
     let off_line = || provable_effect::channel::off_line(&options.flake, &options.target, target, onto, commit);
     if let Some(off) = off_line() {

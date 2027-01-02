@@ -12,7 +12,7 @@ use super::*;
 fn a_change_says_where_it_stands_stage_by_stage() {
     use crate::change::{Asked, State, change, said};
     use crate::gate::{GateOptions, gate};
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -33,11 +33,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         "main".into(),
         Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
+            channel: offers_tool(&[]),
             ..Default::default()
         },
     );
@@ -754,7 +750,7 @@ fn a_deployment_stands_by_the_commit_another_repository_brings_it() {
 fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     use crate::evidence::{Chain, Options as Asked, complete, gaps, gather, lean_term};
     use crate::gate::{GateOptions, gate};
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -779,13 +775,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
         Target {
             checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
-            channel_keys: vec![public.clone()],
-            channel_authority: Some("channel".into()),
+            channel: offers_tool(&[&public]),
             ..Default::default()
         },
     );
@@ -796,7 +786,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             &GateOptions {
                 commit: Some(commit.to_owned()),
                 cache: crate::binary_cache::CacheOverride {
-                    routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+                    routes: provable_trust::Routes::parse(&format!("this-machine={}", key.display())).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),

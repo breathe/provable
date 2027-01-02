@@ -702,26 +702,22 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.targets.<name>.systems",
             "provable.targets.<name>.except.<system>.<check>",
             "provable.targets.<name>.builds.<system>",
-            "provable.targets.<name>.channel.<system>",
-            "provable.targets.<name>.channelRemote",
-            "provable.targets.<name>.channelKeys",
-            "provable.targets.<name>.channelAuthority",
-            "provable.targets.<name>.channelCosigner",
-            "provable.targets.<name>.channelSource",
-            "provable.targets.<name>.wait",
+            "provable.targets.<name>.remote",
             "provable.targets.<name>.land",
+            "provable.targets.<name>.channel.offers.<system>",
+            "provable.targets.<name>.channel.keys",
+            "provable.targets.<name>.channel.source",
+            "provable.targets.<name>.wait",
             "provable.targets.<name>.on.branch",
             "provable.targets.<name>.requireConfined",
             "provable.targets.<name>.requireEndorsed",
             "provable.targets.<name>.claims",
-            "provable.targets.<name>.passKeys",
-            "provable.targets.<name>.passAuthority"
+            "provable.targets.<name>.passKeys"
         ]
     );
-    assert!(declared.contains("rename = \"channelRemote\"") && declared.contains("rename = \"channelSource\""));
     assert!(
         declared.contains("pub wait: Option<u64>")
-            && declared.contains("pub land: Option<Land>")
+            && declared.contains("pub land: Option<String>")
             && declared.contains("pub claims: Option<ClaimsRequired>")
     );
     let target = &declared[declared.find("pub struct Target").unwrap()..];

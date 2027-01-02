@@ -95,9 +95,9 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
         unshared: None,
     }
     .checks()?;
-    let requests = match (&target.project, &target.channel_remote) {
+    let requests = match (&target.project, &target.remote) {
         (Some(project), Some(remote)) => {
-            let read = request::requests(&options.flake, project, &options.target, remote, &target.channel_keys);
+            let read = request::requests(&options.flake, project, &options.target, remote, target.keys());
             read.unwrap_or_else(|why| {
                 unread.push(format!("what is asked for: {why}"));
                 vec![]

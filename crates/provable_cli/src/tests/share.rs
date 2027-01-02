@@ -33,7 +33,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             serde_json::json!({
                 "schema": "provable.routes.v1",
                 "helper": helper,
-                "authorities": { "passes": { "domain": "home", "form": "hardware", "source": kept } },
+                "authorities": { "this-machine-pq": { "domain": "home", "form": "hardware", "source": kept } },
             })
             .to_string(),
         )
@@ -73,10 +73,9 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         ],
     );
     *nix.head.borrow_mut() = Some("c0ffee".into());
-    let target = |pinned: &[&String], authority: Option<&str>| Target {
+    let target = |pinned: &[&String]| Target {
         checks: [("test-system".to_owned(), vec!["compile".to_owned(), "tests".to_owned()])].into(),
         pass_keys: pinned.iter().map(|key| key.to_string()).collect(),
-        pass_authority: authority.map(str::to_owned),
         ..Default::default()
     };
     let gated = |state: &Path, routes: &provable_trust::Routes, target: Target| {
@@ -116,7 +115,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     .unwrap();
     assert!(ran.all_passed(), "{ran:#?}");
     let both = [&first_key, &second_key];
-    let report = gated(first.path(), &first_routes, target(&both, Some("passes")));
+    let report = gated(first.path(), &first_routes, target(&both));
     assert!(report.admission.admitted, "{:#?}", report.admission);
     assert_eq!(report.taken, 0);
     let sharing = report.shared.unwrap().unwrap();
@@ -135,16 +134,16 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         &one.signature
     ));
     // Gated again: nothing is signed or written a second time.
-    let again = gated(first.path(), &first_routes, target(&both, Some("passes")));
+    let again = gated(first.path(), &first_routes, target(&both));
     let sharing = again.shared.unwrap().unwrap();
     assert_eq!((sharing.written, sharing.there), (0, 3), "{sharing:?}");
 
     // The second machine has run nothing. Without the keys it reads its own folder only.
     let second = tempfile::tempdir().unwrap();
-    let alone = gated(second.path(), &second_routes, target(&[], None));
+    let alone = gated(second.path(), &second_routes, target(&[]));
     assert!(!alone.admission.admitted && alone.shared.is_none());
     // With them it is admitted on the first machine's passes, and says whose they are.
-    let report = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    let report = gated(second.path(), &second_routes, target(&both));
     assert!(report.admission.admitted, "{:#?}", report.admission);
     assert_eq!(report.taken, 3);
     let names: Vec<_> = report.admission.requirements.iter().map(|r| r.name.as_str()).collect();
@@ -255,12 +254,12 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     };
     let compiled = read.requirements[0].pass.as_ref().unwrap().named.clone();
     observes("20300101T000000000Z-1", &compiled, true);
-    let sharing = gated(first.path(), &first_routes, target(&both, Some("passes")))
+    let sharing = gated(first.path(), &first_routes, target(&both))
         .shared
         .unwrap()
         .unwrap();
     assert_eq!(sharing.rechecks, 1, "{sharing:?}");
-    let again = gated(first.path(), &first_routes, target(&both, Some("passes")))
+    let again = gated(first.path(), &first_routes, target(&both))
         .shared
         .unwrap()
         .unwrap();
@@ -304,7 +303,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     assert!(crate::evidence::complete(&evidence(false)));
     // The second machine's gate reads the same: the pass it takes from the first last
     // failed there, so it is not taken, though this machine never ran the check.
-    let refused = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    let refused = gated(second.path(), &second_routes, target(&both));
     assert!(!refused.admission.admitted, "{:#?}", refused.admission.requirements);
     let why = refused.admission.requirements[0].why.clone().unwrap();
     assert!(
@@ -328,7 +327,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         "{pass:#?}"
     );
     // Nor does the gate pass it over: it may say the pass failed.
-    let unread = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    let unread = gated(second.path(), &second_routes, target(&both));
     assert!(!unread.admission.admitted);
     let why = unread.admission.requirements[0].why.clone().unwrap();
     assert!(
@@ -339,11 +338,11 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     // again that passed is counted, and the gate admits.
     fs::remove_file(&shared_run).unwrap();
     fs::remove_file(first.path().join(failed.as_str())).unwrap();
-    let held = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    let held = gated(second.path(), &second_routes, target(&both));
     assert!(held.admission.admitted, "{:#?}", held.admission.requirements);
 
     // A target that pins only another key takes none of them, and says which key signed.
-    let unpinned = gated(second.path(), &second_routes, target(&[&second_key], Some("passes")));
+    let unpinned = gated(second.path(), &second_routes, target(&[&second_key]));
     assert!(!unpinned.admission.admitted);
     let why = unpinned.admission.requirements[0].why.clone().unwrap();
     assert!(why.contains("not among the target's passKeys"), "{why}");
@@ -351,14 +350,14 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     // A machine whose key the target does not pin signs nothing, and says so: no gate would
     // take what it signed. Once the target pins it, the pass that was missing is shared.
     fs::remove_file(&passes()[0]).unwrap();
-    let stranger = gated(first.path(), &first_routes, target(&[&second_key], Some("passes")));
+    let stranger = gated(first.path(), &first_routes, target(&[&second_key]));
     assert!(stranger.admission.admitted);
     let Some(Err(why)) = stranger.shared else {
         panic!("{:?}", stranger.shared)
     };
     assert!(why.contains("is not among the target's passKeys"), "{why}");
     assert_eq!(passes().len(), 2);
-    let sharing = gated(first.path(), &first_routes, target(&both, Some("passes")))
+    let sharing = gated(first.path(), &first_routes, target(&both))
         .shared
         .unwrap()
         .unwrap();
@@ -371,7 +370,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         pass.record = pass.record.replace("\"run\":\"", "\"run\":\"x");
         fs::write(&path, provable_records::encode(&pass).unwrap()).unwrap();
     }
-    let changed = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    let changed = gated(second.path(), &second_routes, target(&both));
     assert!(!changed.admission.admitted);
     let why = changed.admission.requirements[0].why.clone().unwrap();
     assert!(why.contains("does not verify"), "{why}");

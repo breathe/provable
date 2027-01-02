@@ -884,6 +884,34 @@ fn entry(name: &str, reads_revision: bool) -> provable_judgement::declared::Entr
     }
 }
 
+/// A channel that offers `offers` on `system`, each a name and what it is, signed by `keys`.
+fn offering<'a>(
+    system: &str,
+    offers: impl IntoIterator<Item = (&'a str, provable_judgement::declared::Offered)>,
+    keys: &[&String],
+) -> Option<provable_judgement::declared::Channel> {
+    let offers = offers.into_iter().map(|(name, offered)| (name.to_owned(), offered));
+    Some(provable_judgement::declared::Channel {
+        offers: [(system.to_owned(), offers.collect())].into(),
+        keys: keys.iter().map(|key| key.to_string()).collect(),
+        source: None,
+    })
+}
+
+/// A channel whose keys are `keys`, and which offers nothing.
+fn signed_by(keys: &[&String]) -> Option<provable_judgement::declared::Channel> {
+    Some(provable_judgement::declared::Channel {
+        keys: keys.iter().map(|key| key.to_string()).collect(),
+        ..Default::default()
+    })
+}
+
+/// The same, of the build entry `tool` of the tests' system.
+fn offers_tool(keys: &[&String]) -> Option<provable_judgement::declared::Channel> {
+    let tool = provable_judgement::declared::Offered::Build { build: "tool".into() };
+    offering("test-system", [("tool", tool)], keys)
+}
+
 /// How a machine has the tests' signing authority: the key in `key`, by name.
 fn signing(key: &Path) -> crate::binary_cache::CacheOverride {
     // A key in a file is had only when no one but its owner can read it.

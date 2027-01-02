@@ -125,9 +125,6 @@ fn say_channel(report: &GateReport) -> bool {
         let to = pushed.as_ref().map(|remote| format!(", pushed to {remote}"));
         to.unwrap_or_default()
     };
-    if let Some(why) = &report.no_channel {
-        println!("channel: none published: {why}");
-    }
     match &report.channel {
         None => {}
         Some(Ok(Published::Moved {

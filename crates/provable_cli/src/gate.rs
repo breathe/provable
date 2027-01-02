@@ -73,11 +73,8 @@ pub struct GateReport {
     pub holds: Option<crate::holds::HoldsSaid>,
     /// Why that was not recorded beside the admission, when it was not.
     pub holds_unrecorded: Option<String>,
-    /// Why nothing was published, for an admitted commit of a target that declares
-    /// something of a channel (its keys, who signs it, where it goes) and has none.
-    pub no_channel: Option<String>,
     /// What publishing the commit needs, when it is admitted and is to be published, until
-    /// that is done (`publish`). The five fields that say what came of it are empty till then.
+    /// that is done (`publish`). The fields that say what came of it are empty till then.
     pub to_publish: Option<ToPublish>,
     /// The next step of each list of pinned keys on its way to post-quantum keys (see
     /// `provable_trust::algorithms`): said at every gate until there is none.
@@ -503,7 +500,6 @@ fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Re
         channel: None,
         holds: None,
         holds_unrecorded: None,
-        no_channel: None,
         to_publish,
         waited: gate.elsewhere.waits,
         hinted: gate.elsewhere.hinted,
@@ -529,9 +525,9 @@ fn next_keys(options: &GateOptions, target: &Target, built: &[String]) -> Vec<St
             .collect()
     };
     let mut next = vec![];
-    if target.has_channel() {
-        let list = format!("provable.targets.{}.channelKeys", options.target);
-        next.extend(migration(Surface::Channel, &algorithms(&target.channel_keys)).next(&list));
+    if let Some(channel) = &target.channel {
+        let list = format!("provable.targets.{}.channel.keys", options.target);
+        next.extend(migration(Surface::Channel, &algorithms(&channel.keys)).next(&list));
     }
     if !built.is_empty() {
         next.extend(migration(Surface::Build, &algorithms(built)).next("provable.binaryCache.publicKeys"));
@@ -731,7 +727,7 @@ impl Gate<'_> {
             systems: BTreeMap::new(),
             source: None,
         };
-        for (system, offers) in &self.target.channel {
+        for (system, offers) in self.target.channel.iter().flat_map(|channel| &channel.offers) {
             for (name, offered) in offers {
                 let unmet = Requirement {
                     kind: "channel".into(),
@@ -901,7 +897,7 @@ impl Gate<'_> {
             admitted: false,
             requirements: vec![],
             require_confined: self.target.require_confined,
-            channel_keys: self.target.has_channel().then(|| self.target.channel_keys.clone()),
+            channel_keys: self.target.channel.as_ref().map(|channel| channel.keys.clone()),
             shared: self.elsewhere.place.map(|place| SharedFrom {
                 url: place.url.clone(),
                 keys: place.keys.clone(),
@@ -911,20 +907,14 @@ impl Gate<'_> {
         }
     }
 
-    /// Share this machine's own passes that `records` read, where the target names who signs
-    /// them; none when it neither pins keys for shared passes nor names one.
+    /// Share this machine's own passes that `records` read; none when the target pins no keys
+    /// for shared passes.
     fn share(&self, sharing: Option<&Reached>, records: &Shared) -> Option<Result<Sharing, String>> {
-        let (reached, authority) = match (sharing, &self.target.pass_authority) {
-            (None, Some(authority)) => {
-                return Some(Err(format!(
-                    "the target names {authority:?} to sign shared passes (passAuthority) and pins no key for them (passKeys), so no gate would take one"
-                )));
-            }
-            (Some(Err(why)), _) => return Some(Err(why.clone())),
-            (None, None) | (Some(Ok(_)), None) => return None,
-            (Some(Ok(reached)), Some(authority)) => (reached, authority),
+        let authority = self.target.pass_signer()?;
+        let (place, writes) = match sharing? {
+            Ok(reached) => reached,
+            Err(why) => return Some(Err(why.clone())),
         };
-        let (place, writes) = reached;
         let share_own = || {
             let signer = pass_signer(&self.options.cache.routes, authority)?;
             let own = records.own();
@@ -951,7 +941,7 @@ impl Gate<'_> {
         admission: &Admission,
     ) -> Option<Result<bool, String>> {
         let (Some(Ok((place, writes))), Some(authority), false) =
-            (sharing, &self.target.pass_authority, self.options.publish)
+            (sharing, self.target.pass_signer(), self.options.publish)
         else {
             return None;
         };
@@ -1004,7 +994,7 @@ pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String,
 /// the input, signed as its channel is (`provable_effect::taken::publish`), as the commit the
 /// take started from declares `target`. The checkout at `flake` holds that commit, and is not
 /// asked what it is at itself: a take never moves it, so it may be far behind the branch.
-/// Nothing is said by a repository whose target names no `channelRemote`, which publishes
+/// Nothing is said by a repository whose target names no `remote`, which publishes
 /// nowhere: none.
 pub fn say_taken(
     nix: &dyn Nix,
@@ -1014,7 +1004,7 @@ pub fn say_taken(
 ) -> Result<Option<provable_effect::taken::TookSaid>, String> {
     let found = nix.subject(flake, &crate::subject::Of::Rev(took.branch_at.clone()))?;
     let targets = nix.targets(&crate::subject::judged(flake, found)?.reference)?;
-    let Some(target) = targets.get(target).filter(|target| target.channel_remote.is_some()) else {
+    let Some(target) = targets.get(target).filter(|target| target.remote.is_some()) else {
         return Ok(None);
     };
     provable_effect::taken::publish(flake, took, &signers(routes, target)?.publication(target)).map(Some)

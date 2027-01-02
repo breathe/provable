@@ -292,8 +292,19 @@ let
     if target ? checks then throw "${said} lists checks: a target names its systems, every check of them is required, and except leaves one out"
     else if elsewhere != [ ] then throw "${said}.except names ${toString elsewhere}, which its systems do not"
     else builtins.listToAttrs (map (system: { name = system; value = required said systems except system; }) systems);
+  shaped = said: target:
+    let
+      channel = target.channel or { source = { }; };
+      stray = builtins.filter (name: !builtins.elem name [ "offers" "keys" "source" ]) (builtins.attrNames channel);
+      offered = builtins.concatMap builtins.attrNames (builtins.attrValues (channel.offers or { }));
+    in
+    if stray != [ ] then throw "${said}.channel declares ${builtins.head stray}, which provable does not know: a channel is { offers.<system>.<name> = …; keys = [ … ]; source = { … }; }, and the target's remote is where it is pushed"
+    else if offered == [ ] && !channel ? source then throw "${said}.channel offers nothing and does not give the commit's source"
+    else if target ? land && !(builtins.isString target.land && target ? remote) then throw "${said}.land is the branch an admitted commit is pushed to, by its name, and the target's remote says of which repository"
+    else target;
 in builtins.mapAttrs (name: target:
-  target // { project = provable.project or null; checks = checks "provable.targets.${name}" target; }) (provable.targets or { })
+  let said = "provable.targets.${name}"; in
+  shaped said target // { project = provable.project or null; checks = checks said target; }) (provable.targets or { })
 "#;
 
 /// Applied to a flake reference and a system: the binary cache and each build entry's

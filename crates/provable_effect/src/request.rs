@@ -86,7 +86,7 @@ pub fn ask(
     let reference = checks_reference(target, commit, &checks);
     let Some(remote) = to.remote else {
         return Err(format!(
-            "{reference} has nowhere to be asked: the target names no channelRemote"
+            "{reference} has nowhere to be asked: the target names no remote"
         ));
     };
     let Some(project) = to.project else {
@@ -97,7 +97,7 @@ pub fn ask(
     let signing = signer_for(to, &reference)?;
     if signing.is_none() || Pinned::of(to.keys).commit.is_empty() {
         return Err(format!(
-            "{reference} is not asked unsigned: the target pins no channelKeys, so nothing would tell a builder who asked"
+            "{reference} is not asked unsigned: the target pins no channel.keys, so nothing would tell a builder who asked"
         ));
     }
     // Co-signed as the channel is, where the target names a co-signing key: a request is a

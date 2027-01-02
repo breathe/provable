@@ -2003,15 +2003,14 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         ..Default::default()
     };
     let offering = provable_judgement::declared::Target {
-        channel: [(
-            system,
+        channel: offering(
+            &system,
             [(
-                "objects".to_owned(),
+                "objects",
                 provable_judgement::declared::Offered::Check("z_compile".into()),
-            )]
-            .into(),
-        )]
-        .into(),
+            )],
+            &[],
+        ),
         ..required.clone()
     };
     nix.targets.borrow_mut().insert("required".into(), required);

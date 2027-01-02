@@ -924,7 +924,8 @@ lands.
 ### A target's channel
 
 A channel is a Git ref that names the newest admitted commit and what it offers: exact
-store paths along with the hash of what each holds.
+store paths along with the hash of what each holds. A target has one remote: its channel,
+the branch its commits land on, and what its gate asks of other machines are all there.
 
 - **Signed.** Being able to write the ref is not authority to move it. A consumer pins the
   keys it accepts and takes nothing else, wherever it read the ref.
@@ -1242,7 +1243,9 @@ one off does not affect the other.
   everything that ran.
 - **A project says which machine it trusts for what.** A machine pinned for passes cannot
   move a channel. Ending a machine's role in a project simply means removing it from the
-  project's list.
+  project's list. The list is all a project declares: every machine knows its own pair by
+  the same two names, and signs with it wherever the project lists a key of that kind. The
+  audit shows which key that comes to on each machine.
 - **A project's name is declared** once, in its flake, rather than tied to its URL or Git
   history—a repository can move, and its history can be rewritten. Names only need to be
   unique among the projects one party's machines sign for.

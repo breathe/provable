@@ -29,7 +29,7 @@ pub struct Channel {
     pub commit: String,
     pub systems: BTreeMap<String, System>,
     /// The admitted commit's own source and what its flake gives, when the target's channel
-    /// gives that too (`channelSource`).
+    /// gives that too (`channel.source`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
 }
@@ -61,7 +61,7 @@ pub struct Source {
     /// The hash of the source's archive, as Nix writes it (`sha256-…`).
     pub nar_hash: String,
     /// What stands for every output but the packages: the store path the target says they
-    /// are made of (`channelSource.code`), or, without one, the source's hash.
+    /// are made of (`channel.source.code`), or, without one, the source's hash.
     pub code: String,
     /// The flake's outputs other than `packages`, by name.
     pub outputs: Vec<String>,

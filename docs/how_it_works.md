@@ -42,7 +42,7 @@ through the same five stages in turn.
 |---|---|---|---|---|---|
 | Proved | Do the checks pass with this change? | Each check whose key changed runs, confined, on a machine of each system the target asks for. Any check whose key did not change keeps its pass. | Computations | A pass for each check, under the key of everything the check could read, in the state folder of the machine that ran it. | The repository's `flake.nix`: each check, with its command, inputs, and shell (`provable.checks.<system>.<name>`). |
 | Admitted | May this commit land? | The gate reads the passes, the builds in the binary cache, and the commit's claims, and decides. It runs nothing. | A judgement | An admission: every requirement, either met or with the reason it is not, and what the gate waited for. | The repository's `flake.nix`: a target, with the checks and builds it requires of each system, what it asks of claims, and whose passes it accepts (`provable.targets.<name>`). |
-| Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | An effect, on the channel | A commit on `refs/provable/channel/<target>`. | The same target: what the channel offers and which authority signs it (`provable.targets.<name>.channel`, `channelAuthority`); plus the builds and the cache they go to (`provable.builds`, `provable.binaryCache`). |
+| Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | An effect, on the channel | A commit on `refs/provable/channel/<target>`. | The same target: what its channel offers, where it is pushed and whose keys may sign it (`provable.targets.<name>.channel`, `remote`); plus the builds and the cache they go to (`provable.builds`, `provable.binaryCache`). |
 | Taken | Does it work for what depends on it? | Whatever takes the channel updates its lock file to the commit and puts that commit through its own checks and its own gate. It keeps the move, or stays where it was and records why. | A transaction: an observation of the channel, an effect on the taking repository, and its gate's judgement | A commit in the taking repository, and how the take ended on its `refs/provable/taken/<input>`. | The taking repository's `flake.nix` (an input naming the channel) and the configuration of the machine that gates the taking repository (whose signature it requires on that channel). |
 | Deployed | Is it running, and healthy? | A deployment brings what it manages to the admitted commit, and its verify confirms it there. | A transaction: an effect on the resource, then an observation of it | What the deployment did, and what its verify found. | The machine's configuration: what it deploys, whose signature it requires, the command that makes the change, and the command that verifies it. |
 
@@ -139,10 +139,9 @@ runs it, commits the fixes, and runs it again.
 
 A pass is not signed where it is made: it is a file in the state folder of the machine that
 ran the check, and that machine's gate reads it directly. Signing happens when a pass
-leaves the machine: a gate whose target names a key for passes (`passAuthority`) copies
-each pass it read beside the builds in the binary cache, signed by a key held by that
-machine's hardware, and a remote gate accepts only a pass signed by a key its target pins
-(`passKeys`).
+leaves the machine: a gate whose target names the keys it takes passes from (`passKeys`)
+copies each pass it read beside the builds in the binary cache, signed by a key held by that
+machine's hardware, and a remote gate accepts only a pass signed by one of those keys.
 
 ```mermaid
 sequenceDiagram

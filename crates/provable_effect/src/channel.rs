@@ -306,11 +306,11 @@ pub fn off_line(
             );
         }
     }
-    if target.has_channel() {
-        let remote = target.channel_remote.as_deref();
+    if target.channel.is_some() {
+        let remote = target.remote.as_deref();
         let channel = reference(name);
         if let Some(remote) = remote {
-            catch_up(flake, remote, &channel, &target.channel_keys);
+            catch_up(flake, remote, &channel, target.keys());
         }
         if let Ok(Some((_, named))) = current(flake, name) {
             look(channel, &named.commit, remote, &named.commit);

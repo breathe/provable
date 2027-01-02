@@ -36,19 +36,13 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     let nix = FakeNix::new(store.path(), vec![spec("plain", &plain, &src), release("v1")]);
     let target = |offers: &[(&str, &str)]| provable_judgement::declared::Target {
         checks: [("test-system".to_owned(), vec!["release".to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
+        channel: offering(
+            "test-system",
             offers
                 .iter()
-                .map(|(name, check)| {
-                    (
-                        name.to_string(),
-                        provable_judgement::declared::Offered::Check(check.to_string()),
-                    )
-                })
-                .collect(),
-        )]
-        .into(),
+                .map(|(name, check)| (*name, provable_judgement::declared::Offered::Check(check.to_string()))),
+            &[],
+        ),
         ..Default::default()
     };
     nix.targets
@@ -250,17 +244,16 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool, entry("other", false)]));
     let target = |required: &str, offered: &str| Target {
         builds: [("test-system".to_owned(), vec![required.to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
+        channel: offering(
+            "test-system",
             [(
-                "tool".to_owned(),
+                "tool",
                 Offered::Build {
                     build: offered.to_owned(),
                 },
-            )]
-            .into(),
-        )]
-        .into(),
+            )],
+            &[],
+        ),
         ..Default::default()
     };
     let gated = |required: &str, offered: &str| {
@@ -422,7 +415,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     let offered = Offered::Build { build: "tool".into() };
     let target = Target {
         builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
-        channel: [("other-system".to_owned(), [("tool".to_owned(), offered)].into())].into(),
+        channel: offering("other-system", [("tool", offered)], &[]),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
@@ -473,7 +466,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
 fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     use crate::gate::{GateOptions, gate};
     use provable_effect::channel::Published;
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -492,12 +485,8 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
     let target = Target {
         builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
-            [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-        )]
-        .into(),
-        channel_remote: Some(remote.display().to_string()),
+        channel: offers_tool(&[]),
+        remote: Some(remote.display().to_string()),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
@@ -607,10 +596,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     let landing = |branch: &str| {
         let mut targets = nix.targets.borrow_mut();
         let declared = targets.get_mut("main").unwrap();
-        declared.land = Some(provable_judgement::declared::Land {
-            remote: remote.display().to_string(),
-            branch: branch.into(),
-        });
+        declared.land = Some(branch.into());
     };
     landing("main");
     let report = gated();
@@ -636,7 +622,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
 fn a_channel_moves_with_its_branch_or_not_at_all() {
     use crate::gate::{Caller, GateOptions, gate_for};
     use provable_effect::channel::Published;
-    use provable_judgement::declared::{Land, Offered, Target};
+    use provable_judgement::declared::{Land, Target};
     for by_a_take in [true, false] {
         let store = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -651,7 +637,6 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         );
         let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
         let one = commits(repo.path(), &["one"]).remove(0);
-        // By name for the branch and by its URL for the channel: one remote.
         git(&["remote", "add", "origin", remote.to_str().unwrap()]);
         git(&["push", "-q", "origin", "main"]);
         // The commit being admitted, and the one someone pushed meanwhile.
@@ -673,6 +658,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
             ]);
             git(&["rev-parse", "HEAD"])
         };
+        // By the remote's name, as a take has it, where the target has its address.
         let onto = Land {
             remote: "origin".into(),
             branch: "main".into(),
@@ -688,13 +674,9 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         };
         let target = Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
-            channel_remote: Some(remote.display().to_string()),
-            land: (!by_a_take).then(|| onto.clone()),
+            channel: offers_tool(&[]),
+            remote: Some(remote.display().to_string()),
+            land: (!by_a_take).then(|| "main".to_owned()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -968,7 +950,7 @@ fn a_channel_is_published_again_when_its_project_gets_a_name() {
 fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     use crate::gate::{GateOptions, gate};
     use provable_effect::channel::Published;
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     use provable_observation::signed::signed_by;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -989,26 +971,22 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
         ..entry("tool", false)
     };
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
-    let target = |keys: &[&String]| Target {
-        builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
-            [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-        )]
-        .into(),
+    let target = |keys: &[&String]| {
         // As a public key file has it, with a comment.
-        channel_keys: keys.iter().map(|key| format!("{key} someone@somewhere")).collect(),
-        ..Default::default()
+        let keys: Vec<String> = keys.iter().map(|key| format!("{key} someone@somewhere")).collect();
+        Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: offers_tool(&keys.iter().collect::<Vec<_>>()),
+            ..Default::default()
+        }
     };
-    // A key signs by name: the target's authority, which the machine has as a key file.
+    // A key signs by the name each machine has for its own, here a key file.
     let gated = |keys: &[&String], with: Option<&Path>| {
-        let mut declared = target(keys);
-        declared.channel_authority = with.map(|_| "channel".to_owned());
         let routes = match with {
-            Some(key) => provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+            Some(key) => provable_trust::Routes::parse(&format!("this-machine={}", key.display())).unwrap(),
             None => Default::default(),
         };
-        nix.targets.borrow_mut().insert("main".into(), declared);
+        nix.targets.borrow_mut().insert("main".into(), target(keys));
         gate(
             &nix,
             &GateOptions {
@@ -1070,11 +1048,11 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     let Some(Err(why)) = &report.channel else {
         panic!("{:#?}", report.channel)
     };
-    assert!(why.contains("channelAuthority"), "{why}");
+    assert!(why.contains("this-machine"), "{why}");
     let Some(Err(why)) = &gated(&[&public], Some(&other)).channel else {
         panic!("another's key signed")
     };
-    assert!(why.contains("is not one of the target's channelKeys"), "{why}");
+    assert!(why.contains("is not one of the target's channel.keys"), "{why}");
     assert_eq!(tip(), unsigned);
 
     // The listed key: the same record is published again, signed, after the unsigned one.
@@ -1108,7 +1086,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     use crate::gate::{GateOptions, gate};
     use provable_effect::channel::Published;
     use provable_effect::signing::public_of;
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     use provable_observation::signed::signed_by;
     use provable_trust::algorithms::SSH_POST_QUANTUM;
     let store = tempfile::tempdir().unwrap();
@@ -1146,7 +1124,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
         serde_json::json!({
             "schema": "provable.routes.v1",
             "helper": helper,
-            "authorities": { "channel-key": { "domain": "home", "form": "sealed", "source": sealed } },
+            "authorities": { "this-machine": { "domain": "home", "form": "sealed", "source": sealed } },
         })
         .to_string(),
     )
@@ -1162,16 +1140,10 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
         ..entry("tool", false)
     };
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
-    let gated = |pinned: &[&String], authority: Option<&str>| {
+    let gated = |pinned: &[&String]| {
         let target = Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
-            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
-            channel_authority: authority.map(str::to_owned),
+            channel: offers_tool(pinned),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -1191,20 +1163,20 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     };
     let said = |report: &crate::gate::GateReport, words: &str| report.trust.iter().any(|next| next.contains(words));
 
-    // Only the old key pinned: the gate says to add a post-quantum one beside it. (No key
-    // is given, so nothing is published; what it says of the keys does not wait on that.)
-    let first = gated(&[&old_public], None);
+    // Only the old key pinned: the gate says to add a post-quantum one beside it. (The machine
+    // has only the new key, so nothing is published; what it says of the keys does not wait.)
+    let first = gated(&[&old_public]);
     assert!(
-        said(&first, "Step 1 of 3") && said(&first, "provable.targets.main.channelKeys"),
+        said(&first, "Step 1 of 3") && said(&first, "provable.targets.main.channel.keys"),
         "{:#?}",
         first.trust
     );
     // A build's key has nothing to move to yet, and the gate says that too.
     assert!(said(&first, "provable.binaryCache.publicKeys") && said(&first, "Nothing to do now"));
 
-    // Both pinned, and the authority the sealed new key: the channel's commit is signed
+    // Both pinned, and the machine's own the sealed new key: the channel's commit is signed
     // with it, Git verifies that, and the next step is to drop the old one.
-    let second = gated(&[&old_public, &new_public], Some("channel-key"));
+    let second = gated(&[&old_public, &new_public]);
     let Some(Ok(Published::Moved { at, signed, .. })) = &second.channel else {
         panic!("{:#?}", second.channel)
     };
@@ -1224,13 +1196,13 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
     assert!(left.is_empty(), "{left:?}");
 
     // Only the new key pinned: nothing more is said of the channel's keys.
-    let third = gated(&[&new_public], Some("channel-key"));
+    let third = gated(&[&new_public]);
     assert!(
         matches!(third.channel, Some(Ok(Published::Unchanged { .. }))),
         "{:#?}",
         third.channel
     );
-    assert!(!said(&third, "channelKeys"), "{:#?}", third.trust);
+    assert!(!said(&third, "channel.keys"), "{:#?}", third.trust);
 }
 
 /// A request to prove is asked as the channel is signed: its commit by an SSH key the
@@ -1315,7 +1287,7 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     );
     // A target that pins a co-signing key is not asked without one.
     let refused = ask(&ids[1], &key, &both, false).unwrap_err();
-    assert!(refused.contains("names no channelCosigner"), "{refused}");
+    assert!(refused.contains("no key named this-machine-pq"), "{refused}");
 
     // Signed by a key the target does not pin: refused, whatever it holds.
     let forged = ask(&ids[1], &other, &[other_public], false).unwrap();
@@ -1324,8 +1296,8 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
 }
 
 /// A channel may be signed twice: its commit by an SSH key, as ever, and its record by a
-/// post-quantum key the machine's hardware holds (`channelCosigner`, an `mldsa65` key in
-/// `channelKeys`). The second signature is over the record, the generated flake and the
+/// post-quantum key the machine's hardware holds (an `mldsa65` key in
+/// `channel.keys`). The second signature is over the record, the generated flake and the
 /// count of the channel's moves, and verifies with a tool that knows nothing of provable.
 /// A target that pins such a key is not published without it, and with it the channel's
 /// keys have nowhere further to migrate.
@@ -1334,7 +1306,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     use crate::binary_cache::CacheOverride;
     use crate::gate::{GateOptions, gate};
     use provable_effect::channel::Published;
-    use provable_judgement::declared::{Offered, Target};
+    use provable_judgement::declared::Target;
     use provable_observation::channel::{cosignature, cosigned};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1358,8 +1330,8 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             "schema": "provable.routes.v1",
             "helper": helper,
             "authorities": {
-                "channel": { "domain": "home", "form": "file", "source": key },
-                "channel-pq": { "domain": "home", "form": "hardware", "source": kept },
+                "this-machine": { "domain": "home", "form": "file", "source": key },
+                "this-machine-pq": { "domain": "home", "form": "hardware", "source": kept },
             },
         })
         .to_string(),
@@ -1375,18 +1347,11 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         outputs: [("out".to_owned(), out)].into(),
         ..entry("tool", false)
     };
-    let gated = |commit: &str, pinned: &[&String], cosigner: Option<&str>| {
+    let gated_by = |routes: &Path, commit: &str, pinned: &[&String]| {
         *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
         let target = Target {
             builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-            channel: [(
-                "test-system".to_owned(),
-                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-            )]
-            .into(),
-            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
-            channel_authority: Some("channel".into()),
-            channel_cosigner: cosigner.map(str::to_owned),
+            channel: offers_tool(pinned),
             project: Some("app".into()),
             ..Default::default()
         };
@@ -1396,7 +1361,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             &GateOptions {
                 commit: Some(commit.into()),
                 cache: CacheOverride {
-                    routes: provable_trust::Routes::read(&written).unwrap(),
+                    routes: provable_trust::Routes::read(routes).unwrap(),
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
@@ -1405,6 +1370,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         )
         .unwrap()
     };
+    let gated = |commit: &str, pinned: &[&String]| gated_by(&written, commit, pinned);
     let held = |at: &str| {
         let show = |file: &str| run_in(repo.path(), "git", &["show", &format!("{at}:{file}")]).into_bytes();
         let signature = cosignature(repo.path(), at).unwrap();
@@ -1412,16 +1378,23 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         (signature, message)
     };
 
-    // A co-signing key is pinned and the target names no co-signer: not published.
-    let refused = gated(&first, &[&public, &cosigner], None);
+    // A co-signing key is pinned and the machine has none of its own: not published.
+    let without = keys.path().join("without.json");
+    let mut lacking: serde_json::Value = serde_json::from_slice(&fs::read(&written).unwrap()).unwrap();
+    lacking["authorities"]
+        .as_object_mut()
+        .unwrap()
+        .remove("this-machine-pq");
+    fs::write(&without, lacking.to_string()).unwrap();
+    let refused = gated_by(&without, &first, &[&public, &cosigner]);
     assert!(
-        matches!(&refused.channel, Some(Err(why)) if why.contains("is co-signed") && why.contains("channelCosigner")),
+        matches!(&refused.channel, Some(Err(why)) if why.contains("co-signer") && why.contains("this-machine-pq")),
         "{:#?}",
         refused.channel
     );
 
     // With the co-signer: both signatures, and the second verifies by OpenSSL alone.
-    let report = gated(&first, &[&public, &cosigner], Some("channel-pq"));
+    let report = gated(&first, &[&public, &cosigner]);
     let Some(Ok(Published::Moved {
         at,
         signed,
@@ -1469,18 +1442,17 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     ));
     // Both kinds pinned, both required: the keys have nowhere further to go.
     assert!(
-        !report.trust.iter().any(|next| next.contains("channelKeys")),
+        !report.trust.iter().any(|next| next.contains("channel.keys")),
         "{:#?}",
         report.trust
     );
     // The same again changes nothing; the next move counts one more.
     assert!(matches!(
-        gated(&first, &[&public, &cosigner], Some("channel-pq")).channel,
+        gated(&first, &[&public, &cosigner]).channel,
         Some(Ok(Published::Unchanged { .. }))
     ));
     let second = commits_more(repo.path(), "two");
-    let Some(Ok(Published::Moved { at, .. })) = gated(&second, &[&public, &cosigner], Some("channel-pq")).channel
-    else {
+    let Some(Ok(Published::Moved { at, .. })) = gated(&second, &[&public, &cosigner]).channel else {
         panic!()
     };
     let (signature, message) = held(&at);
@@ -1507,15 +1479,15 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             "schema": "provable.routes.v1",
             "helper": helper,
             "authorities": {
-                "channel": { "domain": "home", "form": "file", "source": other_key },
-                "channel-pq": { "domain": "home", "form": "hardware", "source": other_kept },
+                "this-machine": { "domain": "home", "form": "file", "source": other_key },
+                "this-machine-pq": { "domain": "home", "form": "hardware", "source": other_kept },
             },
         })
         .to_string(),
     )
     .unwrap();
     let both = [&public, &cosigner, &other_public, &other_cosigner];
-    let Some(Ok(Published::Unchanged { at: stays, .. })) = gated(&second, &both, Some("channel-pq")).channel else {
+    let Some(Ok(Published::Unchanged { at: stays, .. })) = gated(&second, &both).channel else {
         panic!()
     };
     assert_eq!(stays, at);
@@ -1630,8 +1602,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     let next = commits_more(repo.path(), "next");
     let why = reached(&next).unwrap_err();
     assert!(why.contains(&format!("what is wanted is of {second}")), "{why}");
-    let Some(Ok(Published::Moved { at: after, .. })) = gated(&next, &[&public, &cosigner], Some("channel-pq")).channel
-    else {
+    let Some(Ok(Published::Moved { at: after, .. })) = gated(&next, &[&public, &cosigner]).channel else {
         panic!()
     };
     let offered = accept();
@@ -1696,26 +1667,25 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     let signer = Some((provable_effect::signing::Signer::Key(key.clone()), public.clone()));
     let bad = provable_effect::signing::commit_signed(repo.path(), &tree, "forged", &[&at], &signer).unwrap();
     run_in(repo.path(), "git", &["update-ref", &channel_ref, &bad]);
-    let Some(Ok(Published::Moved { at: mended, .. })) = gated(&next, &[&public, &cosigner], Some("channel-pq")).channel
-    else {
+    let Some(Ok(Published::Moved { at: mended, .. })) = gated(&next, &[&public, &cosigner]).channel else {
         panic!("a co-signature that does not verify was left on the channel")
     };
     let pinned = [public.clone(), cosigner.clone()];
     let refused = provable_observation::channel::not_signed(repo.path(), "main", &mended, &pinned).unwrap();
     assert_eq!((refused, held(&mended).0.moves), (None, 5));
 
-    // A co-signer whose key the target does not pin does not co-sign.
+    // A machine whose co-signing key the target does not pin does not co-sign.
     let third = commits_more(repo.path(), "three");
-    let unpinned = gated(&third, &[&public], Some("channel-pq"));
+    let unpinned = gated(&third, &[&public, &other_cosigner]);
     assert!(
-        matches!(&unpinned.channel, Some(Err(why)) if why.contains("is not one of the target's channelKeys")),
+        matches!(&unpinned.channel, Some(Err(why)) if why.contains("is not one of the target's channel.keys")),
         "{:#?}",
         unpinned.channel
     );
 }
 
 /// A target may have its channel give the admitted commit's own flake outputs too
-/// (`channelSource`). The gate then names the commit's source in the record, pinned by its
+/// (`channel.source`). The gate then names the commit's source in the record, pinned by its
 /// hash, with what its flake gives: every output's name, each package's derivation, and
 /// what stands for the rest. The commit is carried to a ref of its own where the channel is
 /// published, before the channel names it. A channel without a source is the record it was.
@@ -1724,7 +1694,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     use crate::gate::{GateOptions, gate};
     use crate::nix::Outputs;
     use provable_effect::channel::Published;
-    use provable_judgement::declared::{ChannelSource, Offered, Target};
+    use provable_judgement::declared::{ChannelSource, Target};
     use provable_observation::channel::{Channel, flake_url};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -1752,16 +1722,15 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         .into(),
     };
     *nix.outputs.borrow_mut() = given.clone();
-    let target = |source: Option<ChannelSource>, remote: Option<&Path>| Target {
-        builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
-            [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
-        )]
-        .into(),
-        channel_remote: remote.map(|remote| remote.display().to_string()),
-        channel_source: source,
-        ..Default::default()
+    let target = |source: Option<ChannelSource>, remote: Option<&Path>| {
+        let mut channel = offers_tool(&[]);
+        channel.as_mut().unwrap().source = source;
+        Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel,
+            remote: remote.map(|remote| remote.display().to_string()),
+            ..Default::default()
+        }
     };
     let gated = |commit: &str, declared: Target| {
         *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
@@ -1792,7 +1761,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
 
-    // Without `channelSource`: the record a channel always was, and no ref for the source.
+    // Without `channel.source`: the record a channel always was, and no ref for the source.
     assert!(matches!(
         gated(&ids[0], target(None, None)),
         Ok(Published::Moved { .. })
@@ -1877,7 +1846,10 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     // admission's.
     let fourth = commits_more(repo.path(), "four");
     let only_source = Target {
-        channel_source: Some(ChannelSource::default()),
+        channel: Some(provable_judgement::declared::Channel {
+            source: Some(ChannelSource::default()),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), only_source.clone());
@@ -1894,7 +1866,6 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         "{:?}",
         report.channel
     );
-    assert_eq!(report.no_channel, None);
     assert_eq!(report.admission.channel_keys, Some(vec![]));
     let named = record(repo.path());
     assert_eq!(named["commit"], fourth.as_str());
@@ -1902,31 +1873,14 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert_eq!(named["source"]["nar_hash"], "sha256-source");
     assert_eq!(names(repo.path(), "refs/provable/source/main"), fourth);
 
-    // A target that names who signs a channel and where it goes, and neither offers
-    // anything nor gives its source, has none: the commit is admitted, nothing is
-    // published, and the gate says which attributes name a channel that is not there.
+    // A target with no channel publishes nothing.
     let fifth = commits_more(repo.path(), "five");
-    let declared_only = Target {
-        channel_authority: Some("channel".into()),
-        channel_remote: Some(remote.display().to_string()),
-        ..Default::default()
-    };
-    nix.targets.borrow_mut().insert("main".into(), declared_only);
+    nix.targets.borrow_mut().insert("main".into(), Target::default());
     *nix.builds.borrow_mut() = Some(builds(Some(&fifth), vec![]));
     let report = gate(&nix, &options(&fifth)).unwrap();
     assert!(report.admission.admitted, "{:#?}", report.admission);
     assert!(report.channel.is_none());
-    let why = report.no_channel.unwrap();
-    assert!(
-        why.contains("provable.targets.main names channelAuthority, channelRemote and has no channel")
-            && why.contains("channelSource"),
-        "{why}"
-    );
     assert_eq!(record(repo.path())["commit"], fourth.as_str());
-    // A target that declares nothing of a channel says nothing of one.
-    nix.targets.borrow_mut().insert("main".into(), Target::default());
-    let report = gate(&nix, &options(&fifth)).unwrap();
-    assert!(report.channel.is_none() && report.no_channel.is_none());
 
     // What Git calls a repository, as a flake names it.
     for (address, flake) in [

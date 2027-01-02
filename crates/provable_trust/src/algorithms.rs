@@ -143,10 +143,10 @@ impl Migration {
             Migration::Done => None,
             // No key at all is worse than an old one: whoever can write the ref moves the channel.
             Migration::Unpinned => Some(format!(
-                "{list} pins no key, so the channel is published unsigned: whoever can write its ref can move it, and a follower cannot tell. Make a key this machine's hardware holds (provable authority make-key), name its authority as the target's channelAuthority, and pin its public key in {list} and in each follower's signedBy; then a post-quantum co-signer beside it (provable authority make-key --algorithm {COSIGN}, the target's channelCosigner)"
+                "{list} pins no key, so the channel is published unsigned: whoever can write its ref can move it, and a follower cannot tell. Make a key this machine's hardware holds (provable authority make-key) under the name this-machine, and pin its public key in {list} and in each follower's signedBy; then a post-quantum co-signer beside it (provable authority make-key --algorithm {COSIGN}, under the name this-machine-pq)"
             )),
             Migration::Add { algorithm } => Some(format!(
-                "{list} pins only quantum-vulnerable keys. Step 1 of 3, where this machine's hardware holds ML-DSA keys: make one (provable authority make-key --algorithm {COSIGN}), name its authority as the target's channelCosigner, and add its public key to {list} and to each follower's signedBy; the channel is then signed by both keys and a follower requires both, which is the end of it. Without such hardware: make a key of {algorithm} (ssh-keygen -t {}, with OpenSSH 10.6 or later), keep it sealed to this machine (provable authority seal), and add its public key to {list} beside the present one and to each follower's signedBy. Nothing that verifies today stops verifying",
+                "{list} pins only quantum-vulnerable keys. Step 1 of 3, where this machine's hardware holds ML-DSA keys: make one (provable authority make-key --algorithm {COSIGN}) under the name this-machine-pq, and add its public key to {list} and to each follower's signedBy; the channel is then signed by both keys and a follower requires both, which is the end of it. Without such hardware: make a key of {algorithm} (ssh-keygen -t {}, with OpenSSH 10.6 or later), keep it sealed to this machine (provable authority seal), and add its public key to {list} beside the present one and to each follower's signedBy. Nothing that verifies today stops verifying",
                 algorithm.trim_start_matches("ssh-")
             )),
             Migration::Drop { vulnerable } => Some(format!(
@@ -205,7 +205,7 @@ mod tests {
                 algorithm: SSH_POST_QUANTUM
             }
         );
-        let said = first.next("channelKeys").unwrap();
+        let said = first.next("channel.keys").unwrap();
         assert!(
             said.contains("Step 1 of 3") && said.contains("ssh-keygen -t mldsa44-ed25519"),
             "{said}"
@@ -213,10 +213,10 @@ mod tests {
         // Both: sign with the new one, then drop the old.
         let second = migration(Surface::Channel, &keys(&["ecdsa-sha2-nistp256", SSH_POST_QUANTUM]));
         assert!(matches!(&second, Migration::Drop { vulnerable } if vulnerable == &keys(&["ecdsa-sha2-nistp256"])));
-        assert!(second.next("channelKeys").unwrap().contains("Step 2 of 3"));
+        assert!(second.next("channel.keys").unwrap().contains("Step 2 of 3"));
         // Only the new one: done, and nothing said.
         let done = migration(Surface::Channel, &keys(&[SSH_POST_QUANTUM]));
-        assert_eq!((done.clone(), done.next("channelKeys")), (Migration::Done, None));
+        assert_eq!((done.clone(), done.next("channel.keys")), (Migration::Done, None));
         // A build's key has nothing to move to yet, and says why.
         let waiting = migration(Surface::Build, &keys(&["ed25519 (a Nix signing key)"]));
         assert!(matches!(waiting, Migration::Waiting { .. }));
@@ -228,9 +228,9 @@ mod tests {
         ));
         assert_eq!(migration(Surface::Channel, &[]), Migration::Unpinned);
         // A channel with no key is said to be unsigned, and what to do.
-        let unsigned = Migration::Unpinned.next("channelKeys").unwrap();
+        let unsigned = Migration::Unpinned.next("channel.keys").unwrap();
         assert!(
-            unsigned.contains("published unsigned") && unsigned.contains("channelAuthority"),
+            unsigned.contains("published unsigned") && unsigned.contains("this-machine"),
             "{unsigned}"
         );
         // A co-signing key beside a vulnerable one is the end: both sign, and both are required.

@@ -267,7 +267,7 @@ impl Audit {
                 )));
                 continue;
             }
-            let surface = match list.ends_with("channelKeys") {
+            let surface = match list.ends_with("channel.keys") {
                 true => Surface::Channel,
                 false => Surface::Build,
             };
@@ -285,8 +285,8 @@ impl Audit {
     /// A hardware key the flake names as a channel's signer is one of that channel's keys, and
     /// one it names to sign shared passes is one of the keys a gate takes them from.
     fn signers(&mut self) {
-        let named = |by: &[&str]| {
-            let signs = move |a: &&Authority| a.named_by.iter().any(|named| by.iter().any(|by| named.ends_with(by)));
+        let named = |by: &str| {
+            let signs = |a: &&Authority| a.named_by.iter().any(|named| named.ends_with(by));
             let signers = self.authorities.iter().filter(signs);
             signers
                 .filter_map(|a| Some((&a.name, a.public_key.as_ref()?)))
@@ -294,14 +294,14 @@ impl Audit {
         };
         let pinned = |public: &str, list: &str| self.keys.iter().any(|k| k.list.ends_with(list) && k.key == public);
         let mut findings = vec![];
-        for (name, public) in named(&["channelAuthority", "channelCosigner"]) {
-            if !pinned(public, "") {
+        for (name, public) in named("channel.keys") {
+            if !pinned(public, "channel.keys") {
                 findings.push(format!(
-                    "{name}: the flake names it to sign a channel, and its public key ({public}) is in no channelKeys"
+                    "{name}: the flake names it to sign a channel, and its public key ({public}) is in no channel.keys"
                 ));
             }
         }
-        for (name, public) in named(&["passAuthority"]) {
+        for (name, public) in named("passKeys") {
             if !pinned(public, "passKeys") {
                 findings.push(format!(
                     "{name}: the flake names it to sign shared passes, and its public key ({public}) is in no passKeys, so no gate takes what it signs"
@@ -460,19 +460,19 @@ mod tests {
                     "provable.binaryCache.signAuthority",
                     Some("ed25519 (a Nix signing key)"),
                 ),
-                named("channel-key", "provable.targets.main.channelAuthority", None),
+                named("channel-key", "provable.targets.main.channel.keys", None),
                 named("gone", "provable.binaryCache.readAuthority", None),
                 named("cache-reader", "provable.binaryCache.readAuthority", None),
             ],
             keys: vec![
                 (
-                    "provable.targets.main.channelKeys".into(),
+                    "provable.targets.main.channel.keys".into(),
                     format!("{pinned} a comment"),
                 ),
                 ("provable.binaryCache.publicKeys".into(), "builder-1:AAAA".into()),
             ],
             // And a second target whose channel pins no key at all.
-            unpinned: vec!["provable.targets.nightly.channelKeys".into()],
+            unpinned: vec!["provable.targets.nightly.channel.keys".into()],
         };
         // A step that used the build key, as `provable prove --builds` records one.
         let state = dir.path().join("state");
@@ -540,13 +540,13 @@ mod tests {
         // add beside them, a build's have nothing to move to yet.
         assert_eq!(audited.keys[0].standing, "quantum-vulnerable");
         assert!(found(&[
-            "provable.targets.main.channelKeys",
+            "provable.targets.main.channel.keys",
             "Step 1 of 3",
             "mldsa44-ed25519"
         ]));
         assert!(found(&["provable.binaryCache.publicKeys", "Nothing to do now"]));
         // A channel that pins no key is published unsigned: said, and to be cleared too.
-        assert!(found(&["provable.targets.nightly.channelKeys", "published unsigned"]));
+        assert!(found(&["provable.targets.nightly.channel.keys", "published unsigned"]));
         assert_eq!(audited.findings.len(), 8, "{:#?}", audited.findings);
         // Of those, the ones with a replacement that is built: the key in a file, and the
         // channel's keys, which have a key to add. The build's keys wait on a replacement nobody
@@ -574,7 +574,7 @@ mod tests {
             other
                 .findings
                 .iter()
-                .any(|finding| finding.contains("channel-key") && finding.contains("is in no channelKeys")),
+                .any(|finding| finding.contains("channel-key") && finding.contains("is in no channel.keys")),
             "{:#?}",
             other.findings
         );

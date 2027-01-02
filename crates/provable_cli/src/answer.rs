@@ -519,7 +519,7 @@ fn says(
     ) -> Result<bool, String>,
 ) -> Result<bool, String> {
     let (commit, at, target) = target_at(nix, options)?;
-    let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
+    let Some(authority) = target.pass_signer() else {
         return Ok(false);
     };
     let system = nix.system()?;

@@ -90,9 +90,9 @@ pub fn ask(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<As
 pub fn withdraw(nix: &dyn Nix, options: &GateOptions, checks: &[String]) -> Result<(String, bool), String> {
     let (commit, _, target) = target_at(nix, options)?;
     let remote = target
-        .channel_remote
+        .remote
         .as_deref()
-        .ok_or("the target names no channelRemote, so nothing is asked for")?;
+        .ok_or("the target names no remote, so nothing is asked for")?;
     let was = provable_effect::request::unask(&options.flake, &options.target, &commit, checks, remote)?;
     Ok((commit, was))
 }

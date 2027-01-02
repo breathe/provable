@@ -401,15 +401,7 @@ fn a_hint_reaches_a_machine_that_listens_and_a_gate_sends_them() {
     *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
     let target = provable_judgement::declared::Target {
         builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
-        channel: [(
-            "test-system".to_owned(),
-            [(
-                "tool".to_owned(),
-                provable_judgement::declared::Offered::Build { build: "tool".into() },
-            )]
-            .into(),
-        )]
-        .into(),
+        channel: offers_tool(&[]),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
@@ -473,7 +465,7 @@ fn an_admission_asks_other_machines_at_its_start() {
         &written,
         serde_json::json!({
             "schema": "provable.routes.v1",
-            "authorities": { "channel": { "domain": "home", "form": "file", "source": channel_key } },
+            "authorities": { "this-machine": { "domain": "home", "form": "file", "source": channel_key } },
         })
         .to_string(),
     )
@@ -515,9 +507,8 @@ fn an_admission_asks_other_machines_at_its_start() {
             ]
             .into(),
             project: Some("app".into()),
-            channel_keys: vec![channel_public.clone()],
-            channel_authority: Some("channel".into()),
-            channel_remote: Some(remote.display().to_string()),
+            channel: signed_by(&[&channel_public]),
+            remote: Some(remote.display().to_string()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -634,8 +625,8 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
                 "schema": "provable.routes.v1",
                 "helper": helper,
                 "authorities": {
-                    "channel": { "domain": "home", "form": "file", "source": channel_key },
-                    "passes": { "domain": "home", "form": "hardware", "source": kept },
+                    "this-machine": { "domain": "home", "form": "file", "source": channel_key },
+                    "this-machine-pq": { "domain": "home", "form": "hardware", "source": kept },
                 },
             })
             .to_string(),
@@ -682,11 +673,9 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
                 Default::default()
             },
             project: Some("app".into()),
-            channel_keys: vec![channel_public.clone()],
-            channel_authority: Some("channel".into()),
-            channel_remote: Some(remote.clone()),
+            channel: signed_by(&[&channel_public]),
+            remote: Some(remote.clone()),
             pass_keys: vec![passes_public.clone()],
-            pass_authority: Some("passes".into()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -848,8 +837,8 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
         "schema": "provable.routes.v1",
         "helper": helper,
         "authorities": {
-            "channel": { "domain": "home", "form": "file", "source": channel_key },
-            "passes": { "domain": "home", "form": "hardware", "source": kept },
+            "this-machine": { "domain": "home", "form": "file", "source": channel_key },
+            "this-machine-pq": { "domain": "home", "form": "hardware", "source": kept },
         },
     });
     fs::write(&written, routes.to_string()).unwrap();
@@ -883,11 +872,9 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
         ]
         .into(),
         project: Some("app".into()),
-        channel_keys: vec![channel_public],
-        channel_authority: Some("channel".into()),
-        channel_remote: Some(elsewhere.path().join("remote.git").display().to_string()),
+        channel: signed_by(&[&channel_public]),
+        remote: Some(elsewhere.path().join("remote.git").display().to_string()),
         pass_keys: vec![passes_public],
-        pass_authority: Some("passes".into()),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
@@ -1045,7 +1032,7 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
 
     // What is asked for cannot be read: that nobody has asked is then not said.
     let gone = elsewhere.path().join("gone.git").display().to_string();
-    nix.targets.borrow_mut().get_mut("main").unwrap().channel_remote = Some(gone);
+    nix.targets.borrow_mut().get_mut("main").unwrap().remote = Some(gone);
     let lines = said("main", &outstanding(&nix, &mine).unwrap());
     assert!(!lines.iter().any(|line| line.starts_with("not asked")), "{lines:#?}");
     assert_eq!(
@@ -1088,7 +1075,7 @@ fn the_gate_waits_for_another_systems_passes() {
             serde_json::json!({
                 "schema": "provable.routes.v1",
                 "helper": helper,
-                "authorities": { "passes": { "domain": "home", "form": "hardware", "source": kept } },
+                "authorities": { "this-machine-pq": { "domain": "home", "form": "hardware", "source": kept } },
             })
             .to_string(),
         )
@@ -1107,7 +1094,6 @@ fn the_gate_waits_for_another_systems_passes() {
     let target = Target {
         checks: [("other-system".to_owned(), vec!["unit".to_owned()])].into(),
         pass_keys: vec![gating_key.clone(), other_key.clone()],
-        pass_authority: Some("passes".into()),
         ..Default::default()
     };
     nix.targets.borrow_mut().insert("main".into(), target);
