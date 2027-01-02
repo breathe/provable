@@ -754,11 +754,11 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
     let link = script("link", &["take line $APP/app.txt", "say linked $line"]);
     let data = folder("data", "x\n");
     // `core` makes the same whatever its source holds.
-    let specs = |source: &Path, read_by_link: &Path, always: bool| {
+    let specs = |source: &Path, read_by_link: &Path, reuse: bool| {
         vec![
             Spec {
                 outputs: Some("OUT".into()),
-                always,
+                reuse,
                 ..spec("core", &core, source)
             },
             Spec {
@@ -772,7 +772,7 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
             },
         ]
     };
-    let nix = FakeNix::new(store.path(), specs(&folder("one", "1\n"), &data, false));
+    let nix = FakeNix::new(store.path(), specs(&folder("one", "1\n"), &data, true));
     let run = |only: &[&str]| {
         let options = Options {
             only: only.iter().map(|name| (*name).to_owned()).collect(),
@@ -794,12 +794,12 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
 
     // Nothing needs them: `link` has a pass for what `app` makes.
     fs::remove_dir_all(&made).unwrap();
-    *nix.specs.borrow_mut() = specs(&folder("two", "2\n"), &data, false);
+    *nix.specs.borrow_mut() = specs(&folder("two", "2\n"), &data, true);
     assert_eq!(run(&[]).0, ended(State::Succeeded, State::Reused, State::Reused));
     assert!(!made.exists());
 
     // `app` is named.
-    *nix.specs.borrow_mut() = specs(&folder("three", "3\n"), &data, false);
+    *nix.specs.borrow_mut() = specs(&folder("three", "3\n"), &data, true);
     assert_eq!(
         run(&["app", "link"]).0,
         ended(State::Succeeded, State::Succeeded, State::Reused)
@@ -809,14 +809,14 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
     // `link` has no pass, so it reads them.
     fs::remove_dir_all(&made).unwrap();
     let other = folder("other", "y\n");
-    *nix.specs.borrow_mut() = specs(&folder("four", "4\n"), &other, false);
+    *nix.specs.borrow_mut() = specs(&folder("four", "4\n"), &other, true);
     assert_eq!(run(&[]).0, ended(State::Succeeded, State::Succeeded, State::Succeeded));
     assert!(made.exists());
 
     // The same behind a check that runs every time.
     fs::remove_dir_all(&made).unwrap();
     let five = folder("five", "5\n");
-    *nix.specs.borrow_mut() = specs(&five, &other, true);
+    *nix.specs.borrow_mut() = specs(&five, &other, false);
     assert_eq!(run(&[]).0, ended(State::Succeeded, State::Reused, State::Reused));
     assert!(!made.exists());
     assert_eq!(
@@ -951,7 +951,7 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
         command = [ ./tool "--steps" "take line expected.txt" "write $GENERATED/expected.txt $line" ];
         inputs = ./data;
         generates = "GENERATED";
-        always = true;
+        reuse = false;
         host = true;
       }};
     }};

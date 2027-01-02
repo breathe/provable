@@ -1,11 +1,11 @@
 //! What a command wrote to its standard error, seen as it is copied into the step's log.
 //!
 //! A step that passes and writes to its standard error says something nobody reads: the log
-//! of a pass is not opened. So a step predicted to write nothing there (a check's `silent`,
-//! and every deployment's verify command) is given a pipe for it; what comes through is
-//! copied to the log as it arrives and counted, and the step's record says how much there
-//! was, how it began and a digest of the whole (`output.stderr`). `provable status` then
-//! says it as a notice, once for the same words however many runs wrote them.
+//! of a pass is not opened. So a deployment's verify command, which is predicted to write
+//! nothing there, is given a pipe for it; what comes through is copied to the log as it arrives
+//! and counted, and the step's record says how much there was, how it began and a digest of the
+//! whole (`output.stderr`). `provable status` then says it as a notice, once for the same words
+//! however many runs wrote them.
 //!
 //! The copy is bounded in what it keeps: the first [`KEPT_BYTES`] bytes, a count and a
 //! running digest. The log has the rest, under the log's own bound.

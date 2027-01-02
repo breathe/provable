@@ -106,9 +106,8 @@ pub(super) fn machine(command: &str, mut given: Given) -> Result<Request, String
             }
             let run = given.needed("--run")?.into();
             let check = given.needed("--check")?;
-            let job = given.text("--job")?;
             given.nothing_more()?;
-            Ok(Request::CommandStop { run, check, job })
+            Ok(Request::CommandStop { run, check })
         }
         "service" => service(given),
         "" => Err(String::new()),

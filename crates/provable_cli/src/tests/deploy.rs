@@ -1900,11 +1900,10 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
     );
 }
 
-/// A deployment's verify declared detached is started by the machine's service manager, as
-/// a detached check's command is: on macOS a job of launchd's, given the path, whose exit
-/// says whether the deployment is verified and whose output is the step's log; the job is gone
-/// when it ends. On another system it cannot be, and the deployment is not verified, saying
-/// why.
+/// A deployment's verify declared detached is started by the machine's service manager: on
+/// macOS a job of launchd's, given the path, whose exit says whether the deployment is
+/// verified and whose output is the step's log. The job is gone when it ends or its time is
+/// up. On another system it cannot be, and the deployment is not verified, saying why.
 #[test]
 fn a_detached_verify_is_started_by_the_service_manager() {
     use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, want};
@@ -1924,53 +1923,57 @@ fn a_detached_verify_is_started_by_the_service_manager() {
         "#!/bin/sh\necho \"verifying $1 for $PROVABLE_DEPLOY_COMMIT\"\n\
          echo parent=$PPID; echo in=$(pwd); echo caller=${NEXTEST_RUN_ID:-none}\nexit 3\n",
     );
-    want(
-        &root,
-        &Deployment {
-            name: "app".into(),
-            repository: None,
-            target: "main".into(),
-            commit: "c0ffee".into(),
-            path: "/nix/store/one".into(),
-            command: install,
-            log: None,
-            timeout: Some(20),
-            verify: Some(verify),
-            verify_detached: true,
-            retry_interval: None,
-            verified_authority: None,
-            routes: None,
-            verified_remote: None,
-            approved_by: vec![],
-            approve_authority: None,
-            service: None,
-            from: None,
-            from_authority: None,
-            nar_hash: None,
-            state: STATE,
-        },
-    )
-    .unwrap();
-    run(
-        &root,
-        "app",
-        &RunOptions {
-            agent: false,
-            force: false,
-            observer: None,
-        },
-    )
-    .unwrap();
-    let Verified::Attempted {
-        outcome, exit, output, ..
-    } = crate::deploy::verify(&root, "app", false, None).unwrap()
-    else {
-        panic!("the verify command was not called")
+    let verified = |name: &str, verify: String, timeout: u64| {
+        want(
+            &root,
+            &Deployment {
+                name: name.into(),
+                repository: None,
+                target: "main".into(),
+                commit: "c0ffee".into(),
+                path: "/nix/store/one".into(),
+                command: install.clone(),
+                log: None,
+                timeout: Some(timeout),
+                verify: Some(verify),
+                verify_detached: true,
+                retry_interval: None,
+                verified_authority: None,
+                routes: None,
+                verified_remote: None,
+                approved_by: vec![],
+                approve_authority: None,
+                service: None,
+                from: None,
+                from_authority: None,
+                nar_hash: None,
+                state: STATE,
+            },
+        )
+        .unwrap();
+        run(
+            &root,
+            name,
+            &RunOptions {
+                agent: false,
+                force: false,
+                observer: None,
+            },
+        )
+        .unwrap();
+        let Verified::Attempted {
+            outcome, exit, output, ..
+        } = crate::deploy::verify(&root, name, false, None).unwrap()
+        else {
+            panic!("the verify command was not called")
+        };
+        // Either way it is not verified: the command says no, or it could not be started.
+        assert_eq!(outcome, Proof::Failed);
+        (exit, output)
     };
-    // Either way it is not verified: the command says no, or it could not be started.
-    assert_eq!(outcome, Proof::Failed);
+    let (exit, output) = verified("app", verify, 20);
     // Run as a check of provable's own, these tests are confined, and launchd takes no job
-    // from a confined process (as for a detached check).
+    // from a confined process.
     let confined = std::env::var(provable_events::VARIABLE).is_ok();
     if cfg!(target_os = "macos") && confined {
         assert!(output.contains("launchd would not take the job"), "{output}");
@@ -1985,11 +1988,17 @@ fn a_detached_verify_is_started_by_the_service_manager() {
             "{output}"
         );
         assert!(output.contains("caller=none"), "{output}");
+        // One whose time is up is removed, and with it what it ran.
+        let began = std::time::Instant::now();
+        let (exit, output) = verified("slow", script("slow", "#!/bin/sh\nsleep 60\n"), 1);
+        assert_eq!(exit, None, "{output}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(40), "{output}");
         let jobs = std::process::Command::new("/bin/launchctl")
             .arg("list")
             .output()
             .unwrap();
-        assert!(!String::from_utf8_lossy(&jobs.stdout).contains("provable.deploy.app."));
+        let jobs = String::from_utf8_lossy(&jobs.stdout).into_owned();
+        assert!(!jobs.contains("provable.deploy.app.") && !jobs.contains("provable.deploy.slow."));
     } else {
         assert!(output.contains("only macOS has"), "{output}");
     }

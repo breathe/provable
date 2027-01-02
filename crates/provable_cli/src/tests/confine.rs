@@ -33,7 +33,7 @@ fn a_check_on_a_graphics_processor_keeps_its_shaders_in_a_cache_of_its_own() {
         store.path(),
         vec![Spec {
             gpu: true,
-            always: true,
+            reuse: false,
             ..spec("shaders", &program, &src)
         }],
     );

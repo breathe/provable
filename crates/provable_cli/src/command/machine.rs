@@ -50,9 +50,9 @@ pub fn service_return(name: &str, holding: bool) -> ExitCode {
 
 /// What was done is among the step's events. What could not be stopped, or said there, is
 /// this command's status.
-pub fn command_stop(run: &std::path::Path, check: &str, job: Option<&str>) -> ExitCode {
+pub fn command_stop(run: &std::path::Path, check: &str) -> ExitCode {
     use std::io::Write as _;
-    match provable_cli::command::stop_when_left(run, check, job) {
+    match provable_cli::command::stop_when_left(run, check) {
         Ok(gone) => zero_if(gone),
         Err(why) => {
             let _ = writeln!(std::io::stderr(), "provable machine command: {check}: {why}");

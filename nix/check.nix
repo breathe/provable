@@ -19,7 +19,7 @@ let
     "members"
     "copies"
     "needs"
-    "always"
+    "reuse"
     "generates"
     "host"
     "network"
@@ -28,9 +28,6 @@ let
     "borrows"
     "timeout"
     "on"
-    "quiet"
-    "detached"
-    "silent"
     "notNow"
     "summary"
     "testFiles"
@@ -59,17 +56,6 @@ let
     {
       broken = builtins.isPath attrs.inputs && builtins.readFileType attrs.inputs != "directory";
       says = "`inputs` is a folder the check runs in a copy of, not a file";
-    }
-    # A detached check runs on the machine as launchd starts it, so it is a host check.
-    {
-      broken = attrs.detached or false && !(attrs.host or false);
-      says = "a `detached` check is a host check: give it `host = true`";
-    }
-    # A detached check's output is written by the service manager, so provable cannot tell
-    # its standard error from its standard output.
-    {
-      broken = attrs.silent or false && attrs.detached or false;
-      says = "a `detached` check cannot be `silent`: its output is written by the machine's service manager";
     }
     {
       broken = attrs ? exclusive && attrs.exclusive != true && !builtins.isList attrs.exclusive;

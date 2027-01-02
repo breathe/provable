@@ -92,8 +92,6 @@ pub struct GateReport {
     /// What sharing this machine's own passes did, or why they were not shared, when the
     /// target names keys for shared passes.
     pub shared: Option<Result<Sharing, String>>,
-    /// Whether the target asks for a recheck behind an admit (`recheckAfter`).
-    pub recheck_after: bool,
     /// What became of this machine's answer, for a gate that publishes nothing and so makes
     /// its system's part for a gate elsewhere: whether it was written, or why it was not.
     pub answered: Option<Result<bool, String>>,
@@ -458,7 +456,7 @@ fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Re
     requirements.extend(built.requirements);
     let run = run_id(SystemTime::now());
     requirements.extend(lock_requirements(&built.locks));
-    if target.authorities {
+    if target.require_endorsed {
         requirements.push(gate.authorities());
     }
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
@@ -495,7 +493,6 @@ fn decided(opened: Opened, subject: &runs::Subject, request: Option<&str>) -> Re
         unread_claim: crate::claims::unread_of(&options.flake, commit),
         no_longer: no_longer(options, state, commit, target),
         answered,
-        recheck_after: target.recheck_after,
         landed: None,
         taken: records.takes(),
         shared,

@@ -408,7 +408,7 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
     );
     let measures = acts(store.path(), "measures", &["event metric name=wakeups value:=3"]);
     let always = |name: &str, program: &str| Spec {
-        always: true,
+        reuse: false,
         ..spec(name, program, &src)
     };
     let nix = FakeNix::new(
@@ -731,7 +731,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
             every: Some(7 * 86_400),
             ..Default::default()
         },
-        always: true,
+        reuse: false,
         ..spec("collect", &collect, &src)
     };
     let nix = FakeNix::new(store.path(), vec![weekly, spec("unit", &pass, &src)]);
@@ -780,7 +780,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
                 every: Some(7 * 86_400),
                 ..Default::default()
             },
-            always: true,
+            reuse: false,
             ..spec("collect", &broken, &src)
         },
         spec("unit", &pass, &src),
@@ -874,7 +874,7 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
             every: Some(3600),
             ..Default::default()
         },
-        always: true,
+        reuse: false,
         not_now,
         ..spec(name, program, &src)
     };
@@ -947,14 +947,14 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
         store.path(),
         vec![Spec {
             alone: true,
-            always: true,
+            reuse: false,
             ..spec("measure", &sleeps, &src)
         }],
     );
     let busy = FakeNix::new(
         store.path(),
         vec![Spec {
-            always: true,
+            reuse: false,
             ..spec("heavy", &sleeps, &src)
         }],
     );
@@ -1016,7 +1016,7 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let holding = FakeNix::new(
         store.path(),
         vec![Spec {
-            always: true,
+            reuse: false,
             ..spec("heavy", &holds, &src)
         }],
     );

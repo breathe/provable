@@ -397,7 +397,7 @@ impl Nix for FakeNix {
             homes: self.homes.borrow().clone(),
             under_home: self.under_home.borrow().clone(),
             require_confined: self.require_confined.get(),
-            recheck_after: false,
+            then_recheck: false,
         })
     }
     fn resolve(&self, flake: &Path) -> Result<crate::nix::Resolved, String> {
@@ -798,7 +798,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         members: Default::default(),
         copies: vec![],
         needs: vec![],
-        always: false,
+        reuse: true,
         generates: None,
         host: false,
         network: false,
@@ -807,8 +807,6 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         borrows: Default::default(),
         on: Default::default(),
         alone: false,
-        detached: false,
-        silent: false,
         not_now: None,
         summary: None,
         test_files: vec![],

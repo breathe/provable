@@ -172,7 +172,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 members: Default::default(),
                 copies: vec![],
                 needs: vec![],
-                always: false,
+                reuse: true,
                 generates: None,
                 host: false,
                 network: false,
@@ -181,8 +181,6 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 borrows: Default::default(),
                 on: Default::default(),
                 alone: false,
-                detached: false,
-                silent: false,
                 not_now: None,
                 summary: None,
                 test_files: vec![],
@@ -205,7 +203,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 members: Default::default(),
                 copies: vec![],
                 needs: vec![],
-                always: false,
+                reuse: true,
                 generates: None,
                 host: false,
                 network: false,
@@ -214,8 +212,6 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 borrows: Default::default(),
                 on: Default::default(),
                 alone: false,
-                detached: false,
-                silent: false,
                 not_now: None,
                 summary: None,
                 test_files: vec![],
@@ -792,8 +788,7 @@ fn real_nix_a_check_provable_cannot_read_whole_is_refused() {
 }
 
 /// `exclusive` says what a check has to itself: `true` the whole machine, a list the
-/// machine-wide locks it names. `quiet = true`, the older name for the whole machine, is
-/// read as the same. Through the real `nix` command.
+/// machine-wide locks it names. Through the real `nix` command.
 #[test]
 fn real_nix_an_exclusive_check_has_the_machine_or_the_locks_it_names() {
     let flake = tempfile::tempdir().unwrap();
@@ -807,7 +802,6 @@ fn real_nix_an_exclusive_check_has_the_machine_or_the_locks_it_names() {
   outputs = {{ self }}: {{
     provable.checks.{system:?} = {{
       machine = {{ command = [ "true" ]; inputs = ./src; exclusive = true; }};
-      older = {{ command = [ "true" ]; inputs = ./src; quiet = true; }};
       screen = {{ command = [ "true" ]; inputs = ./src; exclusive = [ "screen" ]; }};
       plain = {{ command = [ "true" ]; inputs = ./src; }};
     }};
@@ -828,7 +822,6 @@ fn real_nix_an_exclusive_check_has_the_machine_or_the_locks_it_names() {
         read,
         [
             ("machine".into(), true, vec![]),
-            ("older".into(), true, vec![]),
             ("plain".into(), false, vec![]),
             ("screen".into(), false, vec!["screen".to_owned()]),
         ]
@@ -883,7 +876,7 @@ fn real_nix_a_flake_asks_for_a_recheck_behind_every_run() {
     declare("");
     let said = checked();
     assert!(!said.contains("recheck: started"), "{said}");
-    declare("provable.recheckAfter = true;");
+    declare("provable.thenRecheck = true;");
     let said = checked();
     assert!(said.contains("recheck: started behind this run"), "{said}");
     // It ran the pass again and said so in its log, which the run did not wait for.
@@ -1039,7 +1032,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
 /// Committed content that a command generates, such as a pin of the machine's tools: the
 /// check passes only when what it generates is what is committed, says which lines differ
 /// when it is not, and `provable update` writes the generated files into the working tree.
-/// With `always` it runs every time, so a machine that changed is noticed; a check that
+/// With `reuse = false` it runs every time, so a machine that changed is noticed; a check that
 /// `needs` it does not start when it failed; and the gate still reads its pass.
 #[test]
 fn generated_content_must_be_what_is_committed_and_update_writes_it() {
@@ -1080,7 +1073,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
             },
             Spec {
                 generates: Some("GENERATED".into()),
-                always: true,
+                reuse: false,
                 ..spec("z_pin", &observe, src)
             },
         ]
@@ -1110,7 +1103,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     assert_eq!(states(&second), both(State::Succeeded, State::Reused));
     assert_eq!(
         second.outcomes[0].record.output["reuse_summary"],
-        "ran: it runs every time (always)"
+        "ran: it runs every time (`reuse = false`)"
     );
 
     // Naming a check alone brings the checks it needs with it.
@@ -1403,75 +1396,4 @@ fn a_run_of_the_working_tree_says_what_it_leaves_out() {
     assert!(out(repo, Of::Rev("HEAD".into())).is_empty());
     run_in(repo, "git", &["add", "a folder/new.rs"]);
     assert!(out(repo, Of::WorkingTree).is_empty());
-}
-
-/// A detached host check's command is started by the machine's service manager, apart from
-/// provable's processes: on macOS a job of launchd's, run by the system's shell, whose exit
-/// status and output are the step's, and which is removed when its time is up. On another
-/// system it cannot be, and the step says why.
-#[test]
-fn a_detached_host_check_is_started_by_the_service_manager() {
-    let store = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let src = store.path().join("src");
-    fs::create_dir(&src).unwrap();
-    fs::write(src.join("a.txt"), "one").unwrap();
-    let detached = |name: &str, script: &str, timeout: Option<u64>| Spec {
-        host: true,
-        detached: true,
-        always: true,
-        timeout,
-        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
-        realise: vec![],
-        ..spec(name, "/bin/sh", &src)
-    };
-    let nix = FakeNix::new(
-        store.path(),
-        vec![
-            detached("seen", "cat a.txt; echo; echo parent=$PPID; exit 3", None),
-            detached("slow", "sleep 30", Some(1)),
-        ],
-    );
-    let options = plain_options(state.path());
-    let began = std::time::Instant::now();
-    let report = check(&nix, &options).unwrap();
-    let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
-    // Run as a check of provable's own (given an event channel, `PROVABLE_EVENTS`), these
-    // tests are confined, and launchd takes no job from a confined process: the step fails,
-    // saying so. That is the confinement holding, and what is held here then; run
-    // unconfined, the job runs.
-    let confined = std::env::var(provable_events::VARIABLE).is_ok();
-    if cfg!(target_os = "macos") && confined {
-        let seen = record("seen");
-        assert_eq!(seen.state, State::Failed, "{seen:#?}");
-        let said = serde_json::to_string(&seen.cause).unwrap();
-        assert!(said.contains("launchd would not take the job"), "{said}");
-    } else if cfg!(target_os = "macos") {
-        let seen = record("seen");
-        assert_eq!(seen.state, State::Failed, "{seen:#?}");
-        assert_eq!(seen.processes[0].exit_code, Some(3), "{:#?}", seen.cause);
-        let log = fs::read_to_string(report.run_dir.join("logs/seen.log")).unwrap();
-        // Its folder is the check's, and the shell that ran it was launchd's, not provable's.
-        assert!(log.contains("one") && log.contains("parent=1"), "{log}");
-        assert!(log.starts_with("# provable prove seen"), "{log}");
-        assert_eq!(seen.output["supervision"]["containment"], "service_manager");
-        // Its time up, the job is removed, and with it what it ran.
-        let slow = record("slow");
-        assert_eq!(slow.state, State::Failed, "{slow:#?}");
-        assert_eq!(slow.output["supervision"]["reason"], "timed_out");
-        assert!(began.elapsed() < std::time::Duration::from_secs(20));
-        let jobs = std::process::Command::new("/bin/launchctl")
-            .arg("list")
-            .output()
-            .unwrap();
-        let listed = String::from_utf8_lossy(&jobs.stdout);
-        assert!(!listed.contains(&format!("provable.check.{}", report.run)), "{listed}");
-    } else {
-        let seen = record("seen");
-        assert_eq!(seen.state, State::Failed);
-        assert!(
-            serde_json::to_string(seen).unwrap().contains("only macOS has"),
-            "{seen:#?}"
-        );
-    }
 }

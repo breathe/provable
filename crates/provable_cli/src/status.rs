@@ -98,14 +98,13 @@ pub struct Notice {
     pub log: String,
 }
 
-/// What a step that passed wrote to its standard error, where it was predicted to write
-/// nothing (a check's `silent`; a deployment's verify command): a notice, said once for the
-/// same words however many runs wrote them, and gone at the first run that writes none.
+/// What a deployment's verify command wrote to its standard error though it passed, which it
+/// is predicted not to do: a notice, said once for the same words however many runs wrote
+/// them, and gone at the first run that writes none.
 #[derive(Debug, Clone, Serialize)]
 pub struct Noise {
-    /// The deployment whose verify command it is; none for a check.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deployment: Option<String>,
+    /// The deployment whose verify command it is.
+    pub deployment: String,
     pub lines: u64,
     /// Its first lines.
     pub first: Vec<String>,
@@ -124,19 +123,7 @@ pub struct Noise {
 const SAID_CHARS: usize = 100;
 
 impl Noise {
-    fn of(wrote: crate::stderr::Wrote, since: Option<String>, log: String) -> Noise {
-        Noise {
-            deployment: None,
-            lines: wrote.lines,
-            first: wrote.first,
-            digest: wrote.digest,
-            runs: 1,
-            since,
-            log,
-        }
-    }
-
-    /// In a line, after the name of what wrote it.
+    /// In a line, after the deployment's name.
     fn said(&self) -> String {
         let lines = match self.lines {
             1 => "1 line".to_owned(),
@@ -382,9 +369,6 @@ pub struct Check {
     /// What the check said it found, in a line of its own (`summary`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// What it wrote to its standard error when it passed, declared `silent`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub noise: Option<Noise>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -480,10 +464,9 @@ pub fn status_of(
         true => Level::Ok,
         false => Level::Attention,
     };
-    let mut notices: Vec<Notice> = machine.notices().collect();
+    let notices: Vec<Notice> = machine.notices().collect();
     for repository in &repositories {
         reasons.extend(repository.wants());
-        notices.extend(repository.notices());
         level = level.max(repository.level);
     }
     Status {
@@ -578,11 +561,7 @@ impl Machine {
     /// What passed here and wrote to its standard error: said, and never judged.
     fn notices(&self) -> impl Iterator<Item = Notice> {
         self.noise.iter().map(|noise| Notice {
-            text: format!(
-                "{}: verify {}",
-                noise.deployment.as_deref().unwrap_or_default(),
-                noise.said()
-            ),
+            text: format!("{}: verify {}", noise.deployment, noise.said()),
             log: noise.log.clone(),
         })
     }
@@ -614,17 +593,6 @@ impl Repository {
             wants(Kind::Target, format!("{} {why}", target.target))
         });
         unread.chain(checks).chain(takes).chain(targets).collect()
-    }
-
-    /// What passed here and wrote to its standard error.
-    fn notices(&self) -> impl Iterator<Item = Notice> {
-        self.checks.iter().filter_map(|check| {
-            let noise = check.noise.as_ref()?;
-            Some(Notice {
-                text: format!("{}: {} {}", self.name(), check.check, noise.said()),
-                log: noise.log.clone(),
-            })
-        })
     }
 }
 
@@ -721,8 +689,6 @@ fn repository(folder: &Path, now: i64) -> Repository {
     let mut newest: BTreeMap<String, Check> = BTreeMap::new();
     // The failing checks whose run of failures is still being followed back.
     let mut following: std::collections::BTreeSet<String> = Default::default();
-    // The checks whose standard error is still being followed back ([`trail`]).
-    let mut noisy: std::collections::BTreeSet<String> = Default::default();
     for (index, run) in runs.iter().take(RUNS).enumerate() {
         let Some(record) = unread.or_count(&run.folder, run.record()).flatten() else {
             continue;
@@ -747,40 +713,23 @@ fn repository(folder: &Path, now: i64) -> Repository {
         for ended in unread.or_count(&run.folder, run.steps()).unwrap_or_default() {
             let step = ended.step.as_str();
             let seen = newest.contains_key(step);
-            if seen && !following.contains(step) && !noisy.contains(step) {
+            if seen && !following.contains(step) {
                 continue;
             }
             let Some(step_record) = unread.or_count(&ended.path, ended.read()) else {
                 continue;
             };
             let failed = failing(step_record.state);
-            let wrote = || Wrote::of(step_record.observed("stderr"));
-            let at = || step_record.ended.clone();
-            let log = || run.log(step).display().to_string();
             if seen {
                 // An older failure moves when the failures began back; anything else ends them.
-                if following.contains(step) {
-                    match (failed, newest.get_mut(step)) {
-                        (true, Some(check)) => check.failing_since = at(),
-                        _ => drop(following.remove(step)),
-                    }
-                }
-                // An older pass that wrote the same is one more run of it; anything else
-                // but a reuse, which ran nothing, ends the count.
-                if noisy.contains(step)
-                    && !newest
-                        .get_mut(step)
-                        .is_some_and(|c| trail(&mut c.noise, step_record.state, wrote(), at(), log))
-                {
-                    noisy.remove(step);
+                match (failed, newest.get_mut(step)) {
+                    (true, Some(check)) => check.failing_since = step_record.ended.clone(),
+                    _ => drop(following.remove(step)),
                 }
                 continue;
             }
             let mut found = check(&state, step, &run.id, &record.command, &step_record, now);
             found.record = ended.path.display().to_string();
-            if trail(&mut found.noise, step_record.state, wrote(), at(), log) {
-                noisy.insert(step.to_owned());
-            }
             if failed {
                 found.failing_since = found.ended.clone();
                 following.insert(step.to_owned());
@@ -807,48 +756,15 @@ fn failing(state: State) -> bool {
     matches!(state, State::Failed | State::Uncertain | State::Blocked)
 }
 
-/// Follow a step's standard error back one record, newest first: `noise` is what is known of
-/// it so far, and the rest is of the next older record of the step: how and when it ended,
-/// what it wrote there, and its log. Whether an older record could still say more.
-///
-/// - A reuse ran nothing: it says nothing either way, and the run that made the pass is
-///   looked for behind it.
-/// - A pass that wrote to its standard error begins the notice, or is one more run of it
-///   when it wrote the same words.
-/// - Anything else ends it: a pass that wrote nothing or other words, or a step that did
-///   not pass, whose standard error is what it has to say.
-fn trail(
-    noise: &mut Option<Noise>,
-    state: State,
-    wrote: Option<Wrote>,
-    ended: Option<String>,
-    log: impl Fn() -> String,
-) -> bool {
-    match (state, wrote) {
-        (State::Reused, _) => true,
-        (State::Succeeded, Some(wrote)) => match noise {
-            None => {
-                *noise = Some(Noise::of(wrote, ended, log()));
-                true
-            }
-            Some(known) if known.digest == wrote.digest => {
-                known.runs += 1;
-                known.since = ended;
-                true
-            }
-            Some(_) => false,
-        },
-        _ => false,
-    }
-}
-
 /// The deployments in `root` whose verify command, at its newest run, passed and wrote to
-/// its standard error: each with the runs in a row that wrote the same.
+/// its standard error: each with the runs in a row that wrote the same words. A run that
+/// wrote others or none ends the row, and so does one that did not pass, whose standard error
+/// is what it has to say.
 fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
     deploying
         .iter()
         .filter_map(|deployment| {
-            let mut noise = None;
+            let mut noise: Option<Noise> = None;
             for run in runs::newest(&root.join(&deployment.name)).ok()? {
                 // A run of the deploy step has no verify record.
                 let Some(ended) = run.step("verify").ok().flatten() else {
@@ -858,16 +774,30 @@ fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
                 let Ok(record) = ended.read() else {
                     continue;
                 };
-                let wrote = record.output.get("stderr").and_then(Wrote::of);
-                let log = || run.log("verify").display().to_string();
-                if !trail(&mut noise, record.state, wrote, record.ended, log) {
-                    break;
+                let wrote = match record.state {
+                    State::Succeeded => record.output.get("stderr").and_then(Wrote::of),
+                    _ => None,
+                };
+                match (&mut noise, wrote) {
+                    (None, Some(wrote)) => {
+                        noise = Some(Noise {
+                            deployment: deployment.name.clone(),
+                            lines: wrote.lines,
+                            first: wrote.first,
+                            digest: wrote.digest,
+                            runs: 1,
+                            since: record.ended,
+                            log: run.log("verify").display().to_string(),
+                        });
+                    }
+                    (Some(known), Some(wrote)) if known.digest == wrote.digest => {
+                        known.runs += 1;
+                        known.since = record.ended;
+                    }
+                    _ => break,
                 }
             }
-            noise.map(|noise| Noise {
-                deployment: Some(deployment.name.clone()),
-                ..noise
-            })
+            noise
         })
         .collect()
 }
@@ -1146,7 +1076,6 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &StepRecord
         record: String::new(),
         failing_since: None,
         summary: record.observed("summary").as_str().map(str::to_owned),
-        noise: None,
     }
 }
 

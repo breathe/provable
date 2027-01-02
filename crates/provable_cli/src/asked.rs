@@ -105,7 +105,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
-       provable machine command stop --run DIR --check NAME [--job LABEL]
+       provable machine command stop --run DIR --check NAME
        provable machine hint send HOST:PORT ...
        provable machine hint drain
        provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--observe | --observer PROGRAM | --no-observe] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
@@ -211,7 +211,6 @@ pub enum Request {
     CommandStop {
         run: PathBuf,
         check: String,
-        job: Option<String>,
     },
 }
 

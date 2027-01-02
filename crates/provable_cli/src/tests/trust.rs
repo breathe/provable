@@ -636,7 +636,7 @@ fn declared_authorities_are_made_locked_and_endorsed_by_a_key_already_trusted() 
     assert!(refused.contains("routes name no route for it"), "{refused}");
 }
 
-/// A target that requires its authorities (`authorities = true`): the gate judges the
+/// A target that requires its authorities (`requireEndorsed = true`): the gate judges the
 /// commit's `authorities.lock` against its parent's, a requirement like a check's. The
 /// first lock is admitted as committed; a key added without an endorsement is refused,
 /// saying which; endorsed by a key the parent trusted, admitted.
@@ -677,7 +677,7 @@ fn the_gate_refuses_a_key_no_trusted_key_endorsed() {
         "main".into(),
         provable_judgement::declared::Target {
             checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
-            authorities: true,
+            require_endorsed: true,
             ..Default::default()
         },
     );

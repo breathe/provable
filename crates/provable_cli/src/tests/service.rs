@@ -129,7 +129,6 @@ fn a_run_of_one_check() {
     let declared = Spec {
         host: true,
         alone: name.contains("alone"),
-        detached: name.contains("detached"),
         exclusive: match name.contains("locked") {
             true => vec!["screen".into()],
             false => vec![],
@@ -161,12 +160,6 @@ fn no_command_starts_beside_one_that_a_killed_run_left() {
     let mut cases = vec![];
     for shares in ["alone", "locked", "borrows"] {
         cases.extend([(shares, false), (shares, true)]);
-    }
-    // A command that launchd started is no process of provable's to give a lock to: what is
-    // beside it holds them all. A confined process, as this is when it runs as a check of
-    // provable's own, can ask launchd for nothing.
-    if cfg!(target_os = "macos") && std::env::var(provable_events::VARIABLE).is_err() {
-        cases.push(("locked_detached", false));
     }
     for (shares, all_killed) in cases {
         let case = format!("{shares}, {}", if all_killed { "all killed" } else { "the run killed" });

@@ -101,19 +101,10 @@ impl Guard {
     }
 }
 
-/// What a guard finds once its standard input has ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Left {
-    /// The command was seen to end: nothing is left to do.
-    Nothing,
-    /// Whoever ran the command is gone, and no process said that it became the command.
-    Unsaid,
-    /// Whoever ran the command is gone, and all of it descends from this process.
-    Below(i32),
-}
-
-/// Wait for `told`, a guard's standard input, to end, or to say that the command did.
-pub fn left(told: impl Read) -> io::Result<Left> {
+/// Wait for `told`, a guard's standard input, to end, or to say that the command did. When
+/// whoever ran the command is gone before that: the process that all of it descends from,
+/// if one said that it became the command.
+pub fn left(told: impl Read) -> io::Result<Option<i32>> {
     let mut said = vec![];
     // A process and the word that it is over are all that is ever said.
     told.take(8).read_to_end(&mut said)?;
@@ -124,8 +115,7 @@ pub fn left(told: impl Read) -> io::Result<Left> {
         .map(|bytes| i32::from_ne_bytes(*bytes))
         .collect();
     Ok(match numbers.as_slice() {
-        [] => Left::Unsaid,
-        [.., OVER] => Left::Nothing,
-        [root, ..] => Left::Below(*root),
+        [] | [.., OVER] => None,
+        [root, ..] => Some(*root),
     })
 }

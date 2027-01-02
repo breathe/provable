@@ -28,7 +28,7 @@ pub enum Reuse {
     },
     /// The check has no stored pass at all.
     FirstRun,
-    /// The check declares `always`: it reads what its key does not hold, so it runs every
+    /// The check declares `reuse = false`: it reads what its key does not hold, so it runs every
     /// time, whether or not a pass is stored under its key.
     Always,
     /// A pass under this key is stored, but the store no longer has the outputs it made,
@@ -171,7 +171,7 @@ impl Reuse {
             Reuse::Contradicted { .. } => return BTreeSet::from(["contradicted".to_owned()]),
             Reuse::SystemUpdated { .. } => return BTreeSet::from(["system updated".to_owned()]),
             Reuse::FirstRun => return BTreeSet::from(["no earlier pass".to_owned()]),
-            Reuse::Always => return BTreeSet::from(["always".to_owned()]),
+            Reuse::Always => return BTreeSet::from(["not reused".to_owned()]),
             Reuse::OutputsGone { .. } => return BTreeSet::from(["outputs gone".to_owned()]),
         };
         let mut found = BTreeSet::new();
@@ -211,7 +211,7 @@ impl Reuse {
                 format!("ran: it has not passed on {now}, which this machine has now; its pass from run {run} {was}")
             }
             Reuse::FirstRun => "ran: no earlier pass".into(),
-            Reuse::Always => "ran: it runs every time (always)".into(),
+            Reuse::Always => "ran: it runs every time (`reuse = false`)".into(),
             Reuse::OutputsGone { outputs, .. } => {
                 format!("ran: the outputs of its pass are needed and are no longer in the store ({outputs})")
             }

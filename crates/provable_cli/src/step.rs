@@ -345,8 +345,7 @@ impl Step<'_> {
                 .and_then(|found| system_updated(self.nix, store, spec, found));
             // A check that runs every time reads what its key does not hold, so its pass is
             // never taken for it here; the gate, which runs nothing, still reads it.
-            let again =
-                !spec.always && found.is_some() && (self.recheck || contradicted.is_some() || updated.is_some());
+            let again = spec.reuse && found.is_some() && (self.recheck || contradicted.is_some() || updated.is_some());
             if let Some(within) = self.until {
                 self.in_time(within, found.as_ref())?;
             }
@@ -359,14 +358,14 @@ impl Step<'_> {
                 again,
                 _turn: None,
             };
-            if let Some(found) = found.filter(|_| !spec.always && !again) {
+            if let Some(found) = found.filter(|_| spec.reuse && !again) {
                 before.remake = self.stands(found, key, record, phases)?;
                 if before.remake.is_none() {
                     return Ok(None);
                 }
             }
             // One that runs whatever passes there are has none to wait for.
-            if turn.is_some() || spec.always || self.recheck {
+            if turn.is_some() || !spec.reuse || self.recheck {
                 before._turn = turn;
                 return Ok(Some(before));
             }
@@ -486,7 +485,7 @@ impl Step<'_> {
                 outputs: outputs.path.clone(),
             });
         }
-        if self.spec.always {
+        if !self.spec.reuse {
             return Ok(Reuse::Always);
         }
         if !before.again {
@@ -659,10 +658,10 @@ impl Step<'_> {
         let (process, ran) = phases.time("command", || {
             launch(spec, prepared, &borrowed, &log_path, limits, self.interrupted)
         });
-        let (supervised, gone, quiet, wrote) = match ran {
-            Ok(seen) => (seen.supervised, seen.gone, Some(seen.quiet), seen.wrote),
+        let (supervised, gone, quiet) = match ran {
+            Ok(seen) => (seen.supervised, seen.gone, Some(seen.quiet)),
             // It never started.
-            Err(error) => (Err(error), true, None, None),
+            Err(error) => (Err(error), true, None),
         };
         match watching.map(provable_observation::reads::Watch::end) {
             Ok(seen) => {
@@ -683,10 +682,6 @@ impl Step<'_> {
             Err(why) => record.observe("inputs_read", json!({ "unobserved": why })),
         }
         gained.mark(self.nix, "command", record);
-        // What a check predicted to write nothing to its standard error wrote there.
-        if let Some(wrote) = wrote {
-            record.observe("stderr", json!(wrote));
-        }
         // The longest the command went without adding to its log: what a later run's silence
         // is compared with (docs/design.md, Sampling a run, the wake policy).
         if let Some(quiet) = quiet {
@@ -1073,15 +1068,6 @@ fn launch(
     };
     let ran = (|| {
         let log = log_begun(log_path, spec)?;
-        // A detached command is started by the machine's service manager.
-        let refused = match (spec.detached, spec.silent, spec.host) {
-            (true, true, _) => Some("writes the output of a detached check, so it cannot be silent"),
-            (true, _, false) => Some("starts a detached check, so it is a host check: give it host = true"),
-            _ => None,
-        };
-        if let Some(why) = refused {
-            return Err(std::io::Error::other(format!("the machine's service manager {why}")));
-        }
         // The step's own events (docs/design.md, Sampling a run): its start here, its end
         // when its record is written. An event says when, so a reader knows how long the
         // command has run.
@@ -1100,17 +1086,6 @@ fn launch(
             .env_clear()
             .envs(&prepared.environment)
             .stdin(Stdio::null());
-        let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
-        let scratch = prepared.scratch.join(".provable").join("detached");
-        let detached = spec.detached.then(|| crate::detached::Job {
-            label: format!("provable.check.{run}.{}", spec.name),
-            program: &prepared.program,
-            arguments: &prepared.arguments,
-            directory: &prepared.directory,
-            environment: &prepared.environment,
-            log: log_path,
-            scratch: &scratch,
-        });
         let channel = crate::events::channel(&prepared.scratch);
         // What it has to itself, given to it so that nobody else has it while any of it runs,
         // though this process be killed.
@@ -1123,9 +1098,9 @@ fn launch(
             step: &spec.name,
             log_path,
             log,
-            silent: spec.silent,
+            silent: false,
             following: Some(crate::events::Follow::start(&channel, run_dir, &spec.name)?),
-            detached,
+            detached: None,
             lent: Some(lent),
             limits,
             interrupted,

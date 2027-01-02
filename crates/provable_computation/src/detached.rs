@@ -1,5 +1,5 @@
-//! A command the machine's service manager starts (`detached`), apart from provable's own
-//! processes: a host check's, or a deployment's verify.
+//! A deployment's verify that the machine's service manager starts, apart from provable's own
+//! processes (`verifyDetached`).
 //!
 //! Why: on macOS a process below one that is not the system's own (provable, or any program
 //! from the Nix store) is shown less of the machine than the same process started by the
@@ -10,7 +10,7 @@
 //! standard input (`/dev/null`), its log and its environment, and keeps its exit status,
 //! which provable reads from launchd. Stopping it (its time is up, or the run is
 //! interrupted) is removing the job, which ends its processes. A job's processes are not
-//! provable's descendants, so the run's observer does not see them, and the step says so.
+//! provable's descendants.
 
 use provable_steps::output::Usage;
 use provable_supervise::{Containment, Limits, Meter, Reason, Supervision};
@@ -256,19 +256,6 @@ pub fn run(
     })
 }
 
-/// Remove the job `label` that a killed provable left with launchd, and wait until launchd
-/// has no such job, however long that takes: its processes were given no lock, so whoever
-/// calls holds what they need for them.
-pub fn stop_left(label: &str) {
-    let user = rustix::process::getuid().as_raw();
-    let targets = ["gui", "user"].map(|kind| format!("{kind}/{user}/{label}"));
-    let there = |target: &String| launchctl(&["print", target]).is_ok();
-    while let Some(target) = targets.iter().find(|target| there(target)) {
-        let _ = launchctl(&["bootout", target]);
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,7 +271,7 @@ mod tests {
         .into();
         let arguments = vec!["--notify".to_owned(), "it's \"so\"".to_owned()];
         let job = Job {
-            label: "provable.check.run.audit".into(),
+            label: "provable.deploy.app.run".into(),
             program: "/usr/sbin/audit",
             arguments: &arguments,
             directory: Path::new("/tmp/it's <here>"),
@@ -293,7 +280,7 @@ mod tests {
             scratch: Path::new("/tmp/scratch"),
         };
         let list = property_list(&job);
-        assert!(list.contains("<string>provable.check.run.audit</string>"), "{list}");
+        assert!(list.contains("<string>provable.deploy.app.run</string>"), "{list}");
         assert!(
             list.contains(
                 "<array>\n    <string>/usr/sbin/audit</string>\n    <string>--notify</string>\n    \
@@ -319,7 +306,7 @@ mod tests {
     fn how_a_job_ended_is_read_from_launchd() {
         let printed = |state: &str, runs: u32, last: &str| {
             format!(
-                "gui/501/provable.check.x = {{\n\tactive count = 0\n\tstate = {state}\n\n\tprogram = /bin/x\n\
+                "gui/501/provable.deploy.x = {{\n\tactive count = 0\n\tstate = {state}\n\n\tprogram = /bin/x\n\
                  \truns = {runs}\n\t{last}\n\tspawn type = daemon (3)\n\tjetsam properties = {{\n\t\tstate = active\n\t}}\n}}\n"
             )
         };

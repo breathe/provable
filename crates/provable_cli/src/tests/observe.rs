@@ -18,7 +18,7 @@ fn a_step_that_ends_early_says_what_it_got_to() {
     // Its scratch folder is in what it makes, so no two runs make the same.
     let stamps = Spec {
         outputs: Some("OUT".into()),
-        always: true,
+        reuse: false,
         ..spec("stamp", &stamp, &src)
     };
     let nix = FakeNix::new(store.path(), vec![stamps.clone()]);
@@ -2123,34 +2123,17 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     assert_eq!((all.predicted, all.ended_otherwise), (2, 1));
 }
 
-/// A step predicted to write nothing to its standard error, a check that declares `silent`
-/// or a deployment's verify command, that passes and writes there is said by `provable
-/// status` as a notice, which is never part of the level. The same words from run after run
-/// are one notice with a count; other words begin it again; a run that writes none ends it;
-/// a reuse, which ran nothing, neither counts nor ends it. A check that does not declare it
-/// is not watched, and a step that failed has its standard error as what it has to say.
+/// A deployment's verify command is predicted to write nothing to its standard error. One that
+/// passes and writes there is said by `provable status` as a notice, which is never part of the
+/// level. The same words from run after run are one notice with a count, other words begin it
+/// again, and a run that writes none ends it. One that does not pass has its standard error as
+/// what it has to say, and a deploy command has it as output: neither is a notice.
 #[test]
-fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
+fn a_verify_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, want};
-    use crate::status::{Level, status, status_with};
+    use crate::status::{Level, said, status_with};
     let store = tempfile::tempdir().unwrap();
     let all = tempfile::tempdir().unwrap();
-    let src = store.path().join("src");
-    fs::create_dir(&src).unwrap();
-    let repository = all.path().join("app");
-    fs::create_dir(&repository).unwrap();
-    let run = |specs: Vec<Spec>| {
-        let only = specs.iter().map(|spec| spec.name.clone()).collect();
-        let nix = FakeNix::new(store.path(), specs);
-        check(
-            &nix,
-            &Options {
-                only,
-                ..plain_options(&repository.join(".provable"))
-            },
-        )
-        .unwrap()
-    };
     let now = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2158,134 +2141,6 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
             .as_millis() as i64
     };
     let loop_a = "warn Directory loop detected: a";
-    let loud = acts(
-        store.path(),
-        "loud",
-        &["say compared", loop_a, "warn Directory loop detected: b"],
-    );
-    let plain = acts(store.path(), "plain", &["warn building"]);
-    let kept = acts(store.path(), "kept", &["warn deprecated flag"]);
-    let specs = || {
-        vec![
-            Spec {
-                silent: true,
-                always: true,
-                ..spec("loud", &loud, &src)
-            },
-            Spec {
-                always: true,
-                ..spec("plain", &plain, &src)
-            },
-            Spec {
-                silent: true,
-                ..spec("kept", &kept, &src)
-            },
-        ]
-    };
-    let seen = || status(std::slice::from_ref(&repository), None, now());
-    let noise = |seen: &crate::status::Status, name: &str| {
-        seen.repositories[0]
-            .checks
-            .iter()
-            .find(|c| c.check == name)
-            .unwrap_or_else(|| panic!("{name} ran"))
-            .noise
-            .clone()
-    };
-
-    // Each passes and writes to its standard error: the two that declared they would not
-    // are noticed, nothing wants anybody, and the log holds what was written with the rest.
-    let first = run(specs());
-    assert!(first.all_passed());
-    let stood = seen();
-    assert_eq!(stood.level, Level::Ok);
-    assert!(stood.reasons.is_empty(), "{:?}", stood.reasons);
-    assert_eq!(stood.notices.len(), 2, "{:?}", stood.notices);
-    let heard = noise(&stood, "loud").expect("loud wrote to its standard error");
-    assert_eq!((heard.lines, heard.runs), (2, 1));
-    assert_eq!(
-        heard.first,
-        ["Directory loop detected: a", "Directory loop detected: b"]
-    );
-    let log = fs::read_to_string(&heard.log).unwrap();
-    assert!(
-        log.contains("compared") && log.contains("Directory loop detected: b"),
-        "{log}"
-    );
-    assert!(noise(&stood, "plain").is_none());
-    let notice = stood.notices.iter().find(|n| n.text.starts_with("app: loud ")).unwrap();
-    assert!(
-        notice.text.contains("passed and wrote 2 lines to standard error")
-            && notice.text.contains("Directory loop detected: a"),
-        "{notice:?}"
-    );
-    assert_eq!(notice.log, heard.log);
-    assert!(
-        crate::status::said(&stood)
-            .iter()
-            .any(|line| line.starts_with("notice: app: loud ")),
-        "{:?}",
-        crate::status::said(&stood)
-    );
-
-    // Again, the same words: one notice still, now of two runs. The pass that is reused ran
-    // nothing: what its run wrote is still said, once.
-    let second = run(specs());
-    assert_eq!(
-        second
-            .outcomes
-            .iter()
-            .find(|o| o.record.step == "kept")
-            .unwrap()
-            .record
-            .state,
-        State::Reused
-    );
-    let stood = seen();
-    assert_eq!(stood.notices.len(), 2, "{:?}", stood.notices);
-    let heard = noise(&stood, "loud").unwrap();
-    assert_eq!(heard.runs, 2);
-    assert!(
-        stood
-            .notices
-            .iter()
-            .any(|n| n.text.contains("the same in its last 2 runs"))
-    );
-    let reused = noise(&stood, "kept").expect("the pass reused wrote to its standard error");
-    assert_eq!((reused.lines, reused.runs), (1, 1));
-
-    // Other words: the notice begins again. A long line is whole in the record and cut in
-    // the one line said of it.
-    let long = format!("Directory loop detected: {}", "c".repeat(150));
-    fs::write(format!("{loud}.steps"), format!("warn {long}")).unwrap();
-    run(specs());
-    let stood = seen();
-    let heard = noise(&stood, "loud").unwrap();
-    assert_eq!((heard.lines, heard.runs), (1, 1));
-    assert_eq!(heard.first, std::slice::from_ref(&long));
-    let notice = stood.notices.iter().find(|n| n.text.starts_with("app: loud ")).unwrap();
-    assert!(
-        notice.text.contains(&format!("{}…", &long[..100])) && !notice.text.contains(&long),
-        "{notice:?}"
-    );
-
-    // It fails: what it wrote there is why, and no notice.
-    fs::write(format!("{loud}.steps"), "fail 1 it broke").unwrap();
-    run(specs());
-    let stood = seen();
-    assert_eq!(stood.level, Level::Failing);
-    assert!(noise(&stood, "loud").is_none());
-
-    // It passes and writes nothing there: the notice is gone, and the other's stays.
-    fs::write(format!("{loud}.steps"), "say compared").unwrap();
-    run(specs());
-    let stood = seen();
-    assert_eq!(stood.level, Level::Ok);
-    assert!(noise(&stood, "loud").is_none());
-    assert_eq!(stood.notices.len(), 1, "{:?}", stood.notices);
-    assert!(stood.notices[0].text.starts_with("app: kept "), "{:?}", stood.notices);
-
-    // A deployment's verify command is watched without declaring anything.
     let root = all.path().join("state/provable-deploy");
     let install = acts(store.path(), "install", &["warn installing"]);
     let verify = acts(store.path(), "verify", &["say looking", loop_a]);
@@ -2337,22 +2192,51 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert_eq!(verified(), Proof::Verified);
     let stood = machine();
     assert_eq!(stood.level, Level::Ok);
+    assert!(stood.reasons.is_empty(), "{:?}", stood.reasons);
     let [heard] = &stood.machine.noise[..] else {
         panic!("one deployment's verify wrote: {:?}", stood.machine.noise)
     };
-    assert_eq!(
-        (heard.deployment.as_deref(), heard.lines, heard.runs),
-        (Some("phone"), 1, 2)
-    );
+    assert_eq!((heard.deployment.as_str(), heard.lines, heard.runs), ("phone", 1, 2));
+    assert_eq!(heard.first, ["Directory loop detected: a"]);
+    // The log holds what it wrote there with the rest.
+    let log = fs::read_to_string(&heard.log).unwrap();
     assert!(
-        stood.notices[0]
-            .text
-            .starts_with("phone: verify passed and wrote 1 line to standard error"),
-        "{:?}",
-        stood.notices
+        log.contains("looking") && log.contains("Directory loop detected: a"),
+        "{log}"
     );
     // The deploy command's standard error is its output, and is not watched.
-    assert_eq!(stood.notices.len(), 1);
+    let [notice] = &stood.notices[..] else {
+        panic!("one notice: {:?}", stood.notices)
+    };
+    assert!(
+        notice
+            .text
+            .starts_with("phone: verify passed and wrote 1 line to standard error")
+            && notice.text.contains("the same in its last 2 runs"),
+        "{notice:?}"
+    );
+    assert_eq!(notice.log, heard.log);
+    assert!(
+        said(&stood)
+            .iter()
+            .any(|line| line.starts_with("notice: phone: verify ")),
+        "{:?}",
+        said(&stood)
+    );
+    // Other words: the notice begins again. A long line is whole in the record and cut in the
+    // one line said of it.
+    let long = format!("Directory loop detected: {}", "c".repeat(150));
+    fs::write(format!("{verify}.steps"), format!("warn {long}")).unwrap();
+    assert_eq!(verified(), Proof::Verified);
+    let stood = machine();
+    let heard = &stood.machine.noise[0];
+    assert_eq!((heard.lines, heard.runs), (1, 1));
+    assert_eq!(heard.first, std::slice::from_ref(&long));
+    let text = &stood.notices[0].text;
+    assert!(
+        text.contains(&format!("{}…", &long[..100])) && !text.contains(&long),
+        "{text}"
+    );
     // It cannot tell now, saying why there: that is its answer, and no notice.
     fs::write(format!("{verify}.steps"), "fail 75 the phone is out of reach").unwrap();
     assert_eq!(verified(), Proof::NotYet);

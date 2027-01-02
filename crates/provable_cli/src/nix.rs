@@ -231,7 +231,7 @@ in builtins.attrValues (builtins.mapAttrs (name: declared:
     each = check.each or { };
     copies = check.copies or [ ];
     needs = check.needs or [ ];
-    always = check.always or false;
+    reuse = check.reuse or true;
     generates = check.generates or null;
     host = check.host or false;
     network = check.network or false;
@@ -239,9 +239,7 @@ in builtins.attrValues (builtins.mapAttrs (name: declared:
     exclusive = if (check.exclusive or [ ]) == true then [ ] else check.exclusive or [ ];
     borrows = check.borrows or { };
     on = check.on or { };
-    alone = (check.exclusive or [ ]) == true || (check.quiet or false);
-    detached = check.detached or false;
-    silent = check.silent or false;
+    alone = (check.exclusive or [ ]) == true;
     not_now = check.notNow or null;
     summary = check.summary or null;
     test_files = check.testFiles or [ ];
@@ -603,7 +601,7 @@ impl Nix for NixCli {
     fn homes(&self, reference: &str) -> Result<Sessions, String> {
         // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
         let expression = format!(
-            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; recheckAfter = declared.recheckAfter or false; }}",
+            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; thenRecheck = declared.thenRecheck or false; }}",
             nix_string(reference)
         );
         let json = run_locked(

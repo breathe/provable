@@ -37,7 +37,7 @@ mod session;
 mod session;
 mod usage;
 
-pub use guard::{Guard, Left, left, lend};
+pub use guard::{Guard, left, lend};
 pub use processor::{processor, system_version};
 pub use usage::Meter;
 

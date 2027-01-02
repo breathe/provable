@@ -56,10 +56,9 @@ pub struct Spec {
     /// key: what it reads of theirs, it reads through its inputs or `consumes`.
     #[serde(default)]
     pub needs: Vec<String>,
-    /// Whether the check runs every time: a stored pass is never reused by `provable
-    /// check`, because the check reads something its key does not hold.
-    #[serde(default)]
-    pub always: bool,
+    /// Whether its pass is reused. One that reads something its key does not hold says no
+    /// (`reuse = false`), and `provable prove` then runs it every time.
+    pub reuse: bool,
     /// The variable provable sets to an empty folder the command fills with generated
     /// files; the check passes only when each equals the committed file at the same place
     /// in its inputs.
@@ -91,21 +90,10 @@ pub struct Spec {
     pub on: On,
     /// Whether the check has the machine to itself: no other step of provable's, of any run
     /// or repository on this machine, runs its command while this one's does
-    /// (`exclusive = true`; `quiet = true` is its older name). Not part of its key: it says
-    /// what runs beside it, not what it reads.
+    /// (`exclusive = true`). Not part of its key: it says what runs beside it, not what it
+    /// reads.
     #[serde(default)]
     pub alone: bool,
-    /// Whether a host check's command is started by the machine's service manager, apart
-    /// from provable's processes (`detached`, launchd on macOS): what a process below
-    /// provable is not shown of the machine, it is shown. Not part of its key.
-    #[serde(default)]
-    pub detached: bool,
-    /// Whether the command is predicted to write nothing to its standard error (`silent`):
-    /// what it writes there is then counted and recorded, and a pass that wrote any is said
-    /// by `provable status` as a notice. Not part of its key: it says what is watched of the
-    /// command, not what it reads.
-    #[serde(default)]
-    pub silent: bool,
     /// The exit code by which the command says it could not observe now (`notNow`): what
     /// it needs of the machine is not so at the moment, such as a display that sleeps. The
     /// step then ends not started, which is no failure and holds no schedule, and it is due
@@ -233,9 +221,6 @@ pub struct Target {
     /// it is not told on its command line.
     #[serde(default)]
     pub wait: Option<u64>,
-    /// Whether `admit` starts a recheck behind itself once the gate has answered.
-    #[serde(default, rename = "recheckAfter")]
-    pub recheck_after: bool,
     /// Where an admitted commit lands: the branch of a remote it is pushed to.
     #[serde(default)]
     pub land: Option<Land>,
@@ -251,8 +236,8 @@ pub struct Target {
     pub claims: Option<ClaimsRequired>,
     /// Whether the commit's `authorities.lock` must stand on its parent's: each key new or
     /// replaced endorsed by one the parent's lock trusted (`judge_authorities`).
-    #[serde(default)]
-    pub authorities: bool,
+    #[serde(default, rename = "requireEndorsed")]
+    pub require_endorsed: bool,
 }
 
 impl Target {
@@ -346,8 +331,8 @@ pub struct Sessions {
     #[serde(default, rename = "requireConfined")]
     pub require_confined: bool,
     /// Whether every run of the flake's checks starts a recheck behind itself.
-    #[serde(default, rename = "recheckAfter")]
-    pub recheck_after: bool,
+    #[serde(default, rename = "thenRecheck")]
+    pub then_recheck: bool,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or

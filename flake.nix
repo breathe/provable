@@ -382,7 +382,7 @@
       # Its checks run only where provable confines them itself: a pass means one thing.
       provable.requireConfined = true;
       # Every run of its checks tries passes again behind itself.
-      provable.recheckAfter = true;
+      provable.thenRecheck = true;
 
       # Several commits that belong together reach whoever takes provable as one move of the
       # channel. Each is admitted here first, which judges what it claims against its parent
@@ -477,12 +477,11 @@
         # passes it made beside the builds, signed by its post-quantum key, and takes the
         # ones the other shared, when one of these keys signed them.
         passAuthority = "this-machine-pq";
-        # A gate told no wait waits this long for the Linux machine's checks and builds; an
-        # admit starts a recheck behind itself; and an admitted commit lands on main.
+        # A gate told no wait waits this long for the Linux machine's checks and builds, and an
+        # admitted commit lands on main.
         wait = 900;
         # And only a pass made so counts as evidence for this target.
         requireConfined = true;
-        recheckAfter = true;
         land = {
           remote = "origin";
           branch = "main";

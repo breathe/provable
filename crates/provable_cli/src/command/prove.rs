@@ -186,7 +186,7 @@ pub fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Pa
 }
 
 /// Whether the flake asks that every run of its checks start a recheck behind itself
-/// (`provable.recheckAfter`), asked of what the run was of: `subject`, or the folder as it
+/// (`provable.thenRecheck`), asked of what the run was of: `subject`, or the folder as it
 /// is when it is in no Git repository. Asked once the run has reported, so a flake that
 /// cannot be asked is one that does not.
 pub fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_steps::runs::Subject>) -> bool {
@@ -196,7 +196,7 @@ pub fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_steps::
     };
     reference
         .and_then(|reference| NixCli.homes(&reference))
-        .map(|declared| declared.recheck_after)
+        .map(|declared| declared.then_recheck)
         .unwrap_or(false)
 }
 

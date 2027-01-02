@@ -282,7 +282,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     let measuring = |name: &str, wakeups: &str| Spec {
-        always: true,
+        reuse: false,
         ..spec(
             "idle",
             &acts(
@@ -297,7 +297,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
         )
     };
     let old = Spec {
-        always: true,
+        reuse: false,
         ..spec(
             "idle",
             &acts(store.path(), "before", &["event metric name=wakeups value:=12 unit=/s"]),
@@ -373,7 +373,7 @@ fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     let measuring = |name: &str, steps: &[&str]| Spec {
-        always: true,
+        reuse: false,
         ..spec("idle", &acts(store.path(), name, steps), &src)
     };
     let reads = |wakeups: &str| format!("event metric name=wakeups value:={wakeups} unit=/s");
@@ -497,7 +497,7 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     let measuring = |name: &str, wakeups: &str, alone: bool| Spec {
-        always: true,
+        reuse: false,
         alone,
         ..spec(
             "idle",

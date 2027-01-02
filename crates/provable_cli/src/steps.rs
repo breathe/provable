@@ -650,7 +650,7 @@ fn demanded(steps: &Steps, ended: &BTreeSet<String>) -> BTreeSet<String> {
             (over || stands).then_some(pass)
         };
         let stands = || -> Option<bool> {
-            if !over && (spec.always || steps.rechecks(&spec.name)) {
+            if !over && (!spec.reuse || steps.rechecks(&spec.name)) {
                 return None;
             }
             let consumed = consumed_from_passes(store, nix_store, declared, system, spec).ok()?;

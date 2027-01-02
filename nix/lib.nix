@@ -169,7 +169,7 @@ rec {
     }:
     check {
       host = true;
-      always = true;
+      reuse = false;
       generates = "GENERATED";
       timeout = 60;
       # A file that is not there yet is written by `provable update` too.

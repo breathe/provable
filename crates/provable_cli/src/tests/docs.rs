@@ -377,11 +377,10 @@ fn a_steps_record_describes_every_output_it_holds() {
     .concat()
     .split_whitespace()
     .collect();
-    let written: BTreeSet<&str> = code
-        .split("record.observe(\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .collect();
+    // A deployment's command is seen before its step's record is begun.
+    let ways = ["record.observe(\"", "output.insert(\""];
+    let named = ways.iter().flat_map(|way| code.split(way).skip(1));
+    let written: BTreeSet<&str> = named.filter_map(|rest| rest.split('"').next()).collect();
     assert!(written.len() > 40, "{written:?}");
     for name in &written {
         assert!(
@@ -638,7 +637,7 @@ fn the_reference_names_every_variable_and_attribute() {
         .into_iter()
         .map(|w| w.trim_start_matches("check.").to_owned())
         .collect();
-    assert_eq!(attributes.len(), 28, "{attributes:?}");
+    assert_eq!(attributes.len(), 25, "{attributes:?}");
     // What a check may declare is exactly what is read of it.
     let held = include_str!("../../../../nix/check.nix");
     let known = &held[held.find("known = [").unwrap()..];
@@ -710,11 +709,10 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.targets.<name>.channelCosigner",
             "provable.targets.<name>.channelSource",
             "provable.targets.<name>.wait",
-            "provable.targets.<name>.recheckAfter",
             "provable.targets.<name>.land",
             "provable.targets.<name>.on.branch",
             "provable.targets.<name>.requireConfined",
-            "provable.targets.<name>.authorities",
+            "provable.targets.<name>.requireEndorsed",
             "provable.targets.<name>.claims",
             "provable.targets.<name>.passKeys",
             "provable.targets.<name>.passAuthority"
@@ -723,7 +721,6 @@ fn the_reference_names_every_variable_and_attribute() {
     assert!(declared.contains("rename = \"channelRemote\"") && declared.contains("rename = \"channelSource\""));
     assert!(
         declared.contains("pub wait: Option<u64>")
-            && declared.contains("rename = \"recheckAfter\"")
             && declared.contains("pub land: Option<Land>")
             && declared.contains("pub claims: Option<ClaimsRequired>")
     );
@@ -753,13 +750,13 @@ fn the_reference_names_every_variable_and_attribute() {
             "provable.requireConfined",
             "provable.takes.<input>.also",
             "provable.takes.<input>.crates",
-            "provable.recheckAfter",
+            "provable.thenRecheck",
             "provable.differs.rust"
         ]
     );
     assert!(nix.contains(".provable or {{ }}).takes or {{ }})"));
     assert!(nix.contains("takes.also or [ ]") && nix.contains("takes.crates or false"));
-    assert!(nix.contains("recheckAfter = declared.recheckAfter or false"));
+    assert!(nix.contains("thenRecheck = declared.thenRecheck or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 

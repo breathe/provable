@@ -33,7 +33,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         .unwrap()
     };
     let always = |name: &str, program: &str| Spec {
-        always: true,
+        reuse: false,
         ..spec(name, program, &src)
     };
     let now = || {
@@ -328,7 +328,7 @@ fn a_check_says_what_it_found_in_a_line() {
     let long = format!("{}\u{1b}{}", "a".repeat(150), "b".repeat(150));
     let marker = provable_observation::marks::new().unwrap();
     let said = |name: &str, steps: &[&str]| Spec {
-        always: true,
+        reuse: false,
         summary: Some("SUMMARY".into()),
         not_now: Some(75),
         ..spec(name, &acts(store.path(), name, steps), &src)

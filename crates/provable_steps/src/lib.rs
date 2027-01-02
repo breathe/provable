@@ -217,8 +217,6 @@ pub struct StepRecord {
     ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:
     ///   how many `paths` and `bytes`, `from` where, the `largest`, what was `removed` and
     ///   what it `held` after; or why it is `unread`. Nothing is decided by it.
-    /// - `stderr`: what a check that declares `silent` wrote there, when it wrote any
-    ///   (`provable_computation::stderr::Wrote`).
     /// - `marks`: what it left was scanned for marked data, and what was seen
     ///   (`provable_judgement::Scanned`). No step fails for it.
     /// - `summary`: the line the check wrote of what it found; `summary_withheld`: why it is
@@ -257,8 +255,10 @@ pub struct StepRecord {
     /// - `deployment`: which; `outcome`: its command's answer, as the deployment's own records
     ///   say it.
     /// - `log_cut`: that its log was over its limit and keeps only its end.
-    /// - `quiet_seconds`, `usage`, `machine_activity` and `stderr`, as a check's, of the first
-    ///   call of its command.
+    /// - `quiet_seconds`, `usage` and `machine_activity`, as a check's, of the first call of its
+    ///   command.
+    /// - `stderr`: what its verify command wrote there, when it wrote any
+    ///   (`provable_computation::stderr::Wrote`).
     ///
     /// A step of an admission, which is kept with its attempt, says:
     /// - `run`: the run that did its work, for `checks` and `builds`.

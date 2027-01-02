@@ -621,8 +621,6 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
     }
     options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
     options.interrupted = interrupts()?;
-    // The target may ask for the recheck itself (`recheckAfter`).
-    let asked = std::cell::Cell::new(then_recheck);
     // What the gate spent waiting for another machine is none of this run's work: the
     // recheck's time is a share of the work.
     let waited = std::cell::Cell::new(0u64);
@@ -635,7 +633,6 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
                 off.said()
             ),
             Step::Gated(report) => {
-                asked.set(asked.get() || report.recheck_after);
                 waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
             }
             Step::Checked(_) | Step::Built(_) => {}
@@ -649,7 +646,7 @@ pub fn admit(mut options: AdmitOptions, then_recheck: bool, attempt: Option<Stri
     if ended
         .as_ref()
         .is_ok_and(|ended| !matches!(ended.found.came, Came::OffLine | Came::Interrupted | Came::Error))
-        && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
+        && (then_recheck || flake_rechecks(&options.flake, Some(&subject)))
     {
         let checked = Options {
             flake: options.flake.clone(),

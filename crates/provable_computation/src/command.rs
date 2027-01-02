@@ -7,7 +7,7 @@ use crate::detached::{self, Job};
 use crate::events::Follow;
 use crate::stderr::{self, Wrote};
 use crate::usage::History;
-use provable_supervise::{Guard, Left, Limits, Supervision, lend, run_telling};
+use provable_supervise::{Guard, Limits, Supervision, lend, run_telling};
 use serde_json::json;
 use std::fs::{self, File};
 use std::io;
@@ -30,7 +30,8 @@ pub struct Watched<'a> {
     /// The following of its channel, begun; all it sends is recorded before this returns.
     pub following: Option<Follow>,
     /// Started by the machine's service manager as this job, and not as `command`: the
-    /// manager writes its output and its standard error to the log itself.
+    /// manager writes its output and its standard error to the log itself. Nothing can be
+    /// lent to a job, so only a deployment's verify is one.
     pub detached: Option<Job<'a>>,
     /// The locks it must have to itself, which it is given (`provable_steps::held`); a
     /// guard then stops it if this process is killed. None for a deployment's command, which
@@ -69,7 +70,7 @@ pub fn run(mut command: Command, how: Watched) -> io::Result<Seen> {
         }
     }
     let guard = match how.lent {
-        Some(lent) => guarded(&mut command, lent, how.run_dir, how.step, how.detached.as_ref())?,
+        Some(lent) => guarded(&mut command, lent, how.run_dir, how.step)?,
         None => None,
     };
     let watching = Quiet::watch(how.log_path);
@@ -103,22 +104,13 @@ pub fn run(mut command: Command, how: Watched) -> io::Result<Seen> {
 /// Give `command` what it is `lent`, and start its guard: this program again, as `provable
 /// machine command stop`. A guard that cannot be started is said and is no reason not to
 /// run: were this process killed, the command would run to its end with what it was lent.
-fn guarded(
-    command: &mut Command,
-    lent: Vec<OwnedFd>,
-    run_dir: &Path,
-    step: &str,
-    job: Option<&Job>,
-) -> io::Result<Option<Guard>> {
+fn guarded(command: &mut Command, lent: Vec<OwnedFd>, run_dir: &Path, step: &str) -> io::Result<Option<Guard>> {
     let shared = lent.iter().map(OwnedFd::try_clone).collect::<io::Result<_>>()?;
     lend(command, lent);
     let started = provable_steps::provable().and_then(|provable| {
         let mut stops = Command::new(provable);
         stops.args(["machine", "command", "stop", "--check", step, "--run"]);
         stops.arg(run_dir);
-        if let Some(job) = job {
-            stops.args(["--job", &job.label]);
-        }
         Guard::start(stops, shared).map_err(|error| error.to_string())
     });
     match started {
@@ -135,18 +127,13 @@ fn guarded(
 
 /// Wait for standard input to end, then stop the command of the step `step` whose run is kept
 /// in `run_dir`, unless what was read says that it ended (`provable machine command stop`).
-/// `job`: what the machine's service manager started it as. What was done is recorded among
-/// the step's events, since the run itself says nothing more. Whether all of it has ended.
-pub fn stop_when_left(run_dir: &Path, step: &str, job: Option<&str>) -> io::Result<bool> {
-    let (signals, gone) = match (provable_supervise::left(io::stdin().lock())?, job) {
-        (Left::Nothing, _) => return Ok(true),
-        (Left::Unsaid, None) => return Ok(true),
-        (Left::Unsaid, Some(job)) => {
-            detached::stop_left(job);
-            (vec!["bootout"], true)
-        }
-        (Left::Below(root), _) => provable_supervise::stop_left(root, Limits::default().grace)?,
+/// What was done is recorded among the step's events, since the run itself says nothing
+/// more. Whether all of it has ended.
+pub fn stop_when_left(run_dir: &Path, step: &str) -> io::Result<bool> {
+    let Some(root) = provable_supervise::left(io::stdin().lock())? else {
+        return Ok(true);
     };
+    let (signals, gone) = provable_supervise::stop_left(root, Limits::default().grace)?;
     let stopped = json!({
         "kind": "step",
         "check": step,
