@@ -13,98 +13,12 @@ let
   # The version `rust` gives. It is changed here, with `nix flake update rust-overlay` when
   # the locked rust-overlay does not have it yet.
   rustVersion = "1.100.1";
-  # Every attribute a check may have: see docs/reference.md, Flake attributes.
-  known = [
-    "command"
-    "inputs"
-    "shell"
-    "env"
-    "cache"
-    "cacheSlot"
-    "outputs"
-    "consumes"
-    "each"
-    "members"
-    "copies"
-    "needs"
-    "always"
-    "generates"
-    "host"
-    "network"
-    "gpu"
-    "exclusive"
-    "borrows"
-    "timeout"
-    "on"
-    "quiet"
-    "detached"
-    "silent"
-    "notNow"
-    "summary"
-    "testFiles"
-    "selectTests"
-  ];
   list = lib.concatStringsSep ", ";
 in
 rec {
-  # One check, its attributes checked: a misspelt one is an error here, where provable itself
-  # would read past it.
-  check =
-    attrs:
-    let
-      unknown = lib.subtractLists known (builtins.attrNames attrs);
-      missing = lib.subtractLists (builtins.attrNames attrs) [
-        "command"
-        "inputs"
-      ];
-    in
-    assert lib.assertMsg (
-      unknown == [ ]
-    ) "provable.lib.check: unknown attribute ${list unknown}; a check has ${list known}";
-    assert lib.assertMsg (missing == [ ]) "provable.lib.check: a check needs ${list missing}";
-    # A check runs in a copy of its inputs, so they are a folder: a file given here would fail
-    # only when the check starts. Only a path is looked at; a derivation is not built for it.
-    assert lib.assertMsg (
-      !(builtins.isPath attrs.inputs) || builtins.readFileType attrs.inputs == "directory"
-    ) "provable.lib.check: `inputs` is a folder the check runs in a copy of, not a file";
-    # A detached check runs on the machine as launchd starts it, so it is a host check.
-    assert lib.assertMsg (
-      !(attrs.detached or false) || (attrs.host or false)
-    ) "provable.lib.check: a `detached` check is a host check: give it `host = true`";
-    # A detached check's output is written by the service manager, so provable cannot tell
-    # its standard error from its standard output.
-    assert lib.assertMsg (!(attrs.silent or false) || !(attrs.detached or false))
-      "provable.lib.check: a `detached` check cannot be `silent`: its output is written by the machine's service manager";
-    # `exclusive` is the whole machine or the locks it names. `quiet` is the older name for
-    # the whole machine, still read.
-    assert lib.assertMsg (
-      !(attrs ? exclusive) || attrs.exclusive == true || builtins.isList attrs.exclusive
-    ) "provable.lib.check: `exclusive` is true, for the whole machine, or a list of lock names";
-    assert lib.assertMsg (
-      !(attrs ? on)
-      || (
-        builtins.attrNames attrs.on == [ "every" ] && builtins.isInt attrs.on.every && attrs.on.every > 0
-      )
-      || attrs.on == { named = true; }
-    ) "provable.lib.check: `on` is { every = SECONDS; }, a whole number above 0, or { named = true; }";
-    # The exit code by which the command says it could not observe now: not 0, which is a
-    # pass, and one a process can exit with.
-    assert lib.assertMsg (
-      !(attrs ? notNow) || (builtins.isInt attrs.notNow && attrs.notNow > 0 && attrs.notNow < 256)
-    ) "provable.lib.check: `notNow` is an exit code from 1 to 255";
-    # Which of the repository's files are tests: patterns relative to its root, as Git
-    # matches them (`tests/**`, `**/test_*.py`).
-    assert lib.assertMsg (
-      !(attrs ? testFiles)
-      || (builtins.isList attrs.testFiles && builtins.all builtins.isString attrs.testFiles)
-    ) "provable.lib.check: `testFiles` is a list of patterns, such as [ \"tests/**\" ]";
-    # A member of a family has variables of its own and nothing else.
-    assert lib.assertMsg
-      (builtins.all (member: lib.subtractLists [ "env" ] (builtins.attrNames member) == [ ]) (
-        lib.attrValues (attrs.members or { })
-      ))
-      "provable.lib.check: `members` is { <item>.env = { VARIABLE = VALUE; }; }; a member declares nothing else";
-    attrs;
+  # One check, held to what a check may declare where it is declared. provable holds every check
+  # it reads to the same (check.nix).
+  check = import ./check.nix "provable.lib.check";
 
   # A check that a Cargo git dependency is what the flake's lock has for the input that
   # names the same repository: a project that takes one source both as a flake input (for

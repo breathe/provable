@@ -184,11 +184,15 @@ in {
 /// The `nix` command on the PATH.
 pub struct NixCli;
 
-/// Turns `provable.checks.<system>` into specs. Each command word and the inputs are
-/// interpolated, so a path is copied to the store and a derivation becomes its output path;
-/// their string context names what must be realised; the context is then dropped so the
-/// result is plain JSON. A shell is taken by its paths alone, so nothing builds it.
-const APPLY: &str = r#"
+/// Turns `provable.checks.<system>` into specs, each check first held to what a check may
+/// declare (`nix/check.nix`). Each command word and the inputs are interpolated, so a path is
+/// copied to the store and a derivation becomes its output path; their string context names
+/// what must be realised; the context is then dropped so the result is plain JSON. A shell is
+/// taken by its paths alone, so nothing builds it.
+const APPLY: &str = concat!(
+    "let held = ",
+    include_str!("../../../nix/check.nix"),
+    r#"; in
 checks:
 let
   wanted = words:
@@ -200,8 +204,9 @@ let
       else [ ]) (builtins.attrNames context);
   variables = declared: builtins.mapAttrs (_: value: "${value}") declared;
   plain = builtins.mapAttrs (_: builtins.unsafeDiscardStringContext);
-in builtins.attrValues (builtins.mapAttrs (name: check:
+in builtins.attrValues (builtins.mapAttrs (name: declared:
   let
+    check = held "the check ${name}" declared;
     command = map (word: "${word}") check.command;
     inputs = "${check.inputs}";
     env = variables (check.env or { });
@@ -242,7 +247,8 @@ in builtins.attrValues (builtins.mapAttrs (name: check:
     test_files = check.testFiles or [ ];
     select_tests = check.selectTests or null;
   }) checks)
-"#;
+"#
+);
 
 /// Applied to a flake: the targets it declares, each with the project's name, which the flake
 /// says once, and with the checks its `systems` and `except` come to.

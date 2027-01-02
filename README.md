@@ -118,8 +118,8 @@ Helper functions in `provable.lib` cover common setups. For a Cargo workspace:
 }
 ```
 
-From there, run `provable prove` and `provable admit main` inside the project. Use
-`provable.lib.check { … }` to declare custom checks; it rejects any unrecognized attributes.
+From there, run `provable prove` and `provable admit main` inside the project, and declare its
+own checks beside those. A check with an attribute provable does not know is refused.
 
 ## provable prove
 

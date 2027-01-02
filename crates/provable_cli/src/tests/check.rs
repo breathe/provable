@@ -740,6 +740,57 @@ fn real_nix_a_run_holds_what_it_reads_until_it_ends() {
     assert_eq!(held(), Vec::<String>::new());
 }
 
+/// provable refuses a check it cannot read as it was meant: one with an attribute no check
+/// has, and one whose attribute has a form provable gives no meaning. The flake declares them
+/// as plain attribute sets, without `provable.lib.check`, and a misspelt `exclusive` that was
+/// read past would leave the check sharing what it was to have alone. Real Nix.
+#[test]
+fn real_nix_a_check_provable_cannot_read_whole_is_refused() {
+    let flake = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
+    let system = NixCli.system().unwrap();
+    let read = |attributes: &str| {
+        fs::write(
+            flake.path().join("flake.nix"),
+            format!(
+                r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?} = {{
+      sound = {{ command = [ "true" ]; inputs = ./src; }};
+      measured = {{ {attributes} }};
+    }};
+  }};
+}}
+"#
+            ),
+        )
+        .unwrap();
+        NixCli.checks(flake.path(), &system)
+    };
+    let given = r#"command = [ "true" ]; inputs = ./src;"#;
+    assert_eq!(read(given).unwrap().len(), 2);
+    for (attributes, says) in [
+        (format!("{given} exlcusive = true;"), "unknown attribute exlcusive"),
+        (r#"command = [ "true" ];"#.to_owned(), "a check needs inputs"),
+        (
+            r#"command = [ "true" ]; inputs = ./src/value.txt;"#.to_owned(),
+            "`inputs` is a folder",
+        ),
+        (format!("{given} exclusive = \"screen\";"), "`exclusive` is true"),
+        (format!("{given} on = {{ every = 60; named = true; }};"), "`on` is"),
+        (format!("{given} notNow = 256;"), "`notNow` is an exit code"),
+        (format!("{given} testFiles = \"tests\";"), "`testFiles` is a list"),
+        (format!("{given} members.one.timeout = 5;"), "`members` is"),
+    ] {
+        let refused = read(&attributes).unwrap_err();
+        assert!(
+            refused.contains(&format!("the check measured: {says}")),
+            "{attributes}: {refused}"
+        );
+    }
+}
+
 /// `exclusive` says what a check has to itself: `true` the whole machine, a list the
 /// machine-wide locks it names. `quiet = true`, the older name for the whole machine, is
 /// read as the same. Through the real `nix` command.

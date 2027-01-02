@@ -633,16 +633,15 @@ fn the_reference_names_every_variable_and_attribute() {
     let nix = include_str!("../nix.rs");
     let declared = include_str!("../../../provable_judgement/src/declared.rs");
     let apply = &nix[nix.find("const APPLY").unwrap()..];
-    let attributes: std::collections::BTreeSet<String> = words(&apply[..apply.find("\"#;").unwrap()], "check.", |c| {
-        c.is_ascii_alphabetic()
-    })
-    .into_iter()
-    .map(|w| w.trim_start_matches("check.").to_owned())
-    .collect();
+    let apply = &apply[apply.find("check = held").unwrap()..apply.find("\n);").unwrap()];
+    let attributes: std::collections::BTreeSet<String> = words(apply, "check.", |c| c.is_ascii_alphabetic())
+        .into_iter()
+        .map(|w| w.trim_start_matches("check.").to_owned())
+        .collect();
     assert_eq!(attributes.len(), 28, "{attributes:?}");
-    // provable.lib.check accepts exactly those.
-    let lib = include_str!("../../../../nix/lib.nix");
-    let known = &lib[lib.find("known = [").unwrap()..];
+    // What a check may declare is exactly what is read of it.
+    let held = include_str!("../../../../nix/check.nix");
+    let known = &held[held.find("known = [").unwrap()..];
     let known: std::collections::BTreeSet<String> = known[..known.find("];").unwrap()]
         .split('"')
         .skip(1)
@@ -651,7 +650,7 @@ fn the_reference_names_every_variable_and_attribute() {
         .collect();
     assert_eq!(
         attributes, known,
-        "check attributes read by the evaluation against nix/lib.nix"
+        "check attributes read by the evaluation against nix/check.nix"
     );
     let table = &reference[reference.find("### Checks").unwrap()..reference.find("### Builds").unwrap()];
     let rows: std::collections::BTreeSet<String> = table

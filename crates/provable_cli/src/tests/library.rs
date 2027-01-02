@@ -529,7 +529,7 @@ fn real_nix_tests_set_apart_run_only_the_binaries_that_hold_them() {
 /// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's
 /// Nix helpers as an input and declares its checks with `lib.cargo`; provable compiles and
 /// tests it, the tests finding what the compile built. `lib.check` refuses a misspelt
-/// attribute that provable itself would read past.
+/// attribute where it is written.
 #[test]
 fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -915,7 +915,9 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
 
     let stand_in = tempfile::tempdir().unwrap();
     fs::create_dir(stand_in.path().join("nix")).unwrap();
-    fs::copy(repository.join("nix/lib.nix"), stand_in.path().join("nix/lib.nix")).unwrap();
+    for file in ["nix/check.nix", "nix/lib.nix"] {
+        fs::copy(repository.join(file), stand_in.path().join(file)).unwrap();
+    }
     let nixpkgs_input = nixpkgs_input(stand_in.path());
     let shared = shared_rust(&repository.join("nix/lib.nix"));
     fs::write(

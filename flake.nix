@@ -48,6 +48,8 @@
           ./Cargo.lock
           ./rustfmt.toml
           ./crates
+          # What a check may declare, which provable holds each it reads to.
+          ./nix/check.nix
           # The tests hold this catalogue and the Nix helpers to the code, when they compile.
           ./docs/reference.md
           ./nix/lib.nix
