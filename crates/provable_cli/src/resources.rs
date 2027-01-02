@@ -6,7 +6,7 @@ use crate::locks::{self, ExclusiveError};
 use crate::phases::Phases;
 use crate::prepared::Prepared;
 use crate::step::{Ended, Step};
-use provable_effect::service::{self, Borrowed, Holder};
+use provable_effect::service::{self, Borrowed, Holder, Turns};
 use provable_steps::StepRecord;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -45,71 +45,118 @@ impl Step<'_> {
         format!("run {run}, check {name}, in {}", locks::named(self.flake))
     }
 
-    /// The machine, held shared by every step whose command runs, and alone by an exclusive
-    /// one, from here to the end of the step: an exclusive check's command runs with no other
-    /// step's of provable's on this machine. What it waited for is said, and an exclusive one
-    /// says so.
-    pub(crate) fn hold_machine(
+    /// All that the step holds of the machine, from here to its end: the machine itself, alone
+    /// for an exclusive step and shared by any other, the locks it names, and the turns of the
+    /// services it borrows. A step that shares the machine takes them all at one moment, and
+    /// holds none of them while it waits for one. An exclusive step takes the machine first,
+    /// so that it is certain of its turn, and has then only services left to wait for. What
+    /// was waited for is said, and is no part of the command's time, so none of its timeout.
+    pub(crate) fn hold(
         &self,
         prepared: &mut Prepared,
         record: &mut StepRecord,
         phases: &mut Phases,
-    ) -> Result<(), Ended> {
-        let spec = self.spec;
-        let asked = Instant::now();
-        let root = &self.cache.root;
-        match locks::machine(root, spec.alone, &self.holder(), Some(self.interrupted)) {
-            Ok(machine) => {
-                if machine.exclusive || machine.waited.is_some() {
-                    // A phase where it counts: an exclusive check's, or one that waited for one.
-                    phases.since("machine", asked);
-                    let held = json!({
-                        "exclusive": machine.exclusive,
-                        "waited_seconds": machine.waited,
-                        "waited_for": machine.waited_for,
-                    });
-                    record.observe("machine", held);
+    ) -> Result<Turns, Ended> {
+        let (spec, root, asked) = (self.spec, &self.cache.root, Instant::now());
+        let interrupted = Some(self.interrupted);
+        let waits = |name: &str, holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
+        let mut said = std::collections::BTreeSet::new();
+        let mut turns = || match service::turns(spec.borrows.keys(), &self.of_check()) {
+            Ok(Ok(turns)) => Some(Ok(turns)),
+            Ok(Err((name, holder))) => {
+                // Once for each: it looks again many times.
+                if said.insert(name.clone()) {
+                    waits(&name, holder.as_ref());
+                    service::say_wait(&name, holder.as_ref());
                 }
-                prepared.machine = Some(machine);
-                Ok(())
+                None
             }
-            Err(ExclusiveError::Interrupted(_)) => {
-                Err(self.interrupted(" while it waited for the machine", json!({ "machine": spec.alone })))
-            }
-            // Where the cache folder cannot hold the lock, a step that need not be alone runs as
-            // it would and says the machine was not held; an exclusive one cannot, and fails.
-            Err(ExclusiveError::Io(_, error)) if !spec.alone => {
+            Err(why) => Some(Err(why)),
+        };
+        if spec.alone {
+            let machine = locks::machine(root, true, &self.holder(), interrupted).map_err(|e| self.not_held(e))?;
+            phases.since("machine", asked);
+            held_machine(machine, prepared, record);
+            return self.only_turns(&mut turns, phases);
+        }
+        let taken = match locks::together(root, &spec.exclusive, &self.holder(), interrupted, &mut turns) {
+            Ok(taken) => taken,
+            // Where the cache folder cannot hold the machine's lock, a step that needs nothing
+            // else runs as it would and says the machine was not held.
+            Err(ExclusiveError::Io(what, error)) if what == "machine" && spec.exclusive.is_empty() => {
                 record.observe("machine", json!({ "unheld": error.to_string() }));
-                Ok(())
+                return self.only_turns(&mut turns, phases);
             }
-            Err(ExclusiveError::Name(_) | ExclusiveError::Io(..)) => {
-                let summary = format!(
-                    "{}: the machine's lock under {} could not be taken, so it cannot have the machine to itself",
-                    spec.name,
-                    root.display()
-                );
-                let details = json!({ "exclusive": spec.alone });
-                Err(Ended::failed("machine_lock_failed", summary, details))
+            // No named lock was waited for, and a service was.
+            Err(ExclusiveError::Interrupted(what)) if what == "machine" && !said.is_empty() => {
+                return Err(self.interrupted_for_a_turn());
             }
+            Err(error) => return Err(self.not_held(error)),
+        };
+        // It is one wait, however many things it was for, so it is one phase.
+        let waited_for = match (spec.exclusive.is_empty(), said.is_empty()) {
+            (false, _) => Some("exclusive"),
+            (true, false) => Some("borrow"),
+            (true, true) => taken.machine.waited.map(|_| "machine"),
+        };
+        if let Some(phase) = waited_for {
+            phases.since(phase, asked);
+        }
+        held_machine(taken.machine, prepared, record);
+        prepared.exclusive = taken.exclusive;
+        if !prepared.exclusive.is_empty() {
+            let each = prepared.exclusive.iter();
+            let each =
+                each.map(|lock| json!({ "name": lock.name, "waited_seconds": lock.waited, "holder": lock.holder }));
+            record.observe("exclusive", each.collect::<Vec<_>>());
+        }
+        taken.others.map_err(|why| self.no_turn(&why))
+    }
+
+    /// What `turns` takes, waited for: by a step that has the machine alone, or that could
+    /// not hold it, and so has nothing else left to take.
+    fn only_turns(
+        &self,
+        turns: &mut dyn FnMut() -> Option<Result<Turns, String>>,
+        phases: &mut Phases,
+    ) -> Result<Turns, Ended> {
+        let mut waited = None;
+        loop {
+            if let Some(taken) = turns() {
+                if let Some(asked) = waited {
+                    phases.since("borrow", asked);
+                }
+                return taken.map_err(|why| self.no_turn(&why));
+            }
+            waited.get_or_insert_with(Instant::now);
+            if self.is_interrupted() {
+                return Err(self.interrupted_for_a_turn());
+            }
+            std::thread::sleep(locks::LOOK);
         }
     }
 
-    /// The machine-wide locks it names, held from here to the end of the step. Waiting for
-    /// one is no part of the command's time, so none of its timeout.
-    pub(crate) fn hold_locks(
-        &self,
-        prepared: &mut Prepared,
-        record: &mut StepRecord,
-        phases: &mut Phases,
-    ) -> Result<(), Ended> {
-        let (spec, root) = (self.spec, &self.cache.root);
-        if spec.exclusive.is_empty() {
-            return Ok(());
-        }
-        let held = phases.time("exclusive", || {
-            locks::exclusive(root, &spec.exclusive, &self.holder(), Some(self.interrupted))
-        });
-        prepared.exclusive = held.map_err(|error| match error {
+    fn interrupted_for_a_turn(&self) -> Ended {
+        let borrows = &self.spec.borrows;
+        let names = borrows.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+        self.interrupted(
+            &format!(" while it waited for its turn with {names}"),
+            json!({ "borrows": borrows }),
+        )
+    }
+
+    fn no_turn(&self, why: &str) -> Ended {
+        let summary = format!("{} did not start: {why}", self.spec.name);
+        Ended::not_started("service_not_ready", summary, json!({ "borrows": self.spec.borrows }))
+    }
+
+    /// Why a step that could not hold what it needs did not run.
+    fn not_held(&self, error: ExclusiveError) -> Ended {
+        let (spec, root) = (self.spec, self.cache.root.display());
+        match error {
+            ExclusiveError::Interrupted(what) if what == "machine" => {
+                self.interrupted(" while it waited for the machine", json!({ "machine": spec.alone }))
+            }
             ExclusiveError::Interrupted(name) => {
                 let at = format!(" while it waited for the lock {name:?}");
                 self.interrupted(&at, json!({ "exclusive": name }))
@@ -121,29 +168,33 @@ impl Step<'_> {
                 );
                 Ended::failed("exclusive_refused", summary, json!({ "exclusive": spec.exclusive }))
             }
+            ExclusiveError::Io(what, _) if what == "machine" && spec.alone => {
+                let summary = format!(
+                    "{}: the machine's lock under {root} could not be taken, so it cannot have the machine to itself",
+                    spec.name
+                );
+                Ended::failed("machine_lock_failed", summary, json!({ "exclusive": spec.alone }))
+            }
             ExclusiveError::Io(name, error) => {
                 let summary = format!(
-                    "{}: the lock {name:?} under {} could not be taken: {error}",
-                    spec.name,
-                    root.display()
+                    "{}: the lock {name:?} under {root} could not be taken: {error}",
+                    spec.name
                 );
                 Ended::failed("exclusive_failed", summary, json!({ "exclusive": name }))
             }
-        })?;
-        let taken: Vec<Value> = prepared
-            .exclusive
-            .iter()
-            .map(|lock| json!({ "name": lock.name, "waited_seconds": lock.waited, "holder": lock.holder }))
-            .collect();
-        record.observe("exclusive", json!(taken));
-        Ok(())
+        }
     }
 
     /// The services of the machine it holds while its command runs, and what is said of
     /// them: each is taken in its turn, asked its health, and stopped when the check wants
     /// it stopped. What is wrong with one before the command is the machine's, not the
     /// commit's: the check does not start, and says so.
-    pub(crate) fn borrow(&self, record: &mut StepRecord, phases: &mut Phases) -> Result<Services, Ended> {
+    pub(crate) fn borrow(
+        &self,
+        mut turns: Turns,
+        record: &mut StepRecord,
+        phases: &mut Phases,
+    ) -> Result<Services, Ended> {
         let spec = self.spec;
         // Each is read before any is taken: a service is not stopped for a check that is
         // then refused.
@@ -165,10 +216,9 @@ impl Step<'_> {
         }
         let (mut borrowed, mut held) = (Vec::<Borrowed>::new(), vec![]);
         for (name, mode, how) in wanted {
-            // A wait for the service's turn is said among the step's events while it lasts,
-            // with who holds it, before the command starts (time to explain, case 29).
-            let mut waiting = |holder: Option<&Holder>| self.waits("service", json!({ "service": name }), holder);
-            match phases.time("borrow", || service::borrow(name, how, &self.of_check(), &mut waiting)) {
+            match phases.time("borrow", || {
+                service::borrow_in(name, how, &self.of_check(), turns.remove(name))
+            }) {
                 Ok(service) => {
                     let mut said = json!({ "service": name, "mode": mode, "here": service.here() });
                     if let Some(stop) = service.stop() {
@@ -195,4 +245,18 @@ impl Step<'_> {
         }
         Ok((borrowed, held))
     }
+}
+
+/// Keep `machine` for the step, and record it where it says something: that the step had the
+/// machine alone, or waited for one that did.
+fn held_machine(machine: locks::Machine, prepared: &mut Prepared, record: &mut StepRecord) {
+    if machine.exclusive || machine.waited.is_some() {
+        let held = json!({
+            "exclusive": machine.exclusive,
+            "waited_seconds": machine.waited,
+            "waited_for": machine.waited_for,
+        });
+        record.observe("machine", held);
+    }
+    prepared.machine = Some(machine);
 }

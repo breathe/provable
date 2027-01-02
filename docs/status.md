@@ -35,6 +35,7 @@ it is being changed for another reason, not for its own sake.
 | Keeping compiled shaders between checks on Linux. On 2026-12-26 compiling them cost one test 1 second of 31, and another nothing | A check spends a noticeable share of its time on it |
 | Stopping a borrowed service once for a whole family of checks | Doing it for each member costs a noticeable share of its time |
 | Steps that declare how much memory or processor they need, scheduled from what earlier runs used | Steps that run together slow or break one another |
+| A turn for a check that needs several things. Others can keep taking one of them first, for as long as they come, so its wait has no limit. Keeping a place for it bounds the wait, at the cost of leaving something idle: in a simulation of 4,096 cases, the longest wait fell from 40 seconds to 12, and a graphics processor stood idle for up to 6 | A check names more than one lock, and its record shows that it was passed over |
 | Reserving a machine for a while | A lock for each command proves too little |
 | Evidence and requests per machine and per check, not per system | Two machines of one system prove for the same gate |
 | Withdrawing a pass key that is in use | One has to be withdrawn |
@@ -75,6 +76,11 @@ The design states these more fully than the code does. Read them before relying 
 - **Machines.** Which inputs a gate takes is declared on the machine and not read from the
   flake. Nothing reports a repository whose own work no machine starts. A request can name
   checks but not builds.
+- **Projects that share a machine see each other's names.** A check that waits for a lock
+  says which run, check and checkout holds it, and so do the lock's file and the record of
+  the wait. Saying only what is busy, and for how long, would keep names out of the
+  messages and records. Keeping one project from reading another's files needs separate
+  users and file permissions.
 - **Approvals and keys** are made on one machine and carried by a person, by commit. `nix` is
   started with the caller's own Git and SSH credentials.
 - **An opened secret is a file while it is used**, which only its user can read: tools take

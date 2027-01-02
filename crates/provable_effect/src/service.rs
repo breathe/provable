@@ -647,19 +647,24 @@ pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder
     if !taken(lock.try_lock()).map_err(failed)? {
         let holder = read_holder(&path);
         on_wait(holder.as_ref());
-        match &holder {
-            Some(h) => eprintln!(
-                "provable machine service: {label}'s turn is held by process {} ({}, since {}){}; waiting for it",
-                h.pid,
-                h.purpose,
-                h.since,
-                since_left(h.pid)
-            ),
-            None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
-        }
+        say_wait(label, holder.as_ref());
         lock.lock().map_err(failed)?;
     }
     held_for(lock, &path, purpose)
+}
+
+/// Say on standard error that `label`'s turn is waited for, and who holds it.
+pub fn say_wait(label: &str, holder: Option<&Holder>) {
+    match holder {
+        Some(h) => eprintln!(
+            "provable machine service: {label}'s turn is held by process {} ({}, since {}){}; waiting for it",
+            h.pid,
+            h.purpose,
+            h.since,
+            since_left(h.pid)
+        ),
+        None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
+    }
 }
 
 /// The lock of `label` as `locked` has it, when nobody has it now; none when somebody has.
@@ -1130,6 +1135,28 @@ pub fn runs_again(service: &Registered) -> Result<&'static str, Away> {
     Ok("it was started again")
 }
 
+/// The turns of several services, held, by the services' names.
+pub type Turns = std::collections::BTreeMap<String, Held>;
+
+/// The turn of each service of `names` that this machine has, all at this moment or none of
+/// them: the name of one that another holds, and who.
+pub fn turns<'a>(
+    names: impl Iterator<Item = &'a String>,
+    check: &OfCheck,
+) -> Result<Result<Turns, (String, Option<Holder>)>, String> {
+    let mut held = Turns::new();
+    for name in names {
+        let Some(service) = registered(name)? else {
+            continue;
+        };
+        match locked_if_free(&service.label, &check.to_string())? {
+            Some(turn) => held.insert(name.clone(), Held::new(turn)),
+            None => return Ok(Err((name.clone(), read_holder(&lock_path(&service.label)?)))),
+        };
+    }
+    Ok(Ok(held))
+}
+
 /// Borrow `name` for a check: take its turn, settle what was cut short, ask its health, and
 /// stop it when the check wants it stopped. An error is why the check must not start: the
 /// machine is not as the check needs it, which is no fault of the commit.
@@ -1139,7 +1166,17 @@ pub fn borrow(
     check: &OfCheck,
     on_wait: &mut dyn FnMut(Option<&Holder>),
 ) -> Result<Borrowed, String> {
-    let Some(service) = registered(name)? else {
+    let turn = match registered(name)? {
+        Some(service) => Some(Held::new(locked(&service.label, &check.to_string(), on_wait)?)),
+        None => None,
+    };
+    borrow_in(name, mode, check, turn)
+}
+
+/// Borrow `name` as [`borrow`] does, in its `turn`, which is held: none where the machine has
+/// no such service.
+pub fn borrow_in(name: &str, mode: Mode, check: &OfCheck, turn: Option<Held>) -> Result<Borrowed, String> {
+    let Some(turn) = turn else {
         return Ok(Borrowed {
             name: name.into(),
             mode,
@@ -1148,8 +1185,8 @@ pub fn borrow(
             turn: None,
         });
     };
+    let service = registered(name)?.ok_or_else(|| format!("the service {name} is no longer declared here"))?;
     let purpose = check.to_string();
-    let turn = Held::new(locked(&service.label, &purpose, on_wait)?);
     if let Some(settled) = settle(&service, &purpose)? {
         eprintln!("provable: {settled}");
     }

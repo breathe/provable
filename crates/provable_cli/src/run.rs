@@ -132,14 +132,18 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
             format!("{} ({}){details}", refused.summary, refused.code)
         })
         .and_then(|mut prepared| {
-            // Take the host before any named resource, in the same order as a recorded step.
+            // As a recorded step takes them: the machine alone, or shared with all it names.
             let holder = format!("provable run of check {}, in {}", spec.name, flake.display());
-            prepared.machine = Some(
-                crate::locks::machine(&options.cache.root, spec.alone, &holder, None)
-                    .map_err(|error| format!("{}: the machine could not be held: {error:?}", spec.name))?,
-            );
-            prepared.exclusive = crate::locks::exclusive(&options.cache.root, &spec.exclusive, &holder, None)
-                .map_err(|error| format!("{}: its locks could not be taken: {error:?}", spec.name))?;
+            let root = &options.cache.root;
+            if spec.alone {
+                let machine = crate::locks::machine(root, true, &holder, None)
+                    .map_err(|error| format!("{}: the machine could not be held: {error:?}", spec.name))?;
+                prepared.machine = Some(machine);
+                return Ok(prepared);
+            }
+            let taken = crate::locks::together(root, &spec.exclusive, &holder, None, &mut || Some(()))
+                .map_err(|error| format!("{}: what it holds could not be taken: {error:?}", spec.name))?;
+            (prepared.machine, prepared.exclusive) = (Some(taken.machine), taken.exclusive);
             Ok(prepared)
         })
 }

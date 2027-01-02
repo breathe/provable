@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// How long between looks at a lock another holds. One is asked for again and not waited for:
 /// a wait can then be interrupted, and of several that wait to share a lock, macOS wakes one
 /// when it is free, and the next only when that one lets it go.
-const LOOK: Duration = Duration::from_millis(50);
+pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
 fn interrupted_by(flag: Option<&AtomicBool>) -> bool {
     flag.is_some_and(|flag| flag.load(Ordering::SeqCst))
@@ -198,25 +198,7 @@ pub fn machine(
     let waiting = folder.join("waiting");
     let mut wait = |what: &str| -> Result<(), ExclusiveError> {
         if waited_for.is_none() {
-            let holders = notes_in(&notes);
-            // Held at the gate, a step waits for the exclusive check that holds it, which waits
-            // in turn for the steps that hold the machine: both are said, the exclusive one first.
-            let exclusive = match what {
-                "an exclusive check" => notes_in(&waiting),
-                _ => vec![],
-            };
-            match exclusive.is_empty() {
-                true => eprintln!("provable: waiting for {what}, held by {}", holders.join("; ")),
-                false => eprintln!(
-                    "provable: waiting for an exclusive check ({}), which waits for {}",
-                    exclusive.join("; "),
-                    match holders.is_empty() {
-                        true => "nothing now".to_owned(),
-                        false => holders.join("; "),
-                    }
-                ),
-            }
-            waited_for = Some(exclusive.into_iter().chain(holders).collect());
+            waited_for = Some(said_wait(&folder, what, what == "an exclusive check"));
         }
         if interrupted_by(interrupted) {
             return Err(ExclusiveError::Interrupted("machine".into()));
@@ -447,17 +429,41 @@ pub enum ExclusiveError {
     Io(String, io::Error),
 }
 
-/// Take the lock of each of `names` (`<cache>/locks/exclusive-<name>`), in sorted order so
-/// that two checks naming the same locks cannot each hold one the other waits for, and
-/// hold them until they are dropped. A lock another holds is waited for, saying who holds
-/// it; `interrupted` ends the wait. `holder` is written to each lock for those who wait, and
-/// this process on the line after it.
-pub fn exclusive(
-    cache: &Path,
-    names: &[String],
-    holder: &str,
-    interrupted: Option<&AtomicBool>,
-) -> Result<Vec<Exclusive>, ExclusiveError> {
+/// Say that a step waits for `what` of the machine in `folder`, and give whom it waits for.
+/// One held `at_the_gate` waits for the exclusive check that holds it, which waits in turn for
+/// the steps that hold the machine: both are said, the exclusive one first.
+fn said_wait(folder: &Path, what: &str, at_the_gate: bool) -> Vec<String> {
+    let holders = notes_in(&folder.join("held"));
+    let exclusive = match at_the_gate {
+        true => notes_in(&folder.join("waiting")),
+        false => vec![],
+    };
+    match exclusive.is_empty() {
+        true => eprintln!("provable: waiting for {what}, held by {}", holders.join("; ")),
+        false => eprintln!(
+            "provable: waiting for an exclusive check ({}), which waits for {}",
+            exclusive.join("; "),
+            match holders.is_empty() {
+                true => "nothing now".to_owned(),
+                false => holders.join("; "),
+            }
+        ),
+    }
+    exclusive.into_iter().chain(holders).collect()
+}
+
+/// Who holds the named lock at `path`, as the holder wrote itself there.
+fn said_holder(path: &Path) -> String {
+    let said = fs::read_to_string(path).unwrap_or_default();
+    let mut lines = said.lines();
+    let holder = lines.next().unwrap_or_default();
+    let left = lines.next().and_then(|pid| pid.parse().ok()).map_or("", since_left);
+    format!("{holder}{left}")
+}
+
+/// The file of each lock that `names` name (`<cache>/locks/exclusive-<name>`), once each and
+/// in sorted order, open to be locked.
+fn named_locks<'a>(cache: &Path, names: &'a [String]) -> Result<Vec<(&'a String, PathBuf, fs::File)>, ExclusiveError> {
     let mut names: Vec<&String> = names.iter().collect();
     names.sort();
     names.dedup();
@@ -471,37 +477,114 @@ pub fn exclusive(
     if let Some(name) = names.iter().find(|name| !plain(name)) {
         return Err(ExclusiveError::Name((*name).clone()));
     }
-    let mut held = vec![];
-    for name in names {
+    let opened = names.into_iter().map(|name| {
         let io = |error| ExclusiveError::Io(name.clone(), error);
         let folder = cache.join("locks");
         fs::create_dir_all(&folder).map_err(io)?;
         let path = folder.join(format!("exclusive-{name}"));
-        let mut lock = lock_file(&path).map_err(io)?;
-        let started = Instant::now();
-        let mut waited_for = None;
-        while !taken(lock.try_lock()).map_err(io)? {
-            if waited_for.is_none() {
-                let said = fs::read_to_string(&path).unwrap_or_default();
-                let mut lines = said.lines();
-                let other = lines.next().unwrap_or_default();
-                let left = lines.next().and_then(|pid| pid.parse().ok()).map_or("", since_left);
-                let other = format!("{other}{left}");
-                eprintln!("provable: waiting for the lock {name:?}, held by {other}");
-                waited_for = Some(other);
+        let file = lock_file(&path).map_err(io)?;
+        Ok((name, path, file))
+    });
+    opened.collect()
+}
+
+/// What [`together`] took: the machine, shared; the locks named; and what else was asked for.
+#[derive(Debug)]
+pub struct Together<T> {
+    pub machine: Machine,
+    pub exclusive: Vec<Exclusive>,
+    pub others: T,
+}
+
+/// Take the machine, shared, the lock of each of `names`, and what `others` takes, all at one
+/// moment or none of them: while one is held by another, this holds nothing, so that whoever
+/// needs only what is free has it. `others` gives none when what it takes is held, which it
+/// says itself, and lets go of what it took.
+///
+/// Nothing here waits with a lock in hand, so it cannot be one of those that wait for each
+/// other in a circle, whatever order the rest take theirs in. And nothing keeps a place for
+/// it: others may take what it needs, one after another, for as long as they come.
+pub fn together<T>(
+    cache: &Path,
+    names: &[String],
+    holder: &str,
+    interrupted: Option<&AtomicBool>,
+    others: &mut dyn FnMut() -> Option<T>,
+) -> Result<Together<T>, ExclusiveError> {
+    let machine_failed = |error| ExclusiveError::Io("machine".into(), error);
+    let folder = cache.join("machine");
+    let notes = folder.join("held");
+    fs::create_dir_all(&notes).map_err(machine_failed)?;
+    let open = |name: &str| lock_file(&folder.join(name)).map_err(machine_failed);
+    let (gate, lock) = (open("gate")?, open("machine")?);
+    let mut named = named_locks(cache, names)?;
+    // When each was first found held, and by whom.
+    let mut machine_waited: Option<(Instant, Vec<String>)> = None;
+    let mut waited: Vec<Option<(Instant, String)>> = named.iter().map(|_| None).collect();
+    let mut once = || -> Result<Option<(Held, Vec<Held>, T)>, ExclusiveError> {
+        let mut taking = vec![];
+        for (at, (name, path, file)) in named.iter().enumerate() {
+            let io = |error| ExclusiveError::Io((*name).clone(), error);
+            if !taken(file.try_lock()).map_err(io)? {
+                waited[at].get_or_insert_with(|| {
+                    let other = said_holder(path);
+                    eprintln!("provable: waiting for the lock {name:?}, held by {other}");
+                    (Instant::now(), other)
+                });
+                return Ok(None);
             }
-            if interrupted_by(interrupted) {
-                return Err(ExclusiveError::Interrupted(name.clone()));
-            }
-            std::thread::sleep(LOOK);
+            taking.push(Held::new(file.try_clone().map_err(io)?));
         }
-        say(&mut lock, format!("{holder}\n{}\n", std::process::id())).map_err(io)?;
-        held.push(Exclusive {
-            name: name.clone(),
-            waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
-            holder: waited_for,
-            lock: Held::new(lock),
-        });
+        let Some(others) = others() else {
+            return Ok(None);
+        };
+        // The gate is passed through: an exclusive step holds it while it waits and runs.
+        let mut passed = false;
+        if taken(gate.try_lock_shared()).map_err(machine_failed)? {
+            passed = taken(lock.try_lock_shared()).map_err(machine_failed)?;
+            let _ = gate.unlock();
+        }
+        if !passed {
+            machine_waited.get_or_insert_with(|| (Instant::now(), said_wait(&folder, "an exclusive check", true)));
+            return Ok(None);
+        }
+        let machine = Held::new(lock.try_clone().map_err(machine_failed)?);
+        Ok(Some((machine, taking, others)))
+    };
+    let (machine, taking, others) = loop {
+        if let Some(all) = once()? {
+            break all;
+        }
+        if interrupted_by(interrupted) {
+            let first = waited.iter().position(Option::is_some);
+            let name = first.map_or("machine", |at| named[at].0);
+            return Err(ExclusiveError::Interrupted(name.to_owned()));
+        }
+        std::thread::sleep(LOOK);
+    };
+    for (name, _, file) in &mut named {
+        say(file, format!("{holder}\n{}\n", std::process::id()))
+            .map_err(|error| ExclusiveError::Io(name.clone(), error))?;
     }
-    Ok(held)
+    let since = |at: &Instant| at.elapsed().as_secs_f64();
+    let exclusive = named.iter().zip(taking).zip(waited);
+    Ok(Together {
+        machine: Machine {
+            exclusive: false,
+            waited: machine_waited.as_ref().map(|(at, _)| since(at)),
+            waited_for: machine_waited.map(|(_, holders)| holders).unwrap_or_default(),
+            note: Note::write(&notes, holder).map_err(machine_failed)?,
+            lock: machine,
+            gate: None,
+        },
+        exclusive: exclusive
+            .map(|(((name, _, _), lock), waited)| Exclusive {
+                name: (*name).clone(),
+                waited: waited.as_ref().map(|(at, _)| since(at)),
+                holder: waited.map(|(_, holder)| holder),
+                lock,
+            })
+            .collect(),
+        others,
+    })
 }

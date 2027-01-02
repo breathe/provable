@@ -435,6 +435,12 @@ steps:
 4. **Use** it.
 5. **Release.** Undo what was done, observe that, and record the end.
 
+**A check that needs several things takes them all at once, or waits holding none of them.**
+So one that waits for a phone does not keep an idle graphics processor from a check that
+needs only that. A check that has the whole machine is the exception: it takes the machine
+first and then waits for the rest, because otherwise a busy machine might never be free for
+it.
+
 The resource's owner supplies the commands that prepare, inspect, and release it, and says
 how many may exist at once. provable owns the order, the turns, recovery, and the records.
 An inspection can answer that it cannot tell. What release means depends on the resource:

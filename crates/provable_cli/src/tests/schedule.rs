@@ -2,9 +2,20 @@
 
 use super::*;
 
+/// The machine-wide lock `name`, held by `holder` until it is dropped; none when another has it.
+fn lock_of(cache: &Path, name: &str, holder: &str) -> Option<fs::File> {
+    let path = cache.join("locks").join(format!("exclusive-{name}"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let options = fs::File::options().create(true).truncate(false).write(true).clone();
+    let lock = options.open(&path).unwrap();
+    lock.try_lock().ok()?;
+    fs::write(&path, format!("{holder}\n")).unwrap();
+    Some(lock)
+}
+
 #[test]
 fn a_manual_run_holds_the_host_shared_with_a_device_or_alone() {
-    use crate::locks::{ExclusiveError, exclusive, machine};
+    use crate::locks::{ExclusiveError, machine};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let flake = tempfile::tempdir().unwrap();
@@ -21,7 +32,7 @@ fn a_manual_run_holds_the_host_shared_with_a_device_or_alone() {
     // An interrupted contender can take a free lock but never waits for a held one.
     let stop = std::sync::atomic::AtomicBool::new(true);
     let host = |alone| machine(cache.path(), alone, "other check", Some(&stop));
-    let device = || exclusive(cache.path(), &["phone".into()], "other check", Some(&stop));
+    let device = || lock_of(cache.path(), "phone", "other check");
     for alone in [false, true] {
         let nix = FakeNix::new(
             store.path(),
@@ -37,7 +48,7 @@ fn a_manual_run_holds_the_host_shared_with_a_device_or_alone() {
             assert!(matches!(host(false), Err(ExclusiveError::Interrupted(_))));
         } else {
             drop(host(false).unwrap());
-            assert!(matches!(device(), Err(ExclusiveError::Interrupted(_))));
+            assert!(device().is_none());
         }
         drop(prepared);
         drop(host(true).unwrap());
@@ -81,23 +92,15 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         ..plain_options(state.path())
     };
 
-    // Another check holds one of the locks until this check has taken the lock before it
-    // (they are taken in sorted order, and a lock taken names its holder), and for a
-    // while longer than this check's timeout after that: so this check waits for `screen`
-    // past its timeout however slow the machine is.
-    let held = crate::locks::exclusive(
-        cache.path(),
-        &["screen".into()],
-        "run earlier, check other, in /elsewhere",
-        None,
-    )
-    .unwrap();
-    let before = cache.path().join("locks/exclusive-app");
+    // Another check holds one of the locks until this check has begun, and for longer than
+    // this check's timeout after that.
+    let held = lock_of(cache.path(), "screen", "run earlier, check other, in /elsewhere").unwrap();
+    let runs = state.path().join("runs");
     let holder = std::thread::spawn(move || {
-        while fs::read_to_string(&before).unwrap_or_default().is_empty() {
+        while !runs.exists() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::thread::sleep(std::time::Duration::from_millis(3000));
         drop(held);
     });
     let report = check(&nix, &options).unwrap();
@@ -129,7 +132,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         command: vec![tool.clone(), "again".into()],
         ..locking(&["screen"])
     }];
-    let held = crate::locks::exclusive(cache.path(), &["screen".into()], "another", None).unwrap();
+    let held = lock_of(cache.path(), "screen", "another").unwrap();
     let flag = options.interrupted.clone();
     let interrupter = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -149,6 +152,60 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
     }];
     let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
     assert_eq!(cause.code, "exclusive_refused");
+}
+
+/// A check that waits for one of the things it names holds none of them meanwhile, nor the
+/// machine: a check that needs only another of them runs, and so does one that wants the
+/// whole machine. The first runs once all it names is free.
+#[test]
+fn a_check_that_waits_for_one_thing_holds_back_nothing_else() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tool = acts(store.path(), "tool", &[]);
+    // One check in a checkout of its own. It stops waiting after so many seconds.
+    let run = |names: &[&str], alone: bool, at_most: u64| {
+        let state = tempfile::tempdir().unwrap();
+        let declared = Spec {
+            exclusive: names.iter().map(|name| name.to_string()).collect(),
+            alone,
+            // Each is a command of its own, so that none finds another's pass.
+            command: vec![tool.clone(), format!("{names:?} {alone}")],
+            ..spec("measure", &tool, &src)
+        };
+        let nix = FakeNix::new(store.path(), vec![declared]);
+        let options = Options {
+            cache: cache_in(cache.path()),
+            ..plain_options(state.path())
+        };
+        let (flag, (ended, end)) = (options.interrupted.clone(), std::sync::mpsc::channel::<()>());
+        let bound = std::thread::spawn(move || {
+            if end.recv_timeout(Duration::from_secs(at_most)).is_err() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        let report = check(&nix, &options).unwrap();
+        let _ = ended.send(());
+        bound.join().unwrap();
+        states(&report)[0].1
+    };
+    let held = lock_of(cache.path(), "phone", "another").unwrap();
+    std::thread::scope(|scope| {
+        let both = scope.spawn(|| run(&["gpu", "phone"], false, 60));
+        std::thread::sleep(Duration::from_secs(1));
+        let (gpu, machine) = (run(&["gpu"], false, 5), run(&[], true, 5));
+        assert!(!both.is_finished(), "it waits for the phone");
+        drop(held);
+        assert_eq!(both.join().unwrap(), State::Succeeded);
+        assert_eq!(
+            (gpu, machine),
+            (State::Succeeded, State::Succeeded),
+            "each ran while another waited for the phone"
+        );
+    });
 }
 
 /// A step says it waited for an exclusive check only when one held it back. Two ordinary

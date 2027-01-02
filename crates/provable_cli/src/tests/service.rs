@@ -726,6 +726,33 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     );
     assert!(unit_log.starts_with("# provable prove unit:"), "one header: {unit_log}");
     assert_eq!(unit_log.matches("# provable prove unit:").count(), 1);
+    // The wait is a part of the step's time, before the borrowing itself.
+    assert_eq!(
+        phase_names(&record).iter().filter(|phase| *phase == "borrow").count(),
+        2
+    );
+
+    // An interrupt ends the wait, and the step says what it waited for.
+    let turn = provable_effect::service::locked(&name, "deployment in the test", &mut |_| {}).unwrap();
+    let flag = options.interrupted.clone();
+    let interrupter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let record = ran(borrowing(&passes, &name, "stopped"));
+    interrupter.join().unwrap();
+    drop(turn);
+    options.interrupted.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(record.state, State::NotStarted);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(
+        (
+            cause.code.as_str(),
+            cause.summary.contains(&format!("its turn with {name}"))
+        ),
+        ("interrupted", true),
+        "{cause:?}"
+    );
 
     // The check fails: the service is given back all the same.
     let record = ran(borrowing(&fails, &name, "stopped"));

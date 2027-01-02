@@ -245,7 +245,7 @@ impl Step<'_> {
         self.judge(keyed, &before, &prepared, commanded, record, phases)
     }
 
-    fn is_interrupted(&self) -> bool {
+    pub(crate) fn is_interrupted(&self) -> bool {
         self.interrupted.load(Ordering::SeqCst)
     }
 
@@ -536,9 +536,8 @@ impl Step<'_> {
         phases: &mut Phases,
     ) -> Result<(Prepared, Services), Ended> {
         let mut prepared = self.prepared(consumed, member, record, phases)?;
-        self.hold_machine(&mut prepared, record, phases)?;
-        self.hold_locks(&mut prepared, record, phases)?;
-        let borrowed = self.borrow(record, phases)?;
+        let turns = self.hold(&mut prepared, record, phases)?;
+        let borrowed = self.borrow(turns, record, phases)?;
         Ok((prepared, borrowed))
     }
 
