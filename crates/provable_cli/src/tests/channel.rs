@@ -1873,14 +1873,22 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert_eq!(named["source"]["nar_hash"], "sha256-source");
     assert_eq!(names(repo.path(), "refs/provable/source/main"), fourth);
 
-    // A target with no channel publishes nothing.
-    let fifth = commits_more(repo.path(), "five");
-    nix.targets.borrow_mut().insert("main".into(), Target::default());
-    *nix.builds.borrow_mut() = Some(builds(Some(&fifth), vec![]));
-    let report = gate(&nix, &options(&fifth)).unwrap();
-    assert!(report.admission.admitted, "{:#?}", report.admission);
-    assert!(report.channel.is_none());
-    assert_eq!(record(repo.path())["commit"], fourth.as_str());
+    // A target with no channel publishes nothing, nor does one whose channel only names the
+    // keys that sign what its gate asks other machines for.
+    let only_keys = Target {
+        channel: super::signed_by(&[&"ssh-ed25519 AAAA".to_owned()]),
+        ..Default::default()
+    };
+    for (name, target) in [("five", Target::default()), ("six", only_keys)] {
+        let next = commits_more(repo.path(), name);
+        nix.targets.borrow_mut().insert("main".into(), target);
+        *nix.builds.borrow_mut() = Some(builds(Some(&next), vec![]));
+        let report = gate(&nix, &options(&next)).unwrap();
+        assert!(report.admission.admitted, "{:#?}", report.admission);
+        assert!(report.channel.is_none());
+        assert_eq!(report.admission.channel_keys, None);
+        assert_eq!(record(repo.path())["commit"], fourth.as_str());
+    }
 
     // What Git calls a repository, as a flake names it.
     for (address, flake) in [

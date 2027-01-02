@@ -180,7 +180,7 @@ fn declared_by_target(declared: &mut Declared, name: &str, target: &Target) {
         }));
     }
     // A target that publishes a channel and pins no key for it publishes it unsigned.
-    if target.channel.is_some() && target.keys().is_empty() {
+    if target.publishes().is_some() && target.keys().is_empty() {
         declared.unpinned.push(attribute("channel.keys"));
     }
     for (keys, list) in [(target.keys(), "channel.keys"), (&target.pass_keys[..], "passKeys")] {
@@ -232,16 +232,19 @@ fn sync(flake: &Path, routes: Option<&str>, machine: &str, keys_only: bool) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provable_judgement::declared::{Channel, ChannelSource};
 
     /// A target lists keys and names no authority, and the audit says which of the machine's
     /// own sign for it: the SSH key where the channel lists one, the post-quantum key where
-    /// the channel or the passes list one, and neither where nothing is listed.
+    /// the channel or the passes list one, and neither where nothing is listed. Only a channel
+    /// that is published is said to be unsigned.
     #[test]
     fn the_audit_names_the_authority_each_list_of_keys_is_signed_by() {
-        let named = |channel: Option<&[&str]>, passes: &[&str]| {
+        let audited = |source: Option<ChannelSource>, channel: Option<&[&str]>, passes: &[&str]| {
             let list = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
-            let channel = channel.map(|keys| provable_judgement::declared::Channel {
+            let channel = channel.map(|keys| Channel {
                 keys: list(keys),
+                source,
                 ..Default::default()
             });
             let target = Target {
@@ -255,6 +258,8 @@ mod tests {
             let uses: Vec<String> = uses.map(|used| format!("{} {}", used.authority, used.by)).collect();
             (uses, declared.unpinned)
         };
+        let named =
+            |channel: Option<&[&str]>, passes: &[&str]| audited(Some(ChannelSource::default()), channel, passes);
         let (ssh, mldsa) = ("ssh-ed25519 AAAA", "mldsa65 BBBB");
         let channel = "provable.targets.main.channel.keys";
         let signed = format!("this-machine {channel}");
@@ -263,6 +268,7 @@ mod tests {
         assert_eq!(named(None, &[]), (vec![], vec![]));
         assert_eq!(named(Some(&[]), &[]), (vec![], vec![channel.to_owned()]));
         assert_eq!(named(Some(&[ssh]), &[]), (vec![signed.clone()], vec![]));
+        assert_eq!(audited(None, Some(&[]), &[]), (vec![], vec![]));
         assert_eq!(
             named(Some(&[ssh, mldsa]), &[mldsa]),
             (vec![signed, cosigned, shared.clone()], vec![])

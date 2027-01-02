@@ -257,6 +257,15 @@ impl Target {
         then.difference(&still).cloned().collect()
     }
 
+    /// The channel the target publishes: one that offers something or gives the commit's
+    /// source. One that names only keys publishes nothing: they sign what the gate asks
+    /// other machines for.
+    pub fn publishes(&self) -> Option<&Channel> {
+        self.channel
+            .as_ref()
+            .filter(|channel| channel.source.is_some() || channel.offers.values().any(|offers| !offers.is_empty()))
+    }
+
     /// The keys whatever the target says on a ref is signed by: its channel's.
     pub fn keys(&self) -> &[String] {
         self.channel.as_ref().map_or(&[], |channel| &channel.keys)

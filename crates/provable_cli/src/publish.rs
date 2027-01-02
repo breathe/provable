@@ -42,7 +42,7 @@ pub fn publish(nix: &dyn Nix, options: &GateOptions, caller: Caller, report: &mu
 
     // An admitted commit moves the target's channel, forward only.
     let channel = may()
-        .filter(|_| to.target.channel.is_some())
+        .filter(|_| to.target.publishes().is_some())
         .map(|may| phases.time("channel", || moved(nix, options, &caller, &to, &report.record, may)));
 
     // What the channel holds in the binary cache is said there each time it is published,

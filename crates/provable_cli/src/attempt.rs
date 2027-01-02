@@ -99,7 +99,7 @@ fn begin(
     }
     let work = Admission {
         commit: commit.to_owned(),
-        channel: declared.channel.as_ref().map(|channel| Channel {
+        channel: declared.publishes().map(|channel| Channel {
             remote: declared.remote.clone(),
             keys: channel.keys.clone(),
         }),

@@ -897,7 +897,7 @@ impl Gate<'_> {
             admitted: false,
             requirements: vec![],
             require_confined: self.target.require_confined,
-            channel_keys: self.target.channel.as_ref().map(|channel| channel.keys.clone()),
+            channel_keys: self.target.publishes().map(|channel| channel.keys.clone()),
             shared: self.elsewhere.place.map(|place| SharedFrom {
                 url: place.url.clone(),
                 keys: place.keys.clone(),

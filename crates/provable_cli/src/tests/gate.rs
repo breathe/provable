@@ -1350,6 +1350,13 @@ fn real_nix_a_target_requires_every_check_it_does_not_leave_out() {
 fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
     let repo = tempfile::tempdir().unwrap();
     git_in(repo.path(), &["init", "-q", "-b", "main"]);
+    let read = |target: &str| {
+        let flake = format!("{{ outputs = {{ self }}: {{ provable.targets.main = {{ {target} }}; }}; }}\n");
+        fs::write(repo.path().join("flake.nix"), flake).unwrap();
+        git_in(repo.path(), &["add", "."]);
+        let reference = NixCli.resolve(repo.path()).unwrap().reference;
+        NixCli.targets(&reference)
+    };
     for (target, why) in [
         ("checks.here = [ \"answer\" ];", "provable.targets.main lists checks"),
         ("systems = [ ]; checks = { };", "provable.targets.main lists checks"),
@@ -1369,13 +1376,12 @@ fn real_nix_a_target_that_says_what_provable_does_not_know_is_refused() {
         ("land = \"main\";", "land is the branch"),
         ("on = { branch = \"main\"; tag = \"v*\"; };", "unknown field `tag`"),
     ] {
-        let flake = format!("{{ outputs = {{ self }}: {{ provable.targets.main = {{ {target} }}; }}; }}\n");
-        fs::write(repo.path().join("flake.nix"), flake).unwrap();
-        git_in(repo.path(), &["add", "."]);
-        let reference = NixCli.resolve(repo.path()).unwrap().reference;
-        let said = NixCli.targets(&reference).map(|_| ()).unwrap_err();
+        let said = read(target).map(|_| ()).unwrap_err();
         assert!(said.contains(why), "{target}: {said}");
     }
+    // Keys alone are a channel that publishes nothing: they sign what the gate asks for.
+    let keys = read("channel.keys = [ \"ssh-ed25519 AAAA\" ];").unwrap();
+    assert_eq!(keys["main"].keys(), ["ssh-ed25519 AAAA"]);
 }
 
 /// While a gate waits for another machine, the branch and the channel may move on. A commit

@@ -299,7 +299,7 @@ let
       offered = builtins.concatMap builtins.attrNames (builtins.attrValues (channel.offers or { }));
     in
     if stray != [ ] then throw "${said}.channel declares ${builtins.head stray}, which provable does not know: a channel is { offers.<system>.<name> = …; keys = [ … ]; source = { … }; }, and the target's remote is where it is pushed"
-    else if offered == [ ] && !channel ? source then throw "${said}.channel offers nothing and does not give the commit's source"
+    else if offered == [ ] && !channel ? source && channel.keys or [ ] == [ ] then throw "${said}.channel offers nothing, does not give the commit's source, and names no keys"
     else if target ? land && !(builtins.isString target.land && target ? remote) then throw "${said}.land is the branch an admitted commit is pushed to, by its name, and the target's remote says of which repository"
     else target;
 in builtins.mapAttrs (name: target:
