@@ -57,11 +57,6 @@ lib.mkOption {
             default = null;
             description = "The name of the authority that binary cache is read as, as the machine's routes file (`provable.routes`) has it: a sealed secret, one a vault keeps, or a file. `null`: the cache is asked with no credentials of provable's giving.";
           };
-          interval = lib.mkOption {
-            type = lib.types.ints.positive;
-            default = 30;
-            description = "Seconds between looks at the channel: the machine looks at the smallest interval a deployment or a build names.";
-          };
         }
         // import ./deploy_options.nix { inherit lib; };
       }

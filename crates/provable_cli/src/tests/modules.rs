@@ -36,7 +36,6 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
           command = "/bin/switch-to";
           verify = "/bin/runs";
           verifyInterval = 7200;
-          interval = 45;
         }};
         {more}
       }})
@@ -100,7 +99,7 @@ in {{
         "{all}"
     );
     assert!(!all.contains("--switch"), "{all}");
-    assert_eq!(declared["looks"], 45);
+    assert_eq!(declared["looks"], 30);
 
     // What `want` is told: the channel and what of it, the keys, and where this machine
     // fetches from; nothing of a commit or a path, which the channel says.
@@ -347,7 +346,7 @@ in {{
     );
     // A repository gated here is one job, which asks for its turn among the machine's jobs
     // before its work and holds the repository's checkout: at most the machine's capacity
-    // run at a time, and it asks again at its own interval. Its turn is one command, whole
+    // run at a time, and it asks again at its next start. Its turn is one command, whole
     // on one line, told the checkout, the branch and each input with the keys its channel
     // must carry.
     let gate = declared["gate"].as_str().unwrap();
@@ -906,8 +905,8 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
         url = "/srv/git/tool"; project = "tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
       }};
       # And gates three repositories: two take one input, a third takes another and that
-      # one too, and the first is looked at more often.
-      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep.project = "dep"; interval = 20; }};
+      # one too.
+      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep.project = "dep"; }};
       provable.gate.two = {{ path = "/Users/me/two"; inputs.dep.project = "dep"; }};
       provable.gate.three = {{ path = "/Users/me/three"; inputs.other.project = "other"; }};
       # And is told to look, on an address of its own.
@@ -1035,7 +1034,7 @@ in {{
             && asks.contains("--verify-detached") == system.ends_with("-darwin"),
         "{asks}"
     );
-    // A repository gated here is one job at its own interval, whose turn is one command,
+    // A repository gated here is one job, whose turn is one command,
     // whole on one line: the checkout, the branch, and each input it takes.
     let gate = home["gate"].as_str().unwrap();
     assert!(
@@ -1045,7 +1044,7 @@ in {{
         ),
         "{gate}"
     );
-    assert_eq!(home["gateAgent"]["StartInterval"], 20);
+    assert_eq!(home["gateAgent"]["StartInterval"], 60);
     assert_eq!(home["gateAgent"]["RunAtLoad"], true);
     assert_eq!(
         home["gateAgent"]["StandardOutPath"],
@@ -1062,7 +1061,7 @@ in {{
     let prove = home["prove"].as_str().unwrap();
     assert!(
         gate.contains(
-            "machine turn gate-one --holds /Users/me/one --capacity 2 --interval 20 -- \"$0\" --in-turn || status=$?"
+            "machine turn gate-one --holds /Users/me/one --capacity 2 --interval 60 -- \"$0\" --in-turn || status=$?"
         ) && !gate.contains("--asked"),
         "{gate}"
     );

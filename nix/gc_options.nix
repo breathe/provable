@@ -12,9 +12,4 @@
     default = null;
     description = "The authority the cache is collected as, by the name this machine's routes file has it under (`provable.routes`): one the cache lets delete. `null`: no credentials (a folder).";
   };
-  interval = lib.mkOption {
-    type = lib.types.ints.positive;
-    default = 3600;
-    description = "Seconds between runs of the collection's job.";
-  };
 }

@@ -19,7 +19,7 @@
 # path and switches to it. That user can therefore make the machine any system they can
 # build; nothing narrower deploys a system unattended, and the rule names no other command.
 #
-# The look and each gate run every `interval` seconds of their own (a timer), and the look
+# A timer starts the look and each gate again and again (`every.nix`), and the look runs
 # at once when the machine is told to (`provable.hint.listen`, a socket). Each look starts
 # what proves for a gate elsewhere, and does not wait for it. Proving for a gate
 # elsewhere and a turn of a gate here each ask for a turn before their work (`turn.nix`):
@@ -61,7 +61,6 @@ let
         target
         signedBy
         binaryCache
-        interval
         ;
       inherit (cfg) routes capacity observe;
       provable = cfg.package;
@@ -69,7 +68,7 @@ let
   # The collection of a binary cache this machine collects (`gc.nix`).
   collects = cfg.gc.binaryCache != null;
   gcProgram = import ./gc.nix { inherit pkgs lib; } {
-    inherit (cfg.gc) binaryCache cacheAuthority interval;
+    inherit (cfg.gc) binaryCache cacheAuthority;
     inherit (cfg) routes capacity;
     provable = cfg.package;
   };
@@ -86,7 +85,6 @@ let
         remote
         binaryCache
         wait
-        interval
         ;
       inherit (cfg) routes capacity observe;
       provable = cfg.package;
@@ -105,7 +103,7 @@ let
       "provable-prove-${name}.service"
     ]) cfg.prove;
   };
-  smallest = lib.foldl' lib.min 86400;
+  every = import ./every.nix;
   # Each repository proven for, as a job of its own that a look starts.
   proving = lib.mapAttrs' (
     name: prove:
@@ -120,13 +118,13 @@ let
       name: gate:
       lib.nameValuePair "provable-gate-${name}" {
         description = "A turn of the gate of ${gate.path}";
-        inherit (gate) interval;
+        interval = every.gate;
       }
     ) cfg.gate
     // lib.optionalAttrs collects {
       provable-gc = {
         description = "The collection of this machine's store and of the binary cache it collects";
-        inherit (cfg.gc) interval;
+        interval = every.gc;
       };
     };
   deployProgram =
@@ -390,10 +388,7 @@ in
               wantedBy = [ "default.target" ];
               timerConfig = {
                 OnStartupSec = 5;
-                OnUnitActiveSec = smallest (
-                  lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-                  ++ lib.mapAttrsToList (_: prove: prove.interval) cfg.prove
-                );
+                OnUnitActiveSec = every.look;
               };
             };
           }

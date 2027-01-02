@@ -60,11 +60,6 @@ lib.mkOption {
           default = 900;
           description = "Seconds the gate waits for what a machine of another system must make (`--wait`). An admission that waited in vain is asked again at a later turn.";
         };
-        interval = lib.mkOption {
-          type = lib.types.int;
-          default = 60;
-          description = "Seconds between turns of the gate: how soon a channel that moved, a branch that moved or a check whose time has come is seen. A turn that finds nothing new asks the remote what two refs name and does nothing else. A check that runs of itself runs no sooner than its `every`, and up to this much later.";
-        };
       };
     }
   );

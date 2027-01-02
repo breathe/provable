@@ -568,12 +568,12 @@ file named, and the head of each file has an example.
 |---|---|---|---|
 | `provable` | `package`, `flake.path`, `routes`, `capacity`, `hint.listen`, `namedAgents` | The machine, on macOS | [nix/home_manager.nix](../nix/home_manager.nix) |
 | `provable` | `package`, `user`, `flake.path`, `routes`, `observe`, `capacity`, `hint.listen` | The machine, on NixOS | [nix/nixos.nix](../nix/nixos.nix) |
-| `provable.gate.<name>` | `path`, `inputs.<input>.signedBy`, `inputs.<input>.project`, `inputs.<input>.channel`, `inputs`, `target`, `branch`, `remote`, `binaryCache`, `wait`, `interval` | A repository this machine gates | [nix/gate_options.nix](../nix/gate_options.nix) |
-| `provable.prove.<name>` | `url`, `project`, `target`, `signedBy`, `binaryCache`, `interval` | A repository it proves for when a gate elsewhere asks | [nix/prove_options.nix](../nix/prove_options.nix) |
-| `provable.deploy.<name>` | `url`, `project`, `target`, `offer`, `signedBy`, `binaryCache`, `cacheAuthority`, `interval` | A deployment that asks a channel what it wants | [nix/deploy_channel_options.nix](../nix/deploy_channel_options.nix) |
+| `provable.gate.<name>` | `path`, `inputs.<input>.signedBy`, `inputs.<input>.project`, `inputs.<input>.channel`, `inputs`, `target`, `branch`, `remote`, `binaryCache`, `wait` | A repository this machine gates | [nix/gate_options.nix](../nix/gate_options.nix) |
+| `provable.prove.<name>` | `url`, `project`, `target`, `signedBy`, `binaryCache` | A repository it proves for when a gate elsewhere asks | [nix/prove_options.nix](../nix/prove_options.nix) |
+| `provable.deploy.<name>` | `url`, `project`, `target`, `offer`, `signedBy`, `binaryCache`, `cacheAuthority` | A deployment that asks a channel what it wants | [nix/deploy_channel_options.nix](../nix/deploy_channel_options.nix) |
 | `provable.deployments.<name>` | `path`, `commit`, `target` | A deployment of the configuration's own content | [nix/deployment_options.nix](../nix/deployment_options.nix) |
 | either kind of deployment | `command`, `timeout`, `retryInterval`, `verify`, `verifyDetached`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service`, `service.label`, `service.agent`, `service.program`, `service.mayStop`, `service.running`, `service.settle`, `service.health`, `service.healthDelay`, `service.healthWithin` | What to run, how to verify it, who may approve it, and the service it replaces | [nix/deploy_options.nix](../nix/deploy_options.nix) |
-| `provable.gc` | `binaryCache`, `cacheAuthority`, `interval` | A binary cache this machine collects | [nix/gc_options.nix](../nix/gc_options.nix) |
+| `provable.gc` | `binaryCache`, `cacheAuthority` | A binary cache this machine collects | [nix/gc_options.nix](../nix/gc_options.nix) |
 | `provable.root` | `enable`, `package`, `machine`, `approvedBy`, `scopes`, `grantLimit`, `users` | Root on this machine, approved by its owner | [nix/root.nix](../nix/root.nix) |
 | `provable.collector` | `enable`, `package`, `users`, `bufferBytes` | What observes a run's processes | [nix/collector.nix](../nix/collector.nix) |
 

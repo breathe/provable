@@ -22,9 +22,8 @@
   wait ? 900,
   # Whether the machine's collector watches the checks it runs. `null`: where there is one.
   observe ? null,
-  # How many jobs the machine runs at a time, and the seconds until this one is started again.
+  # How many jobs the machine runs at a time.
   capacity ? 2,
-  interval ? 60,
 }:
 pkgs.writeShellScriptBin "provable-gate-${name}" ''
   set -euo pipefail
@@ -44,7 +43,8 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
     binaryCache != null
   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
   ${import ./turn.nix { inherit lib; } {
-    inherit provable capacity interval;
+    inherit provable capacity;
+    interval = (import ./every.nix).gate;
     job = "gate-${name}";
     holds = [ path ];
   }}

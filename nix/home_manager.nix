@@ -9,8 +9,9 @@
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# The machine's jobs are launchd agents. `provable-look` (`look.nix`) runs every `interval`
-# seconds, and at once when the machine is told to look (`provable.hint.listen`): it asks
+# The machine's jobs are launchd agents, started again on an interval (`every.nix`).
+# `provable-look` (`look.nix`) also runs at once when the machine is told to look
+# (`provable.hint.listen`): it asks
 # the channel of each deployment (`provable.deploy`) and starts what proves for a gate
 # elsewhere (`provable.prove`, `provable-prove-<name>`), without waiting for it. Each
 # repository the machine gates is a job (`provable.gate`, `provable-gate-<name>`): a turn of its gate
@@ -82,7 +83,6 @@ let
         target
         signedBy
         binaryCache
-        interval
         ;
       inherit (cfg) routes capacity;
       provable = cfg.package;
@@ -90,7 +90,7 @@ let
   # The collection of a binary cache this machine collects (`gc.nix`).
   collects = cfg.gc.binaryCache != null;
   gcProgram = import ./gc.nix { inherit pkgs lib; } {
-    inherit (cfg.gc) binaryCache cacheAuthority interval;
+    inherit (cfg.gc) binaryCache cacheAuthority;
     inherit (cfg) routes capacity;
     provable = cfg.package;
   };
@@ -107,7 +107,6 @@ let
         remote
         binaryCache
         wait
-        interval
         ;
       inherit (cfg) routes capacity;
       provable = cfg.package;
@@ -185,7 +184,7 @@ let
       StandardErrorPath = "${home}/Library/Logs/${name}.log";
     };
   };
-  smallest = lib.foldl' lib.min 86400;
+  every = import ./every.nix;
 in
 {
   options.provable = {
@@ -271,12 +270,7 @@ in
           lib.optionalAttrs looks {
             provable-look =
               let
-                agent = looking "provable-look" (
-                  smallest (
-                    lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-                    ++ lib.mapAttrsToList (_: prove: prove.interval) cfg.prove
-                  )
-                );
+                agent = looking "provable-look" every.look;
               in
               agent
               // {
@@ -316,13 +310,12 @@ in
               }
             )
           ) cfg.prove
-          # Each repository gated is a job of its own, at its own interval.
+          # Each repository gated is a job of its own.
           // lib.mapAttrs' (
-            name: gate:
-            lib.nameValuePair "provable-gate-${name}" (looking "provable-gate-${name}" gate.interval)
+            name: _: lib.nameValuePair "provable-gate-${name}" (looking "provable-gate-${name}" every.gate)
           ) cfg.gate
-          # The collection of a binary cache this machine collects, at its own interval.
-          // lib.optionalAttrs collects { provable-gc = looking "provable-gc" cfg.gc.interval; }
+          # The collection of a binary cache this machine collects.
+          // lib.optionalAttrs collects { provable-gc = looking "provable-gc" every.gc; }
 
           # Each deployment's agent runs its program at login and whenever the pending mark exists.
           # The program itself waits `retryInterval` seconds between attempts at the same path and

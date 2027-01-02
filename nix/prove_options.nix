@@ -29,11 +29,6 @@ lib.mkOption {
           default = null;
           description = "This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. `null`: the flake's.";
         };
-        interval = lib.mkOption {
-          type = lib.types.int;
-          default = 30;
-          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval a deployment or a repository it proves for names.";
-        };
       };
     }
   );

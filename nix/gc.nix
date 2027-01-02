@@ -10,14 +10,14 @@
   binaryCache,
   cacheAuthority ? null,
   capacity ? 2,
-  interval ? 3600,
 }:
 pkgs.writeShellScriptBin "provable-gc" ''
   set -euo pipefail
   # What is asked of an object store is asked with curl.
   export PATH="${lib.makeBinPath [ pkgs.curl ]}:$PATH:/nix/var/nix/profiles/default/bin"
   ${import ./turn.nix { inherit lib; } {
-    inherit provable capacity interval;
+    inherit provable capacity;
+    interval = (import ./every.nix).gc;
     job = "gc";
   }}
   status=0

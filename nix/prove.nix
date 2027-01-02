@@ -21,9 +21,8 @@
   binaryCache ? null,
   # Whether the machine's collector watches the checks it runs. `null`: where there is one.
   observe ? null,
-  # How many jobs the machine runs at a time, and the seconds until this one is started again.
+  # How many jobs the machine runs at a time.
   capacity ? 2,
-  interval ? 30,
 }:
 assert lib.assertMsg (
   lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ]
@@ -59,7 +58,7 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
         "--capacity"
         (toString capacity)
         "--interval"
-        (toString interval)
+        (toString (import ./every.nix).look)
       ]
       ++ lib.optional (observe != null) (if observe then "--observe" else "--no-observe")
       ++ lib.concatMap (key: [
