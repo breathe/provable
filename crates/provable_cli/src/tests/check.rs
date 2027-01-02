@@ -787,6 +787,30 @@ fn real_nix_a_check_provable_cannot_read_whole_is_refused() {
     }
 }
 
+/// A flake that declares to provable something it does not know is refused, whoever asks:
+/// a run, which reads whether its checks must be confined, and a gate, which reads its
+/// targets. Read past, a misspelt `requireConfined` would leave every check without what it
+/// was to require. Real Nix.
+#[test]
+fn real_nix_a_flake_that_declares_what_provable_does_not_know_is_refused() {
+    let flake = tempfile::tempdir().unwrap();
+    let declares = |declared: &str| {
+        let flake_nix = format!("{{ outputs = {{ self }}: {{ provable = {{ {declared} }}; }}; }}");
+        fs::write(flake.path().join("flake.nix"), flake_nix).unwrap();
+        let reference = NixCli.resolve(flake.path()).unwrap().reference;
+        (NixCli.homes(&reference), NixCli.targets(&reference))
+    };
+    let (homes, _) = declares("requireConfined = true;");
+    assert!(homes.unwrap().require_confined);
+    let (homes, targets) = declares("requireConfind = true; targets.main = { };");
+    for refused in [homes.unwrap_err(), targets.unwrap_err()] {
+        assert!(
+            refused.contains("the flake declares provable.requireConfind, which provable does not know"),
+            "{refused}"
+        );
+    }
+}
+
 /// `exclusive` says what a check has to itself: `true` the whole machine, a list the
 /// machine-wide locks it names. Through the real `nix` command.
 #[test]

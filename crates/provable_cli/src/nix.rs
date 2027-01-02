@@ -248,12 +248,28 @@ in builtins.attrValues (builtins.mapAttrs (name: declared:
 "#
 );
 
-/// Applied to a flake: the targets it declares, each with the project's name, which the flake
-/// says once, and with the checks its `systems` and `except` come to.
-const TARGETS: &str = r#"
+/// Applied to a flake: what it declares to provable, or an error when it declares something
+/// provable does not know.
+const DECLARED: &str = r#"
 flake:
 let
-  provable = flake.provable or { };
+  declared = flake.provable or { };
+  known = [
+    "authorities" "binaryCache" "builds" "checkedBy" "checks" "differs" "homes" "project"
+    "requireConfined" "takes" "targets" "thenRecheck" "underHome"
+  ];
+  stray = builtins.filter (name: !builtins.elem name known) (builtins.attrNames declared);
+  list = builtins.concatStringsSep ", ";
+in
+if stray == [ ] then declared
+else throw "the flake declares provable.${builtins.head stray}, which provable does not know; it knows ${list known}"
+"#;
+
+/// Applied to what a flake declares: its targets, each with the project's name, which the
+/// flake says once, and with the checks its `systems` and `except` come to.
+const TARGETS: &str = r#"
+provable:
+let
   apart = check: ((check.on or { }).every or null) != null || (check.on or { }).named or false;
   required = said: systems: except: system:
     let
@@ -601,7 +617,7 @@ impl Nix for NixCli {
     fn homes(&self, reference: &str) -> Result<Sessions, String> {
         // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
         let expression = format!(
-            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; thenRecheck = declared.thenRecheck or false; }}",
+            "let declared = ({DECLARED}) (builtins.getFlake {}); in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; thenRecheck = declared.thenRecheck or false; }}",
             nix_string(reference)
         );
         let json = run_locked(
@@ -723,7 +739,10 @@ impl Nix for NixCli {
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {
         // The attribute itself, by getFlake: `<flake>#provable` would find a package named
         // provable first.
-        let expression = format!("({TARGETS}) (builtins.getFlake {})", nix_string(reference));
+        let expression = format!(
+            "({TARGETS}) (({DECLARED}) (builtins.getFlake {}))",
+            nix_string(reference)
+        );
         let json = run(nix().args([
             "eval",
             "--json",

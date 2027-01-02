@@ -758,6 +758,18 @@ fn the_reference_names_every_variable_and_attribute() {
     assert!(nix.contains("takes.also or [ ]") && nix.contains("takes.crates or false"));
     assert!(nix.contains("thenRecheck = declared.thenRecheck or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
+
+    // And all a flake may declare is somewhere there.
+    let known = &nix[nix.find("const DECLARED").unwrap()..];
+    let known = &known[known.find("known = [").unwrap()..known.find("];").unwrap()];
+    for name in known.split('"').skip(1).step_by(2) {
+        assert!(
+            [".", "`"]
+                .iter()
+                .any(|end| reference.contains(&format!("`provable.{name}{end}"))),
+            "provable.{name} is not in docs/reference.md"
+        );
+    }
 }
 
 /// The front pages say what the code does. The README names every command the usage text
